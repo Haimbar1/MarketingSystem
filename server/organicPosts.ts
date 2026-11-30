@@ -141,7 +141,7 @@ export function outPost(r: any, full = true, info: Record<string, { mime: string
     id: String(r.id), planId: r.plan_id ? String(r.plan_id) : null, intent: r.intent, kind: r.kind, imported: !!r.imported,
     platforms: r.platforms, status: r.status, scheduledAt: r.scheduled_at ? new Date(r.scheduled_at).toISOString() : null,
     hasMedia: media.length > 0, thumb: media[0] && r.kind !== 'video' ? assetPath(media[0]) : null, error: r.error || null,
-    fbText: full ? r.fb_text : String(r.fb_text || '').slice(0, 90), igText: full ? r.ig_text : undefined,
+    fbText: full ? r.fb_text : String(r.fb_text || '').slice(0, 400), igText: full ? r.ig_text : String(r.ig_text || '').slice(0, 400),
   };
   return full ? {
     ...base,

@@ -5,7 +5,7 @@ export type Status = 'draft' | 'scheduled' | 'publishing' | 'published' | 'faile
 export type PostLite = {
   imported?: boolean;
   id: string; planId: string | null; intent: string; kind: string; platforms: Platform[]; status: Status;
-  scheduledAt: string | null; hasMedia: boolean; thumb: string | null; error: string | null; fbText: string;
+  scheduledAt: string | null; hasMedia: boolean; thumb: string | null; error: string | null; fbText: string; igText?: string;
 };
 export type PostFull = PostLite & {
   igText: string; media: { id: string; url: string; type: 'image' | 'video'; size: number }[];
