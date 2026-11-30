@@ -16,6 +16,7 @@
 import express from 'express';
 import { adsCredsForCurrentBusiness } from './metaAdsSnapshot.js';
 import { aiJson } from './ai.js';
+import { brandForAi } from './brand.js';
 import { db, ensureTables } from './db.js';
 import { currentTenant, currentUser } from './tenant.js';
 import { gget, metaErr, ilsPerUnit, targetingSummary, parseJson } from './campaignOptimizer.js';
@@ -287,6 +288,7 @@ export function draftProblems(d: Draft, ctx: any): string[] {
 }
 
 const SYSTEM = `אתה מנהל קמפיינים בכיר של Meta לעסק קטן בישראל. בונים קמפיין חדש על בסיס קמפיין מוכח של העסק, לפי ההוראה של בעל העסק.
+אם יש שדה brand - זה המותג של העסק: כתוב את הטקסטים בטון שלו, ושלב את הטקסטים הקבועים שלו (טלפון, כתובת, קישור) רק כשהם מתאימים להוראה ולא המצאת פרטים.
 קיבלת: ההוראה, את קמפיין הבסיס (מטרה, תקציב, הסט הכי טוב שלו: מיקומים, גיל, מגדר, קהלים, ואת הטקסטים של המודעות שלו ותוצאות 30 יום).
 מה משנים: רק מה שההוראה מבקשת (מיקום / גיל / מגדר / תקציב / מסר). כל השאר נשאר כמו בבסיס.
 - dailyBudgetIls: תקציב יומי בשקלים. אם לא נאמר - כמו הבסיס.
@@ -429,7 +431,8 @@ export async function createDraft(input: { instruction: string; baseCampaignId?:
       if (!baseId) return ({ success: false, error: 'בחרו קמפיין בסיס' });
       const base = await readBase(creds, baseId);
       const ctx = contextOf(base);
-      const ai = await aiJson(SYSTEM, JSON.stringify({ instruction, ...(input.understood ? { agreed: input.understood } : {}), base: ctx }), 'קמפיין חדש מהוראה', instruction.slice(0, 80));
+      const brand = await brandForAi();
+      const ai = await aiJson(SYSTEM, JSON.stringify({ instruction, ...(input.understood ? { agreed: input.understood } : {}), ...(brand ? { brand } : {}), base: ctx }), 'קמפיין חדש מהוראה', instruction.slice(0, 80));
       if (!ai.text) return ({ success: false, error: `כתיבת הטיוטה נכשלה: ${ai.error}` });
       const raw = parseJson(ai.text);
       if (!raw) return ({ success: false, error: 'ה-AI החזיר תשובה לא קריאה - נסו שוב' });

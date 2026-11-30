@@ -14,6 +14,7 @@ import { registerBuilderRoutes } from './server/campaignBuilder.js';
 import { registerChatRoutes, registerBotRoutes } from './server/campaignChat.js';
 import { registerDeleteRoutes } from './server/deleteObjects.js';
 import { registerAdEditRoutes } from './server/adEdits.js';
+import { registerBrandRoutes } from './server/brand.js';
 
 const requestHost = (req: express.Request) =>
   String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim().toLowerCase();
@@ -63,6 +64,8 @@ export async function createApp({ serveFrontend }: { serveFrontend: boolean }) {
   registerChatRoutes(app);
   registerDeleteRoutes(app);
   registerAdEditRoutes(app);
+  // The business's brand - shared by the organic posts and the paid campaigns.
+  registerBrandRoutes(app);
 
   app.use('/api', (_req, res) => res.status(404).json({ success: false, error: 'not-found' }));
 
