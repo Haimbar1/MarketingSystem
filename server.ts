@@ -15,6 +15,7 @@ import { registerChatRoutes, registerBotRoutes } from './server/campaignChat.js'
 import { registerDeleteRoutes } from './server/deleteObjects.js';
 import { registerAdEditRoutes } from './server/adEdits.js';
 import { registerBrandRoutes } from './server/brand.js';
+import { registerOrganicRoutes, registerOrganicPublicRoutes } from './server/organicPosts.js';
 
 const requestHost = (req: express.Request) =>
   String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim().toLowerCase();
@@ -39,6 +40,8 @@ export async function createApp({ serveFrontend }: { serveFrontend: boolean }) {
   // --- everything else needs a signed-in business ---
   // נועם (BotApp) calls these server-to-server with its own signed token (server/campaignChat.ts)
   registerBotRoutes(app);
+  // organic: signed pictures for Meta's fetcher + the publish cron (no session)
+  registerOrganicPublicRoutes(app);
 
   app.use('/api', (req, res, next) => {
     const claims = verifySession(String(req.headers[SESSION_HEADER] || '').trim());
@@ -66,6 +69,8 @@ export async function createApp({ serveFrontend }: { serveFrontend: boolean }) {
   registerAdEditRoutes(app);
   // The business's brand - shared by the organic posts and the paid campaigns.
   registerBrandRoutes(app);
+  // Organic posts: plans → posts → approval → our cron publishes to Facebook + Instagram.
+  registerOrganicRoutes(app);
 
   app.use('/api', (_req, res) => res.status(404).json({ success: false, error: 'not-found' }));
 

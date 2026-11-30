@@ -3,6 +3,7 @@ import { Loader2 } from 'lucide-react';
 import { getSession, setSession } from './session';
 import AdsSnapshotView from './components/AdsSnapshotView';
 import BrandSettings from './components/BrandSettings';
+import OrganicView from './components/OrganicView';
 
 type User = { tenantId: string; tenantName?: string | null; email: string; name?: string | null; role?: string | null };
 type Tab = 'paid' | 'organic';
@@ -80,11 +81,7 @@ export default function App() {
       <main className="max-w-6xl mx-auto p-3 sm:p-4 space-y-3">
         {brandOpen && <BrandSettings onClose={() => setBrandOpen(false)} />}
         {tab === 'paid' && <AdsSnapshotView />}
-        {tab === 'organic' && (
-          <div className="bg-white rounded-xl border border-gray-200 p-6 text-sm text-gray-600">
-            הפוסטים האורגניים יעברו לכאן ממערכת הוואטסאפ בהדרגה. עד אז הם נשארים שם, במסך הפוסטים.
-          </div>
-        )}
+        {tab === 'organic' && <OrganicView onBrand={() => setBrandOpen(true)} />}
       </main>
     </div>
   );

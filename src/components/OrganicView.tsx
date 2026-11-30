@@ -1,0 +1,77 @@
+// "📝 אורגני": the year wheel → a month board → a post; plans (series) with a schedule.
+// Posts are published by the server's cron at the scheduled time, only after a person approved them.
+import React, { useCallback, useEffect, useState } from 'react';
+import { Loader2 } from 'lucide-react';
+import MonthBoard from './MonthBoard';
+import PlansPanel from './PlansPanel';
+import PostEditor from './PostEditor';
+import YearWheel from './YearWheel';
+import { Plan, PostLite, STATUS_COLOR, STATUS_LABEL, Status } from './organicTypes';
+
+export default function OrganicView({ onBrand }: { onBrand: () => void }) {
+  const now = new Date();
+  const [year, setYear] = useState(now.getFullYear());
+  const [month, setMonth] = useState(now.getMonth());
+  const [posts, setPosts] = useState<PostLite[]>([]);
+  const [plans, setPlans] = useState<Plan[]>([]);
+  const [tab, setTab] = useState<'cal' | 'plans'>('cal');
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [editor, setEditor] = useState<{ id: string | null; at?: Date } | null>(null);
+
+  const load = useCallback(() => {
+    fetch(`/api/organic/overview?year=${year}`).then(r => r.json()).then(d => {
+      if (d?.success) { setPosts(d.posts); setPlans(d.plans); setError(''); } else setError(d?.error || 'לא הצלחנו לקרוא');
+    }).catch(() => setError('שגיאת רשת')).finally(() => setLoading(false));
+  }, [year]);
+  useEffect(() => { setLoading(true); load(); }, [load]);
+
+  const move = async (id: string, to: Date) => {
+    const p = posts.find(x => x.id === id);
+    if (!p || p.status === 'published' || p.status === 'publishing') return;
+    const old = p.scheduledAt ? new Date(p.scheduledAt) : new Date(to.getFullYear(), to.getMonth(), to.getDate(), 10, 0);
+    const at = new Date(to.getFullYear(), to.getMonth(), to.getDate(), old.getHours(), old.getMinutes());
+    const d = await fetch(`/api/organic/posts/${id}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ scheduledAt: at.toISOString(), moveOnly: true }) }).then(r => r.json()).catch(() => null);
+    if (!d?.success) setError(d?.error || 'ההזזה נכשלה');
+    load();
+  };
+
+  const totals: Partial<Record<Status, number>> = {};
+  for (const p of posts) totals[p.status] = (totals[p.status] || 0) + 1;
+
+  return (
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-center gap-2">
+        {([['cal', '🗓️ שנה ולוח'], ['plans', '📋 תוכניות']] as const).map(([id, label]) => (
+          <button key={id} onClick={() => setTab(id)} className={`px-3 py-1.5 rounded-lg text-sm font-bold ${tab === id ? 'bg-[#075E54] text-white' : 'bg-gray-100 text-gray-700 hover:bg-gray-200'}`}>{label}</button>
+        ))}
+        <button onClick={() => setEditor({ id: null })} className="px-3 py-1.5 rounded-lg text-sm font-bold bg-amber-500 text-white">＋ פוסט חדש</button>
+        <button onClick={onBrand} className="px-3 py-1.5 rounded-lg text-sm font-bold bg-gray-100 text-gray-700 hover:bg-gray-200 mr-auto">🎨 מותג וטקסטים קבועים</button>
+      </div>
+      {error && <p className="text-sm text-red-700 bg-red-50 rounded-lg p-3">{error}</p>}
+      {loading && <p className="text-sm text-gray-500 flex items-center gap-2"><Loader2 className="w-4 h-4 animate-spin" /> טוען…</p>}
+
+      {tab === 'cal' && !loading && (
+        <div className="bg-white border border-gray-200 rounded-xl p-3 space-y-4">
+          <div className="flex items-center justify-center gap-3">
+            <button onClick={() => setYear(year - 1)} className="px-2 py-1 rounded bg-gray-100">›</button>
+            <span className="font-bold">{year}</span>
+            <button onClick={() => setYear(year + 1)} className="px-2 py-1 rounded bg-gray-100">‹</button>
+          </div>
+          <div className="flex flex-wrap justify-center gap-3 text-xs">
+            {(Object.keys(STATUS_LABEL) as Status[]).map(s => <span key={s} className="flex items-center gap-1"><span className="w-2.5 h-2.5 rounded-full" style={{ background: STATUS_COLOR[s] }} />{STATUS_LABEL[s]} {totals[s] || 0}</span>)}
+          </div>
+          <div className="grid lg:grid-cols-[minmax(0,26rem)_1fr] gap-4 items-start">
+            <YearWheel year={year} posts={posts} month={month} onMonth={setMonth} />
+            <MonthBoard year={year} month={month} posts={posts.filter(p => !p.scheduledAt || (new Date(p.scheduledAt).getFullYear() === year && new Date(p.scheduledAt).getMonth() === month))}
+              onOpen={id => setEditor({ id })} onNew={at => setEditor({ id: null, at })} onMove={move} />
+          </div>
+          <p className="text-xs text-gray-500">גוררים פוסט ליום אחר כדי להזיז אותו. פוסט מתפרסם אוטומטית בזמן שנקבע - רק אחרי שאישרתם אותו.</p>
+        </div>
+      )}
+      {tab === 'plans' && !loading && <PlansPanel plans={plans} onChanged={load} />}
+
+      {editor && <PostEditor id={editor.id} startAt={editor.at} onClose={() => setEditor(null)} onChanged={load} />}
+    </div>
+  );
+}

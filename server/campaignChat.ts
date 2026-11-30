@@ -23,6 +23,7 @@ import express from 'express';
 import jwt from 'jsonwebtoken';
 import { db, ensureTables } from './db.js';
 import { aiJson } from './ai.js';
+import { publishDue } from './organicPosts.js';
 import { currentTenant, currentUser, runWithTenant, OPTICS_TENANT } from './tenant.js';
 import { adsCredsForCurrentBusiness } from './metaAdsSnapshot.js';
 import { listBases, createDraft, publishDraft, readBase, contextOf, cleanDraft, draftProblems, searchPlaces, KIND_HE, type Draft, type Kind } from './campaignBuilder.js';
@@ -841,7 +842,12 @@ export function registerBotRoutes(app: express.Express) {
   app.get('/api/cron/warm-stats', async (req, res) => {
     const secret = process.env.CRON_SECRET;
     if (secret ? req.headers.authorization !== `Bearer ${secret}` : !String(req.headers['user-agent'] || '').includes('vercel-cron')) return res.status(401).json({ success: false });
-    try { res.json({ success: true, results: await warmStats() }); } catch (e: any) { res.json({ success: false, error: e?.message }); }
+    try {
+      const results = await warmStats();
+      // catch-up for organic posts whose time came (the 10-minute publisher is /api/cron/publish-due)
+      const published = await publishDue().catch(() => []);
+      res.json({ success: true, results, published });
+    } catch (e: any) { res.json({ success: false, error: e?.message }); }
   });
 
   app.get('/api/bot/approvers', async (req, res) => {
