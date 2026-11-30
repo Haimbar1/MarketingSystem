@@ -29,7 +29,7 @@ export default function MonthBoard({ year, month, posts, onOpen, onNew, onMove }
         <span className="w-2 h-2 rounded-full shrink-0" style={{ background: STATUS_COLOR[p.status] }} />
         {d && <span className="text-gray-500 shrink-0" dir="ltr">{pad(d.getHours())}:{pad(d.getMinutes())}</span>}
         <span className="truncate">{p.fbText || p.intent || '(ריק)'}</span>
-        <span className="text-[9px] text-gray-400 shrink-0">{p.platforms.includes('fb') ? 'f' : ''}{p.platforms.includes('ig') ? 'ig' : ''}</span>
+        <span className="text-[9px] text-gray-400 shrink-0">{p.kind === 'carousel' ? '🎞️' : p.kind === 'video' ? '🎬' : ''}{p.platforms.includes('fb') ? 'f' : ''}{p.platforms.includes('ig') ? 'ig' : ''}{p.platforms.includes('igs') ? 's' : ''}</span>
       </button>
     );
   };

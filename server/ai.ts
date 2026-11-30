@@ -26,7 +26,7 @@ async function flashModels(key: string): Promise<string[]> {
   return models;
 }
 
-async function reportUsage(call: Record<string, any>) {
+export async function reportUsage(call: Record<string, any>) {
   const secret = process.env.SSO_SHARED_SECRET;
   if (!secret) return;
   try {
@@ -36,6 +36,12 @@ async function reportUsage(call: Record<string, any>) {
       body: JSON.stringify(call), signal: AbortSignal.timeout(5000),
     });
   } catch { /* the log is best effort */ }
+}
+
+// The business's Gemini key (its own from the vault, else SmartEsek's).
+export async function geminiKey(): Promise<{ key: string; fromVault: boolean }> {
+  const fromVault = (await vaultSecrets())['GEMINI_API_KEY'];
+  return { key: fromVault || process.env.GEMINI_API_KEY || '', fromVault: !!fromVault };
 }
 
 export async function aiJson(system: string, user: string, feature: string, detail?: string): Promise<{ text: string | null; error?: string }> {

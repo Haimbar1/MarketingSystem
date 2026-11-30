@@ -1,12 +1,15 @@
-export type Platform = 'fb' | 'ig';
+export type Platform = 'fb' | 'ig' | 'igs';
+export type Kind = 'image' | 'carousel' | 'video';
+export const PLATFORM_LABEL: Record<Platform, string> = { fb: 'פייסבוק', ig: 'אינסטגרם', igs: 'סטורי באינסטגרם' };
 export type Status = 'draft' | 'scheduled' | 'publishing' | 'published' | 'failed';
 export type PostLite = {
   id: string; planId: string | null; intent: string; kind: string; platforms: Platform[]; status: Status;
   scheduledAt: string | null; hasMedia: boolean; thumb: string | null; error: string | null; fbText: string;
 };
 export type PostFull = PostLite & {
-  igText: string; media: { id: string; url: string }[];
-  results: Partial<Record<Platform, { ok: boolean; id?: string; permalink?: string; error?: string }>>;
+  igText: string; media: { id: string; url: string; type: 'image' | 'video'; size: number }[];
+  formats: Partial<Record<'fb' | 'ig' | 'story', { id: string; url: string }>>;
+  results: Partial<Record<Platform, { ok: boolean; id?: string; permalink?: string; error?: string; pending?: boolean }>>;
   approvedBy?: string | null; publishedAt?: string | null;
 };
 export type Schedule = { startDate?: string; endDate?: string; weekdays?: number[]; times?: string[]; count?: number };

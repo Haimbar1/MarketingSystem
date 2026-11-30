@@ -37,3 +37,66 @@ export async function uploadOrganicImage(file: File): Promise<{ id: string; url:
   if (!d?.success) throw new Error(d?.error || 'העלאת התמונה נכשלה');
   return { id: d.id, url: d.url };
 }
+
+// ---------- all the formats of one picture (made in the browser from the approved master) ----------
+export const FORMATS = [
+  { key: 'fb', label: 'פייסבוק 1.91:1', w: 1200, h: 628 },
+  { key: 'ig', label: 'אינסטגרם 4:5', w: 1080, h: 1350 },
+  { key: 'story', label: 'סטורי / ריל 9:16', w: 1080, h: 1920 },
+] as const;
+
+const loadImg = (src: string) => new Promise<HTMLImageElement>((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = () => rej(new Error('לא הצלחתי לקרוא את התמונה')); i.src = src; });
+
+// The whole picture, centred on a blurred copy of itself at the format's shape, the logo in the corner.
+async function renderFormat(src: HTMLImageElement, w: number, h: number, logo: HTMLImageElement | null): Promise<Blob> {
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  const ctx = c.getContext('2d')!;
+  const cover = Math.max(w / src.width, h / src.height);
+  ctx.filter = 'blur(28px) brightness(0.88)';
+  ctx.drawImage(src, (w - src.width * cover) / 2, (h - src.height * cover) / 2, src.width * cover, src.height * cover);
+  ctx.filter = 'none';
+  const fit = Math.min(w / src.width, h / src.height);
+  // a picture that is already (nearly) this shape fills it - no blurred bands
+  const fill = Math.abs(w / h - src.width / src.height) < 0.02 ? cover : fit;
+  ctx.drawImage(src, (w - src.width * fill) / 2, (h - src.height * fill) / 2, src.width * fill, src.height * fill);
+  if (logo) {
+    const lh = Math.round(h * 0.09), lw = Math.round(lh * (logo.width / logo.height));
+    const mx = Math.round(w * 0.04), my = Math.round(h * (h / w > 1.5 ? 0.1 : 0.04)); // story: keep clear of the app's buttons
+    ctx.drawImage(logo, w - lw - mx, h - lh - my, lw, lh);
+  }
+  for (const q of [0.9, 0.8, 0.7]) {
+    const blob: Blob | null = await new Promise(r => c.toBlob(r, 'image/jpeg', q));
+    if (blob && blob.size <= MAX_BYTES) return blob;
+  }
+  throw new Error('התמונה גדולה מדי');
+}
+
+export async function makeFormats(masterUrl: string, logoDataUrl: string | null): Promise<Record<string, { id: string; url: string }>> {
+  const src = await loadImg(masterUrl);
+  const logo = logoDataUrl ? await loadImg(logoDataUrl).catch(() => null) : null;
+  const out: Record<string, { id: string; url: string }> = {};
+  for (const f of FORMATS) {
+    const blob = await renderFormat(src, f.w, f.h, logo);
+    const d = await fetch(`/api/organic/assets?name=${f.key}.jpg`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: blob }).then(r => r.json());
+    if (!d?.success) throw new Error(d?.error || 'העלאת הפורמט נכשלה');
+    out[f.key] = { id: d.id, url: d.url };
+  }
+  return out;
+}
+
+// A ready video, in 3MB pieces (the server keeps them until the last one).
+export async function uploadVideo(file: File, onProgress: (pct: number) => void): Promise<{ id: string; url: string; size: number }> {
+  const st = await fetch('/api/organic/video/start', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ size: file.size, name: file.name }) }).then(r => r.json());
+  if (!st?.success) throw new Error(st?.error || 'ההעלאה לא התחילה');
+  const PIECE = 3 * 1024 * 1024;
+  let pos = 0;
+  while (pos < file.size) {
+    const r = await fetch(`/api/organic/video/chunk?id=${st.id}&pos=${pos}`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: file.slice(pos, pos + PIECE) }).then(x => x.json());
+    if (!r?.success && r?.position == null) throw new Error(r?.error || 'ההעלאה נכשלה');
+    pos = Number(r.position);
+    onProgress(Math.round((pos / file.size) * 100));
+  }
+  const fin = await fetch('/api/organic/video/finish', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: st.id }) }).then(r => r.json());
+  if (!fin?.success) throw new Error(fin?.error || 'סיום ההעלאה נכשל');
+  return { id: fin.id, url: fin.url, size: fin.size };
+}

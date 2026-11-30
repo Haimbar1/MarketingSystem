@@ -1,79 +1,133 @@
-// One post: intent → texts for Facebook / Instagram → a picture → a time → approve. Nothing goes out
-// without "אשר ותזמן" (or an explicit "פרסם עכשיו"). Once published it's read-only (links to the posts).
+// One post: intent → kind (picture / carousel / video) → texts for Facebook / Instagram → media (upload or AI)
+// → all formats → a time → approve. Nothing goes out without "אשר ותזמן" (or an explicit "פרסם עכשיו").
+// Once published it's read-only (links to the posts).
 import React, { useEffect, useRef, useState } from 'react';
 import { ImagePlus, Loader2, Sparkles, X } from 'lucide-react';
-import { uploadOrganicImage } from '../utils/organicImage';
-import { Platform, PostFull, STATUS_COLOR, STATUS_LABEL, toLocalInput } from './organicTypes';
+import { FORMATS, makeFormats, uploadOrganicImage, uploadVideo } from '../utils/organicImage';
+import { Kind, PLATFORM_LABEL, Platform, PostFull, STATUS_COLOR, STATUS_LABEL, toLocalInput } from './organicTypes';
 
-type Draft = { intent: string; platforms: Platform[]; fbText: string; igText: string; media: { id: string; url: string }[]; when: string };
-const empty = (when: string): Draft => ({ intent: '', platforms: ['fb', 'ig'], fbText: '', igText: '', media: [], when });
+type Media = PostFull['media'][number];
+type Formats = PostFull['formats'];
+type Draft = { intent: string; kind: Kind; platforms: Platform[]; fbText: string; igText: string; media: Media[]; formats: Formats; when: string };
+const empty = (when: string): Draft => ({ intent: '', kind: 'image', platforms: ['fb', 'ig'], fbText: '', igText: '', media: [], formats: {}, when });
+const KIND_LABEL: Record<Kind, string> = { image: '🖼️ תמונה', carousel: '🎞️ קרוסלה', video: '🎬 סרטון' };
 
 export default function PostEditor({ id, startAt, planId, onClose, onChanged }: { id: string | null; startAt?: Date; planId?: string | null; onClose: () => void; onChanged: () => void }) {
   const [post, setPost] = useState<PostFull | null>(null);
   const [d, setD] = useState<Draft>(empty(startAt ? toLocalInput(startAt.toISOString()) : ''));
-  const [fixed, setFixed] = useState<{ label: string; value: string }[]>([]);
+  const [brand, setBrand] = useState<{ fixedTexts: { label: string; value: string }[]; logo: string | null }>({ fixedTexts: [], logo: null });
   const [busy, setBusy] = useState('');
   const [msg, setMsg] = useState('');
   const [instruction, setInstruction] = useState('');
+  const [mediaPrompt, setMediaPrompt] = useState('');
+  const [aspect, setAspect] = useState('4:5');
+  const [withLogo, setWithLogo] = useState(true);
+  const [progress, setProgress] = useState(0);
   const focus = useRef<'fbText' | 'igText'>('fbText');
-  const file = useRef<HTMLInputElement>(null);
+  const imgFile = useRef<HTMLInputElement>(null);
+  const vidFile = useRef<HTMLInputElement>(null);
 
-  const load = (p: PostFull) => { setPost(p); setD({ intent: p.intent, platforms: p.platforms, fbText: p.fbText, igText: p.igText, media: p.media, when: toLocalInput(p.scheduledAt) }); };
+  const load = (p: PostFull) => { setPost(p); setD({ intent: p.intent, kind: p.kind as Kind, platforms: p.platforms, fbText: p.fbText, igText: p.igText, media: p.media, formats: p.formats || {}, when: toLocalInput(p.scheduledAt) }); };
   useEffect(() => {
     if (id) fetch(`/api/organic/posts/${id}`).then(r => r.json()).then(x => x?.success ? load(x.post) : setMsg(x?.error || 'לא נמצא'));
-    fetch('/api/brand').then(r => r.json()).then(x => x?.success && setFixed(x.brand.fixedTexts || [])).catch(() => {});
+    fetch('/api/brand').then(r => r.json()).then(x => x?.success && setBrand({ fixedTexts: x.brand.fixedTexts || [], logo: x.brand.logo || null })).catch(() => {});
   }, [id]);
 
   const locked = post?.status === 'published' || post?.status === 'publishing';
   const set = (patch: Partial<Draft>) => setD(prev => ({ ...prev, ...patch }));
   const togglePf = (p: Platform) => set({ platforms: d.platforms.includes(p) ? d.platforms.filter(x => x !== p) : [...d.platforms, p] });
   const isoWhen = () => d.when ? new Date(d.when).toISOString() : null;
+  const setKind = (kind: Kind) => set({ kind, media: [], formats: {}, platforms: kind === 'image' ? d.platforms : d.platforms.filter(p => p !== 'igs') });
 
   // saves (creating the post first when it's new); returns the saved post or null
-  const save = async (): Promise<PostFull | null> => {
-    const body = { intent: d.intent, platforms: d.platforms, fbText: d.fbText, igText: d.igText, media: d.media.map(m => m.id), scheduledAt: isoWhen(), planId };
-    let x = post
-      ? await fetch(`/api/organic/posts/${post.id}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).then(r => r.json())
+  const save = async (over: Partial<Draft> = {}): Promise<PostFull | null> => {
+    const m = { ...d, ...over };
+    const body = { intent: m.intent, kind: m.kind, platforms: m.platforms, fbText: m.fbText, igText: m.igText, media: m.media.map(x => x.id),
+      formats: Object.fromEntries(Object.entries(m.formats).map(([k, v]) => [k, v!.id])), scheduledAt: m.when ? new Date(m.when).toISOString() : null, planId };
+    const put = (pid: string) => fetch(`/api/organic/posts/${pid}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).then(r => r.json());
+    let x = post ? await put(post.id)
       : await fetch('/api/organic/posts', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).then(r => r.json());
-    if (x?.success && !post && d.media.length) x = await fetch(`/api/organic/posts/${x.post.id}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).then(r => r.json());
+    if (x?.success && !post) x = await put(x.post.id);
     if (!x?.success) { setMsg(x?.error || 'השמירה נכשלה'); return null; }
     load(x.post); onChanged(); return x.post;
   };
-  const run = async (name: string, fn: () => Promise<void>) => { setBusy(name); setMsg(''); try { await fn(); } catch (e: any) { setMsg(e?.message || 'שגיאה'); } setBusy(''); };
+  const run = async (name: string, fn: () => Promise<void>) => { setBusy(name); setMsg(''); try { await fn(); } catch (e: any) { setMsg(e?.message || 'שגיאה'); } setBusy(''); setProgress(0); };
+  const json = (url: string, body?: any, method = 'POST') => fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) }).then(r => r.json());
 
   const write = () => run('write', async () => {
     const p = post || await save(); if (!p) return;
-    const x = await fetch(`/api/organic/posts/${p.id}/write`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ intent: d.intent, platforms: d.platforms, instruction }) }).then(r => r.json());
+    const x = await json(`/api/organic/posts/${p.id}/write`, { intent: d.intent, platforms: d.platforms.filter(q => q !== 'igs'), instruction });
     if (!x?.success) { setMsg(x?.error || 'הכתיבה נכשלה'); return; }
     set({ ...(d.platforms.includes('fb') ? { fbText: x.fbText } : {}), ...(d.platforms.includes('ig') ? { igText: x.igText } : {}) });
     setMsg('✓ נכתב - קראו ותקנו לפי הצורך, ואז שמרו');
   });
-  const pick = (f?: File) => f && run('img', async () => { const u = await uploadOrganicImage(f); set({ media: [u] }); });
+
+  // --- media ---
+  const addImages = (files: FileList | null) => files && run('img', async () => {
+    const list = Array.from(files);
+    const ups = [];
+    for (const f of list) ups.push({ ...(await uploadOrganicImage(f)), type: 'image' as const, size: 0 });
+    set(d.kind === 'carousel' ? { media: [...d.media, ...ups].slice(0, 10), formats: {} } : { media: [ups[0]], formats: {} });
+  });
+  const genImage = () => run('genimg', async () => {
+    const p = post || await save(); if (!p) return;
+    const x = await json(`/api/organic/posts/${p.id}/generate-image`, { prompt: mediaPrompt, aspect });
+    if (!x?.success) { setMsg(x?.error || 'יצירת התמונה נכשלה'); return; }
+    const m: Media = { id: x.id, url: x.url, type: 'image', size: 0 };
+    set(d.kind === 'carousel' ? { media: [...d.media, m].slice(0, 10), formats: {} } : { media: [m], formats: {} });
+    setMsg('✓ נוצרה תמונה - אם לא מתאים, צרו שוב');
+  });
+  const genVideo = () => run('genvid', async () => {
+    const p = post || await save(); if (!p) return;
+    const x = await json(`/api/organic/posts/${p.id}/generate-video`, { prompt: mediaPrompt, aspect: aspect === '16:9' ? '16:9' : '9:16' });
+    if (!x?.success) { setMsg(x?.error || 'יצירת הסרטון נכשלה'); return; }
+    for (let i = 0; i < 60; i++) { // up to ~8 minutes
+      await new Promise(r => setTimeout(r, 8000));
+      setProgress(Math.min(95, Math.round(((i + 1) / 30) * 100)));
+      const j = await fetch(`/api/organic/jobs/${x.jobId}`).then(r => r.json());
+      if (j?.status === 'done') { set({ media: [{ id: j.id, url: j.url, type: 'video', size: 0 }], formats: {} }); setMsg('✓ הסרטון מוכן - צפו בו ושמרו'); return; }
+      if (j?.status === 'failed' || !j?.success) { setMsg(j?.error || 'יצירת הסרטון נכשלה'); return; }
+    }
+    setMsg('הסרטון עדיין בעבודה - נסו לפתוח את הפוסט שוב בעוד כמה דקות');
+  });
+  const pickVideo = (f?: File) => f && run('upvid', async () => {
+    const u = await uploadVideo(f, setProgress);
+    set({ media: [{ id: u.id, url: u.url, type: 'video', size: u.size }], formats: {} });
+  });
+  const makeAll = () => run('formats', async () => {
+    if (!d.media[0]) return;
+    const f = await makeFormats(d.media[0].url, withLogo ? brand.logo : null);
+    const p = await save({ formats: f }); if (p) setMsg('✓ נוצרו כל הפורמטים');
+  });
+  const moveMedia = (i: number, dir: -1 | 1) => { const a = [...d.media]; const j = i + dir; if (j < 0 || j >= a.length) return; [a[i], a[j]] = [a[j], a[i]]; set({ media: a, formats: {} }); };
+
+  // --- lifecycle ---
   const approve = () => run('approve', async () => {
     const p = await save(); if (!p) return;
-    const x = await fetch(`/api/organic/posts/${p.id}/approve`, { method: 'POST' }).then(r => r.json());
+    const x = await json(`/api/organic/posts/${p.id}/approve`);
     if (!x?.success) { setMsg(x?.error || 'האישור נכשל'); return; }
     load(x.post); onChanged(); setMsg('✓ אושר ומתוזמן - ייצא בזמן שנקבע');
   });
   const unschedule = () => run('un', async () => {
-    const x = await fetch(`/api/organic/posts/${post!.id}/unschedule`, { method: 'POST' }).then(r => r.json());
+    const x = await json(`/api/organic/posts/${post!.id}/unschedule`);
     if (x?.success) { load(x.post); onChanged(); } else setMsg(x?.error || 'נכשל');
   });
   const publishNow = () => run('pub', async () => {
-    if (!confirm('לפרסם עכשיו ב' + d.platforms.map(p => p === 'fb' ? 'פייסבוק' : 'אינסטגרם').join(' וב') + '? הפוסט יעלה מיד.')) return;
+    if (!confirm('לפרסם עכשיו ב' + d.platforms.map(p => PLATFORM_LABEL[p]).join(' וב') + '? הפוסט יעלה מיד.')) return;
     const p = await save(); if (!p) return;
-    const x = await fetch(`/api/organic/posts/${p.id}/publish-now`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ confirm: true }) }).then(r => r.json());
+    const x = await json(`/api/organic/posts/${p.id}/publish-now`, { confirm: true });
     if (x?.post) load(x.post);
     onChanged(); setMsg(x?.success ? '✓ פורסם' : x?.error || 'הפרסום נכשל');
   });
   const del = () => run('del', async () => {
     if (!confirm('למחוק את הפוסט?')) return;
-    const x = await fetch(`/api/organic/posts/${post!.id}`, { method: 'DELETE' }).then(r => r.json());
+    const x = await json(`/api/organic/posts/${post!.id}`, undefined, 'DELETE');
     if (x?.success) { onChanged(); onClose(); } else setMsg(x?.error || 'המחיקה נכשלה');
   });
   const insert = (text: string) => set({ [focus.current]: (d[focus.current] ? d[focus.current] + '\n' : '') + text } as any);
 
   const status = post?.status;
+  const vid = d.media[0]?.type === 'video' ? d.media[0] : null;
   return (
     <div className="fixed inset-0 z-50 bg-black/40 flex items-start sm:items-center justify-center p-2 overflow-y-auto" dir="rtl" onClick={e => e.target === e.currentTarget && onClose()}>
       <div className="bg-white rounded-xl shadow-xl w-full max-w-2xl my-4 p-4 space-y-3 text-sm">
@@ -86,9 +140,13 @@ export default function PostEditor({ id, startAt, planId, onClose, onChanged }: 
           <textarea disabled={locked} value={d.intent} onChange={e => set({ intent: e.target.value })} rows={2} placeholder="למשל: להזכיר שיש בדיקת ראייה מהירה בלי תור, ולהניע להתקשר" className="mt-1 w-full border rounded-lg px-3 py-2" />
         </label>
 
+        {!locked && <div className="flex gap-1">{(Object.keys(KIND_LABEL) as Kind[]).map(k => (
+          <button key={k} onClick={() => k !== d.kind && (d.media.length && !confirm('החלפת סוג הפוסט מוחקת את המדיה שנבחרה. להמשיך?') ? null : setKind(k))}
+            className={`px-3 py-1.5 rounded-lg font-bold ${d.kind === k ? 'bg-[#075E54] text-white' : 'bg-gray-100 hover:bg-gray-200'}`}>{KIND_LABEL[k]}</button>))}</div>}
+
         <div className="flex flex-wrap gap-4 items-center">
           <span className="font-bold text-gray-700">פלטפורמות:</span>
-          {(['fb', 'ig'] as Platform[]).map(p => <label key={p} className="flex items-center gap-1"><input type="checkbox" disabled={locked} checked={d.platforms.includes(p)} onChange={() => togglePf(p)} /> {p === 'fb' ? 'פייסבוק' : 'אינסטגרם'}</label>)}
+          {(['fb', 'ig', ...(d.kind === 'image' ? ['igs'] : [])] as Platform[]).map(p => <label key={p} className="flex items-center gap-1"><input type="checkbox" disabled={locked} checked={d.platforms.includes(p)} onChange={() => togglePf(p)} /> {PLATFORM_LABEL[p]}</label>)}
           <label className="flex items-center gap-1 mr-auto">מועד: <input type="datetime-local" disabled={locked} value={d.when} onChange={e => set({ when: e.target.value })} className="border rounded-lg px-2 py-1" dir="ltr" /></label>
         </div>
 
@@ -104,31 +162,75 @@ export default function PostEditor({ id, startAt, planId, onClose, onChanged }: 
           <textarea disabled={locked} value={d.fbText} onFocus={() => (focus.current = 'fbText')} onChange={e => set({ fbText: e.target.value })} rows={5} className="mt-1 w-full border rounded-lg px-3 py-2" /></label>}
         {d.platforms.includes('ig') && <label className="block"><span className="font-bold text-gray-700">טקסט לאינסטגרם <span className="font-normal text-xs text-gray-500">({d.igText.length}/2200 · קישורים לא לחיצים - "הקישור בביו")</span></span>
           <textarea disabled={locked} value={d.igText} onFocus={() => (focus.current = 'igText')} onChange={e => set({ igText: e.target.value })} rows={5} className="mt-1 w-full border rounded-lg px-3 py-2" /></label>}
-
-        {!locked && fixed.length > 0 && (
+        {!locked && brand.fixedTexts.length > 0 && (
           <div className="flex flex-wrap gap-1 items-center"><span className="text-xs text-gray-500">טקסט קבוע:</span>
-            {fixed.map((t, i) => <button key={i} onClick={() => insert(t.value)} className="text-xs px-2 py-1 rounded-full bg-gray-100 hover:bg-gray-200" title={t.value}>+ {t.label}</button>)}</div>
+            {brand.fixedTexts.map((t, i) => <button key={i} onClick={() => insert(t.value)} className="text-xs px-2 py-1 rounded-full bg-gray-100 hover:bg-gray-200" title={t.value}>+ {t.label}</button>)}</div>
         )}
 
-        <div>
-          <div className="font-bold text-gray-700 mb-1">תמונה</div>
-          <div className="flex items-center gap-3">
-            {d.media[0] ? <img src={d.media[0].url} alt="" className="w-24 h-24 object-cover rounded-lg border" /> : <div className="w-24 h-24 rounded-lg border border-dashed flex items-center justify-center text-gray-300"><ImagePlus className="w-6 h-6" /></div>}
-            {!locked && <div className="space-y-1">
-              <input ref={file} type="file" accept="image/*" className="hidden" onChange={e => { pick(e.target.files?.[0]); e.target.value = ''; }} />
-              <button onClick={() => file.current?.click()} disabled={!!busy} className="px-3 py-1.5 rounded-lg bg-gray-100 hover:bg-gray-200 font-bold flex items-center gap-1">{busy === 'img' && <Loader2 className="w-4 h-4 animate-spin" />}{d.media[0] ? 'החלפת תמונה' : 'העלאת תמונה'}</button>
-              {d.media[0] && <button onClick={() => set({ media: [] })} className="text-xs text-red-600">הסרה</button>}
-              <p className="text-xs text-gray-500">התמונה מותאמת אוטומטית לאינסטגרם. יצירת תמונה וסרטון עם AI - בשלב הבא.</p>
-            </div>}
-          </div>
+        {/* ---- media ---- */}
+        <div className="border rounded-lg p-2 space-y-2">
+          <div className="font-bold text-gray-700">{d.kind === 'video' ? 'סרטון' : d.kind === 'carousel' ? 'תמונות הקרוסלה (2-10, לפי הסדר)' : 'תמונה'}</div>
+          {d.kind !== 'video' && (
+            <div className="flex flex-wrap gap-2">
+              {d.media.length === 0 && <div className="w-24 h-24 rounded-lg border border-dashed flex items-center justify-center text-gray-300"><ImagePlus className="w-6 h-6" /></div>}
+              {d.media.map((m, i) => (
+                <div key={m.id} className="relative">
+                  <img src={m.url} alt="" className="w-24 h-24 object-cover rounded-lg border" />
+                  {!locked && <div className="absolute inset-x-0 bottom-0 flex justify-between bg-black/50 text-white text-xs rounded-b-lg px-1">
+                    {d.kind === 'carousel' ? <><button onClick={() => moveMedia(i, -1)}>›</button><button onClick={() => set({ media: d.media.filter((_, j) => j !== i), formats: {} })}>✕</button><button onClick={() => moveMedia(i, 1)}>‹</button></> : <button className="mx-auto" onClick={() => set({ media: [], formats: {} })}>הסרה</button>}
+                  </div>}
+                </div>))}
+            </div>)}
+          {vid && (
+            <div className="space-y-1">
+              {vid.size === 0 || vid.size <= 4_000_000 ? <video src={vid.url} controls className="max-h-64 rounded-lg border" /> : <div className="text-xs text-gray-600">🎬 סרטון {(vid.size / 1048576).toFixed(1)}MB (תצוגה מקדימה זמינה רק לסרטונים עד 4MB)</div>}
+              {!locked && <button onClick={() => set({ media: [] })} className="text-xs text-red-600">הסרה</button>}
+            </div>)}
+          {!locked && (
+            <>
+              <div className="flex flex-wrap gap-2 items-center">
+                <input ref={imgFile} type="file" accept="image/*" multiple={d.kind === 'carousel'} className="hidden" onChange={e => { addImages(e.target.files); e.target.value = ''; }} />
+                <input ref={vidFile} type="file" accept="video/mp4,video/quicktime" className="hidden" onChange={e => { pickVideo(e.target.files?.[0]); e.target.value = ''; }} />
+                {d.kind !== 'video'
+                  ? <button onClick={() => imgFile.current?.click()} disabled={!!busy || (d.kind === 'carousel' && d.media.length >= 10)} className="px-3 py-1.5 rounded-lg bg-gray-100 hover:bg-gray-200 font-bold flex items-center gap-1">{busy === 'img' && <Loader2 className="w-4 h-4 animate-spin" />}{d.kind === 'carousel' ? 'הוספת תמונות' : d.media[0] ? 'החלפת תמונה' : 'העלאת תמונה'}</button>
+                  : <button onClick={() => vidFile.current?.click()} disabled={!!busy} className="px-3 py-1.5 rounded-lg bg-gray-100 hover:bg-gray-200 font-bold flex items-center gap-1">{busy === 'upvid' && <Loader2 className="w-4 h-4 animate-spin" />}העלאת סרטון מוכן (MP4){busy === 'upvid' && ` ${progress}%`}</button>}
+              </div>
+              <div className="flex flex-wrap gap-2 items-center bg-purple-50 border border-purple-200 rounded-lg p-2">
+                <input value={mediaPrompt} onChange={e => setMediaPrompt(e.target.value)} placeholder={d.kind === 'video' ? 'מה יהיה בסרטון? (ריק = לפי כוונת הפוסט)' : 'מה לצייר? (ריק = לפי כוונת הפוסט)'} className="flex-1 min-w-[10rem] border rounded px-2 py-1 bg-white" />
+                <select value={aspect} onChange={e => setAspect(e.target.value)} className="border rounded px-2 py-1 bg-white">
+                  {d.kind === 'video' ? <><option value="9:16">9:16 (ריל)</option><option value="16:9">16:9</option></> : <><option value="4:5">4:5</option><option value="1:1">1:1</option><option value="16:9">16:9</option><option value="9:16">9:16</option></>}
+                </select>
+                <button onClick={d.kind === 'video' ? genVideo : genImage} disabled={!!busy} className="bg-purple-600 hover:bg-purple-700 text-white font-bold rounded-lg px-3 py-1.5 flex items-center gap-1 disabled:opacity-50 whitespace-nowrap">
+                  {busy === 'genimg' || busy === 'genvid' ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}{d.kind === 'video' ? `צור סרטון עם AI${busy === 'genvid' ? ` ${progress}%` : ''}` : 'צור תמונה עם AI'}</button>
+              </div>
+              {d.kind === 'video' && <p className="text-xs text-gray-500">סרטון AI לוקח כמה דקות - אפשר להישאר במסך. סרטון שהפקתם בעצמכם - מעלים מוכן.</p>}
+            </>)}
         </div>
 
-        {post && (post.results.fb || post.results.ig) && (
+        {/* ---- formats of one picture ---- */}
+        {d.kind === 'image' && d.media[0] && (
+          <div className="border rounded-lg p-2 space-y-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-bold text-gray-700">כל הפורמטים</span>
+              {!locked && <button onClick={makeAll} disabled={!!busy} className="px-3 py-1.5 rounded-lg bg-gray-100 hover:bg-gray-200 font-bold flex items-center gap-1">{busy === 'formats' && <Loader2 className="w-4 h-4 animate-spin" />}צור פורמטים מהתמונה הזו</button>}
+              {!locked && brand.logo && <label className="flex items-center gap-1 text-xs"><input type="checkbox" checked={withLogo} onChange={e => setWithLogo(e.target.checked)} /> עם הלוגו</label>}
+            </div>
+            <div className="flex flex-wrap gap-3">
+              {FORMATS.map(f => (
+                <div key={f.key} className="text-xs text-center">
+                  {d.formats[f.key] ? <img src={d.formats[f.key]!.url} alt="" className="h-24 rounded border mx-auto" /> : <div className="h-24 w-16 rounded border border-dashed text-gray-300 flex items-center justify-center">—</div>}
+                  <div className="text-gray-600 mt-1">{f.label}</div></div>))}
+            </div>
+            <p className="text-xs text-gray-500">אחרי שהתמונה מאושרת: פייסבוק, אינסטגרם וסטורי מקבלים כל אחד את הצורה שלו (התמונה כולה על רקע מטושטש + הלוגו). בלי זה - נשלחת התמונה כמו שהיא.</p>
+          </div>
+        )}
+
+        {post && (['fb', 'ig', 'igs'] as Platform[]).some(p => post.results[p]) && (
           <div className="rounded-lg bg-gray-50 border p-2 space-y-1 text-xs">
-            {(['fb', 'ig'] as Platform[]).map(p => post.results[p] && (
-              <div key={p}>{p === 'fb' ? 'פייסבוק' : 'אינסטגרם'}: {post.results[p]!.ok
+            {(['fb', 'ig', 'igs'] as Platform[]).map(p => post.results[p] && (
+              <div key={p}>{PLATFORM_LABEL[p]}: {post.results[p]!.ok
                 ? <>✅ פורסם {post.results[p]!.permalink && <a href={post.results[p]!.permalink} target="_blank" rel="noreferrer" className="text-blue-700 underline">לפוסט</a>}</>
-                : <span className="text-red-700">❌ {post.results[p]!.error}</span>}</div>
+                : post.results[p]!.pending ? <span className="text-amber-700">⏳ {post.results[p]!.error}</span> : <span className="text-red-700">❌ {post.results[p]!.error}</span>}</div>
             ))}
           </div>
         )}
