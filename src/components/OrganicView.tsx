@@ -28,6 +28,12 @@ export default function OrganicView({ onBrand }: { onBrand: () => void }) {
   }, [year]);
   useEffect(() => { setLoading(true); load(); }, [load]);
 
+  // a step to the previous / next month, across the year's edge
+  const step = (delta: -1 | 1) => {
+    const m = month + delta;
+    if (m < 0) { setYear(year - 1); setMonth(11); } else if (m > 11) { setYear(year + 1); setMonth(0); } else setMonth(m);
+  };
+
   const move = async (id: string, to: Date) => {
     const p = posts.find(x => x.id === id);
     if (!p || p.status === 'published' || p.status === 'publishing') return;
@@ -68,7 +74,7 @@ export default function OrganicView({ onBrand }: { onBrand: () => void }) {
           <div className="grid lg:grid-cols-[minmax(0,26rem)_1fr] gap-4 items-start">
             <YearWheel year={year} posts={posts} month={month} onMonth={setMonth} />
             <MonthBoard year={year} month={month} posts={posts.filter(p => !p.scheduledAt || (new Date(p.scheduledAt).getFullYear() === year && new Date(p.scheduledAt).getMonth() === month))}
-              onOpen={id => setEditor({ id })} onNew={at => setEditor({ id: null, at })} onMove={move} />
+              onStep={step} onOpen={id => setEditor({ id })} onNew={at => setEditor({ id: null, at })} onMove={move} />
           </div>
           <p className="text-xs text-gray-500">גוררים פוסט ליום אחר כדי להזיז אותו. פוסט מתפרסם אוטומטית בזמן שנקבע - רק אחרי שאישרתם אותו.</p>
         </div>

@@ -2,8 +2,8 @@
 import React, { useState } from 'react';
 import { DAYS, MONTHS, PostLite, STATUS_COLOR, STATUS_LABEL, pad } from './organicTypes';
 
-export default function MonthBoard({ year, month, posts, onOpen, onNew, onMove }: {
-  year: number; month: number; posts: PostLite[];
+export default function MonthBoard({ year, month, posts, onOpen, onNew, onMove, onStep }: {
+  year: number; month: number; posts: PostLite[]; onStep: (delta: -1 | 1) => void;
   onOpen: (id: string) => void; onNew: (date: Date) => void; onMove: (id: string, to: Date) => void;
 }) {
   const [over, setOver] = useState<number | null>(null);
@@ -37,7 +37,11 @@ export default function MonthBoard({ year, month, posts, onOpen, onNew, onMove }
 
   return (
     <div>
-      <div className="font-bold text-gray-800 mb-2">{MONTHS[month]} {year}</div>
+      <div className="flex items-center justify-center gap-3 mb-2">
+        <button onClick={() => onStep(-1)} aria-label="החודש הקודם" className="px-3 py-1 rounded-lg bg-gray-100 hover:bg-gray-200 font-bold">›</button>
+        <div className="font-bold text-gray-800 min-w-[8rem] text-center">{MONTHS[month]} {year}</div>
+        <button onClick={() => onStep(1)} aria-label="החודש הבא" className="px-3 py-1 rounded-lg bg-gray-100 hover:bg-gray-200 font-bold">‹</button>
+      </div>
       <div className="grid grid-cols-7 gap-px bg-gray-200 border border-gray-200 rounded-lg overflow-hidden text-sm">
         {DAYS.map(d => <div key={d} className="bg-gray-50 text-center text-xs font-bold text-gray-500 py-1">{d}</div>)}
         {cells.map((day, i) => day == null ? <div key={i} className="bg-gray-50 min-h-[84px]" /> : (
