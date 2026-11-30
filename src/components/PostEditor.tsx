@@ -33,7 +33,7 @@ export default function PostEditor({ id, startAt, planId, onClose, onChanged }: 
     fetch('/api/brand').then(r => r.json()).then(x => x?.success && setBrand({ fixedTexts: x.brand.fixedTexts || [], logo: x.brand.logo || null })).catch(() => {});
   }, [id]);
 
-  const locked = post?.status === 'published' || post?.status === 'publishing';
+  const locked = post?.status === 'published' || post?.status === 'publishing' || post?.status === 'fb_scheduled';
   const set = (patch: Partial<Draft>) => setD(prev => ({ ...prev, ...patch }));
   const togglePf = (p: Platform) => set({ platforms: d.platforms.includes(p) ? d.platforms.filter(x => x !== p) : [...d.platforms, p] });
   const isoWhen = () => d.when ? new Date(d.when).toISOString() : null;
@@ -124,6 +124,11 @@ export default function PostEditor({ id, startAt, planId, onClose, onChanged }: 
     const x = await json(`/api/organic/posts/${post!.id}`, undefined, 'DELETE');
     if (x?.success) { onChanged(); onClose(); } else setMsg(x?.error || 'המחיקה נכשלה');
   });
+  const duplicate = () => run('dup', async () => {
+    const x = await json(`/api/organic/posts/${post!.id}/duplicate`);
+    if (!x?.success) { setMsg(x?.error || 'השכפול נכשל'); return; }
+    onChanged(); load(x.post); setMsg('✓ נוצרה טיוטה חדשה מהפוסט (בלי מועד) - אפשר לערוך אותה' + (x.note ? ` · ${x.note}` : ''));
+  });
   const insert = (text: string) => set({ [focus.current]: (d[focus.current] ? d[focus.current] + '\n' : '') + text } as any);
 
   const status = post?.status;
@@ -170,7 +175,7 @@ export default function PostEditor({ id, startAt, planId, onClose, onChanged }: 
         {/* ---- media ---- */}
         <div className="border rounded-lg p-2 space-y-2">
           <div className="font-bold text-gray-700">{d.kind === 'video' ? 'סרטון' : d.kind === 'carousel' ? 'תמונות הקרוסלה (2-10, לפי הסדר)' : 'תמונה'}</div>
-          {d.kind !== 'video' && (
+          {(d.kind !== 'video' || !vid) && (
             <div className="flex flex-wrap gap-2">
               {d.media.length === 0 && <div className="w-24 h-24 rounded-lg border border-dashed flex items-center justify-center text-gray-300"><ImagePlus className="w-6 h-6" /></div>}
               {d.media.map((m, i) => (
@@ -237,6 +242,12 @@ export default function PostEditor({ id, startAt, planId, onClose, onChanged }: 
         {post?.error && status === 'failed' && <p className="text-xs text-red-700 bg-red-50 rounded-lg p-2">{post.error}</p>}
         {msg && <p className={`text-xs ${msg.startsWith('✓') ? 'text-green-700' : 'text-red-700'}`}>{msg}</p>}
 
+        {post && locked && (
+          <div className="flex flex-wrap items-center gap-2 pt-1">
+            <button onClick={duplicate} disabled={!!busy} className="bg-[#075E54] text-white font-bold rounded-lg px-3 py-2">📋 שכפל כפוסט חדש</button>
+            {post.imported && <span className="text-xs text-gray-500">⬇ מיובא מהמערכת הישנה / מ-Meta</span>}
+            {status === 'fb_scheduled' && <span className="text-xs text-purple-700">פייסבוק תפרסם אותו בעצמה במועד שנקבע; שינוי או ביטול - ב-Meta Business Suite</span>}
+          </div>)}
         {!locked && (
           <div className="flex flex-wrap gap-2 pt-1">
             <button onClick={() => run('save', async () => { const p = await save(); if (p) setMsg('✓ נשמר'); })} disabled={!!busy} className="bg-gray-100 hover:bg-gray-200 font-bold rounded-lg px-3 py-2">שמירה כטיוטה</button>

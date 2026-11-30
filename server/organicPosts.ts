@@ -21,7 +21,7 @@ const PLATFORM_NAME: Record<Platform, string> = { fb: 'פייסבוק', ig: 'א�
 const MAX_VIDEO = 80 * 1024 * 1024;
 
 let ready = false;
-async function ensureOrganicTables() {
+export async function ensureOrganicTables() {
   const p = await ensureTables();
   if (ready) return p;
   await p.query(`
@@ -47,6 +47,9 @@ async function ensureOrganicTables() {
     CREATE INDEX IF NOT EXISTS mk_posts_t ON mk_posts (tenant_id, scheduled_at);
     CREATE INDEX IF NOT EXISTS mk_posts_due ON mk_posts (status, scheduled_at);
     ALTER TABLE mk_posts ADD COLUMN IF NOT EXISTS formats JSONB NOT NULL DEFAULT '{}';
+    ALTER TABLE mk_posts ADD COLUMN IF NOT EXISTS external_key TEXT;
+    ALTER TABLE mk_posts ADD COLUMN IF NOT EXISTS imported BOOLEAN NOT NULL DEFAULT false;
+    CREATE UNIQUE INDEX IF NOT EXISTS mk_posts_ext ON mk_posts (tenant_id, external_key) WHERE external_key IS NOT NULL;
     CREATE TABLE IF NOT EXISTS mk_media_jobs (
       id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, post_id BIGINT, op TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'running',
       asset_id TEXT, error TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT now()
@@ -59,10 +62,10 @@ async function ensureOrganicTables() {
 // ---------- pictures (public by a signature, so Meta can fetch them for Instagram) ----------
 const signKey = () => process.env.SSO_SHARED_SECRET || process.env.MK_SESSION_SECRET || '';
 const assetSig = (id: string) => crypto.createHmac('sha256', signKey()).update(`asset:${id}`).digest('hex').slice(0, 32);
-const assetPath = (id: string) => `/api/organic/asset/${id}?sig=${assetSig(id)}`;
+export const assetPath = (id: string) => `/api/organic/asset/${id}?sig=${assetSig(id)}`;
 const assetUrl = (id: string) => `${PUBLIC_URL()}${assetPath(id)}`;
 
-function sniffImage(b: Buffer): string | null {
+export function sniffImage(b: Buffer): string | null {
   if (b.length > 4 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return 'image/jpeg';
   if (b.length > 8 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) return 'image/png';
   return null;
@@ -124,18 +127,18 @@ export function planSlots(s: Schedule, now = new Date()): Date[] {
 }
 
 // ---------- rows ----------
-const parsePlatforms = (v: any): Platform[] => {
+export const parsePlatforms = (v: any): Platform[] => {
   const a = (Array.isArray(v) ? v : []).filter((x: any) => x === 'fb' || x === 'ig' || x === 'igs') as Platform[];
   return Array.from(new Set(a));
 };
 const text = (v: any, n: number) => String(v ?? '').slice(0, n);
 
-const KINDS = ['image', 'carousel', 'video'];
-function outPost(r: any, full = true, info: Record<string, { mime: string; size: number }> = {}) {
+export const KINDS = ['image', 'carousel', 'video'];
+export function outPost(r: any, full = true, info: Record<string, { mime: string; size: number }> = {}) {
   const media: string[] = Array.isArray(r.media) ? r.media : [];
   const formats: Record<string, string> = r.formats || {};
   const base = {
-    id: String(r.id), planId: r.plan_id ? String(r.plan_id) : null, intent: r.intent, kind: r.kind,
+    id: String(r.id), planId: r.plan_id ? String(r.plan_id) : null, intent: r.intent, kind: r.kind, imported: !!r.imported,
     platforms: r.platforms, status: r.status, scheduledAt: r.scheduled_at ? new Date(r.scheduled_at).toISOString() : null,
     hasMedia: media.length > 0, thumb: media[0] && r.kind !== 'video' ? assetPath(media[0]) : null, error: r.error || null,
     fbText: full ? r.fb_text : String(r.fb_text || '').slice(0, 90), igText: full ? r.ig_text : undefined,
@@ -147,7 +150,7 @@ function outPost(r: any, full = true, info: Record<string, { mime: string; size:
     results: r.results || {}, approvedBy: r.approved_by, publishedAt: r.published_at,
   } : base;
 }
-const fullPost = async (r: any) => outPost(r, true, await assetInfo([...(r.media || []), ...Object.values(r.formats || {}) as string[]]));
+export const fullPost = async (r: any) => outPost(r, true, await assetInfo([...(r.media || []), ...Object.values(r.formats || {}) as string[]]));
 const outPlan = (r: any, counts?: Record<string, number>) => ({
   id: String(r.id), name: r.name, intent: r.intent, platforms: r.platforms, schedule: r.schedule, counts: counts || {},
 });
@@ -383,7 +386,7 @@ export function registerOrganicRoutes(app: express.Express) {
       const t = currentTenant(), id = String(req.params.id).replace(/\D/g, '') || '0';
       const cur = (await p.query('SELECT * FROM mk_posts WHERE id=$1 AND tenant_id=$2', [id, t])).rows[0];
       if (!cur) return res.json({ success: false, error: 'הפוסט לא נמצא' });
-      if (['publishing', 'published'].includes(cur.status)) return res.json({ success: false, error: cur.status === 'published' ? 'הפוסט כבר פורסם - עריכה נעשית בפייסבוק / באינסטגרם' : 'הפוסט מתפרסם עכשיו' });
+      if (['publishing', 'published', 'fb_scheduled'].includes(cur.status)) return res.json({ success: false, error: cur.status === 'published' ? 'הפוסט כבר פורסם - עריכה נעשית בפייסבוק / באינסטגרם' : cur.status === 'fb_scheduled' ? 'הפוסט מתוזמן בפייסבוק - לשינוי: Meta Business Suite (או שכפלו אותו כפוסט חדש)' : 'הפוסט מתפרסם עכשיו' });
       const b = req.body || {};
       const at = 'scheduledAt' in b ? (b.scheduledAt ? new Date(b.scheduledAt) : null) : undefined;
       if (at && isNaN(+at)) return res.json({ success: false, error: 'תאריך לא תקין' });
@@ -481,6 +484,24 @@ export function registerOrganicRoutes(app: express.Express) {
       if (!row) return res.json({ success: false, error: 'הפוסט כבר מתפרסם או פורסם' });
       const done = await publishRow(row);
       res.json({ success: done.status === 'published', post: await fullPost(done), error: done.status === 'published' ? undefined : done.error });
+    } catch (e) { fail(res, e); }
+  });
+
+  // --- a copy of any post as a NEW draft (same texts and pictures, no time) - the way to reuse a published / imported post ---
+  app.post('/api/organic/posts/:id/duplicate', async (req, res) => {
+    if (!db()) return res.json(noDb);
+    try {
+      const p = await ensureOrganicTables();
+      const cur = (await p.query('SELECT * FROM mk_posts WHERE id=$1 AND tenant_id=$2', [String(req.params.id).replace(/\D/g, '') || 0, currentTenant()])).rows[0];
+      if (!cur) return res.json({ success: false, error: 'הפוסט לא נמצא' });
+      // an imported video keeps only its still picture here (the video stays on Facebook) → a picture draft
+      const importedVideo = cur.imported && cur.kind === 'video';
+      const platforms = parsePlatforms(cur.platforms).filter((x: string) => x !== 'igs');
+      const r = await p.query(
+        `INSERT INTO mk_posts (tenant_id, plan_id, intent, kind, platforms, fb_text, ig_text, media, created_by)
+         VALUES ($1,NULL,$2,$3,$4,$5,$6,$7,$8) RETURNING *`,
+        [currentTenant(), cur.intent, importedVideo ? 'image' : cur.kind, JSON.stringify(platforms.length ? platforms : ['fb', 'ig']), cur.fb_text, cur.ig_text, JSON.stringify(cur.media || []), currentUser()?.email || null]);
+      res.json({ success: true, post: await fullPost(r.rows[0]), note: importedVideo ? 'הסרטון המקורי נשאר בפייסבוק - זו טיוטה עם התמונה בלבד; להעלות סרטון אפשר בסוג "סרטון"' : undefined });
     } catch (e) { fail(res, e); }
   });
 

@@ -1,8 +1,9 @@
 export type Platform = 'fb' | 'ig' | 'igs';
 export type Kind = 'image' | 'carousel' | 'video';
 export const PLATFORM_LABEL: Record<Platform, string> = { fb: 'פייסבוק', ig: 'אינסטגרם', igs: 'סטורי באינסטגרם' };
-export type Status = 'draft' | 'scheduled' | 'publishing' | 'published' | 'failed';
+export type Status = 'draft' | 'scheduled' | 'publishing' | 'published' | 'failed' | 'fb_scheduled';
 export type PostLite = {
+  imported?: boolean;
   id: string; planId: string | null; intent: string; kind: string; platforms: Platform[]; status: Status;
   scheduledAt: string | null; hasMedia: boolean; thumb: string | null; error: string | null; fbText: string;
 };
@@ -15,8 +16,8 @@ export type PostFull = PostLite & {
 export type Schedule = { startDate?: string; endDate?: string; weekdays?: number[]; times?: string[]; count?: number };
 export type Plan = { id: string; name: string; intent: string; platforms: Platform[]; schedule: Schedule; counts: Partial<Record<Status, number>> };
 
-export const STATUS_LABEL: Record<Status, string> = { draft: 'טיוטה', scheduled: 'מאושר ומתוזמן', publishing: 'מתפרסם…', published: 'פורסם', failed: 'נכשל' };
-export const STATUS_COLOR: Record<Status, string> = { draft: '#9CA3AF', scheduled: '#2563EB', publishing: '#D97706', published: '#16A34A', failed: '#DC2626' };
+export const STATUS_LABEL: Record<Status, string> = { draft: 'טיוטה', scheduled: 'מאושר ומתוזמן', publishing: 'מתפרסם…', published: 'פורסם', failed: 'נכשל', fb_scheduled: 'מתוזמן בפייסבוק' };
+export const STATUS_COLOR: Record<Status, string> = { draft: '#9CA3AF', scheduled: '#2563EB', publishing: '#D97706', published: '#16A34A', failed: '#DC2626', fb_scheduled: '#7C3AED' };
 export const MONTHS = ['ינואר', 'פברואר', 'מרץ', 'אפריל', 'מאי', 'יוני', 'יולי', 'אוגוסט', 'ספטמבר', 'אוקטובר', 'נובמבר', 'דצמבר'];
 export const DAYS = ['א׳', 'ב׳', 'ג׳', 'ד׳', 'ה׳', 'ו׳', 'ש׳'];
 export const pad = (n: number) => String(n).padStart(2, '0');

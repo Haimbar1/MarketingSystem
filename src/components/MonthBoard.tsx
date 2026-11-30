@@ -21,7 +21,7 @@ export default function MonthBoard({ year, month, posts, onOpen, onNew, onMove }
 
   const chip = (p: PostLite) => {
     const d = p.scheduledAt ? new Date(p.scheduledAt) : null;
-    const movable = p.status !== 'published' && p.status !== 'publishing';
+    const movable = p.status !== 'published' && p.status !== 'publishing' && p.status !== 'fb_scheduled';
     return (
       <button key={p.id} draggable={movable} onDragStart={e => e.dataTransfer.setData('text/plain', p.id)} onClick={() => onOpen(p.id)}
         title={`${STATUS_LABEL[p.status]}${p.error ? ' · ' + p.error : ''}`}
@@ -29,6 +29,7 @@ export default function MonthBoard({ year, month, posts, onOpen, onNew, onMove }
         <span className="w-2 h-2 rounded-full shrink-0" style={{ background: STATUS_COLOR[p.status] }} />
         {d && <span className="text-gray-500 shrink-0" dir="ltr">{pad(d.getHours())}:{pad(d.getMinutes())}</span>}
         <span className="truncate">{p.fbText || p.intent || '(ריק)'}</span>
+        {p.imported && <span className="text-[9px] text-gray-400 shrink-0" title="מיובא מהמערכת הישנה">⬇</span>}
         <span className="text-[9px] text-gray-400 shrink-0">{p.kind === 'carousel' ? '🎞️' : p.kind === 'video' ? '🎬' : ''}{p.platforms.includes('fb') ? 'f' : ''}{p.platforms.includes('ig') ? 'ig' : ''}{p.platforms.includes('igs') ? 's' : ''}</span>
       </button>
     );

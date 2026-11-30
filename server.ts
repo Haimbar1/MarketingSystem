@@ -16,6 +16,7 @@ import { registerDeleteRoutes } from './server/deleteObjects.js';
 import { registerAdEditRoutes } from './server/adEdits.js';
 import { registerBrandRoutes } from './server/brand.js';
 import { registerOrganicRoutes, registerOrganicPublicRoutes } from './server/organicPosts.js';
+import { registerImportRoutes } from './server/importOld.js';
 
 const requestHost = (req: express.Request) =>
   String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim().toLowerCase();
@@ -71,6 +72,8 @@ export async function createApp({ serveFrontend }: { serveFrontend: boolean }) {
   registerBrandRoutes(app);
   // Organic posts: plans → posts → approval → our cron publishes to Facebook + Instagram.
   registerOrganicRoutes(app);
+  // what was published before: Facebook / Instagram + the old system's history → this module.
+  registerImportRoutes(app);
 
   app.use('/api', (_req, res) => res.status(404).json({ success: false, error: 'not-found' }));
 

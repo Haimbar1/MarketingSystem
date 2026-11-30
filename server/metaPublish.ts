@@ -96,7 +96,7 @@ export async function publishToFacebook(text: string, media: Media): Promise<Pla
   return { ok: true, id, permalink: link };
 }
 
-async function igUserId(creds: { pageId: string; accessToken: string }): Promise<string | null> {
+export async function igUserId(creds: { pageId: string; accessToken: string }): Promise<string | null> {
   const entered = (await tenantSecret('INSTAGRAM_BUSINESS_ACCOUNT_ID')).trim();
   if (/^\d{5,}$/.test(entered)) return entered;
   const d = await getJson(creds.pageId, creds.accessToken, 'instagram_business_account');

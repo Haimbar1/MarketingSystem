@@ -6,6 +6,7 @@ import MonthBoard from './MonthBoard';
 import PlansPanel from './PlansPanel';
 import PostEditor from './PostEditor';
 import YearWheel from './YearWheel';
+import ImportPanel from './ImportPanel';
 import { Plan, PostLite, STATUS_COLOR, STATUS_LABEL, Status } from './organicTypes';
 
 export default function OrganicView({ onBrand }: { onBrand: () => void }) {
@@ -17,6 +18,7 @@ export default function OrganicView({ onBrand }: { onBrand: () => void }) {
   const [tab, setTab] = useState<'cal' | 'plans'>('cal');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [importOpen, setImportOpen] = useState(false);
   const [editor, setEditor] = useState<{ id: string | null; at?: Date } | null>(null);
 
   const load = useCallback(() => {
@@ -46,8 +48,10 @@ export default function OrganicView({ onBrand }: { onBrand: () => void }) {
           <button key={id} onClick={() => setTab(id)} className={`px-3 py-1.5 rounded-lg text-sm font-bold ${tab === id ? 'bg-[#075E54] text-white' : 'bg-gray-100 text-gray-700 hover:bg-gray-200'}`}>{label}</button>
         ))}
         <button onClick={() => setEditor({ id: null })} className="px-3 py-1.5 rounded-lg text-sm font-bold bg-amber-500 text-white">＋ פוסט חדש</button>
+        <button onClick={() => setImportOpen(o => !o)} className="px-3 py-1.5 rounded-lg text-sm font-bold bg-gray-100 text-gray-700 hover:bg-gray-200">⬇️ ייבוא מהמערכת הישנה</button>
         <button onClick={onBrand} className="px-3 py-1.5 rounded-lg text-sm font-bold bg-gray-100 text-gray-700 hover:bg-gray-200 mr-auto">🎨 מותג וטקסטים קבועים</button>
       </div>
+      {importOpen && <ImportPanel onClose={() => setImportOpen(false)} onDone={(year) => { if (year) setYear(year); setLoading(true); load(); }} />}
       {error && <p className="text-sm text-red-700 bg-red-50 rounded-lg p-3">{error}</p>}
       {loading && <p className="text-sm text-gray-500 flex items-center gap-2"><Loader2 className="w-4 h-4 animate-spin" /> טוען…</p>}
 
