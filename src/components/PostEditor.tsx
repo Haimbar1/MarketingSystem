@@ -3,6 +3,7 @@
 // Once published it's read-only (links to the posts).
 import React, { useEffect, useRef, useState } from 'react';
 import { ImagePlus, Loader2, Sparkles, X } from 'lucide-react';
+import { EMOJI_GROUPS, emojiForLabel, withEmoji } from '../utils/emoji';
 import { FORMATS, makeFormats, uploadOrganicImage, uploadVideo } from '../utils/organicImage';
 import { Kind, PLATFORM_LABEL, Platform, PostFull, STATUS_COLOR, STATUS_LABEL, toLocalInput } from './organicTypes';
 
@@ -24,6 +25,9 @@ export default function PostEditor({ id, startAt, planId, onClose, onChanged }: 
   const [withLogo, setWithLogo] = useState(true);
   const [progress, setProgress] = useState(0);
   const focus = useRef<'fbText' | 'igText'>('fbText');
+  const fbRef = useRef<HTMLTextAreaElement>(null);
+  const igRef = useRef<HTMLTextAreaElement>(null);
+  const [showEmoji, setShowEmoji] = useState(false);
   const imgFile = useRef<HTMLInputElement>(null);
   const vidFile = useRef<HTMLInputElement>(null);
 
@@ -129,7 +133,20 @@ export default function PostEditor({ id, startAt, planId, onClose, onChanged }: 
     if (!x?.success) { setMsg(x?.error || 'השכפול נכשל'); return; }
     onChanged(); load(x.post); setMsg('✓ נוצרה טיוטה חדשה מהפוסט (בלי מועד) - אפשר לערוך אותה' + (x.note ? ` · ${x.note}` : ''));
   });
-  const insert = (text: string) => set({ [focus.current]: (d[focus.current] ? d[focus.current] + '\n' : '') + text } as any);
+  // inserts at the cursor of the last-used text box (fixed texts start on their own line)
+  const insertAt = (text: string, ownLine = false) => {
+    const key = focus.current;
+    const el = key === 'fbText' ? fbRef.current : igRef.current;
+    const cur = d[key];
+    const s = el ? el.selectionStart : cur.length, e = el ? el.selectionEnd : cur.length;
+    const before = cur.slice(0, s), after = cur.slice(e);
+    const pre = ownLine && before && !before.endsWith('\n') ? '\n' : '';
+    const next = before + pre + text + after;
+    const pos = (before + pre + text).length;
+    set({ [key]: next } as any);
+    setTimeout(() => { el?.focus(); el?.setSelectionRange(pos, pos); }, 0);
+  };
+  const insert = (t: { label: string; value: string }) => insertAt(withEmoji(t.label, t.value), true);
 
   const status = post?.status;
   const vid = d.media[0]?.type === 'video' ? d.media[0] : null;
@@ -164,12 +181,26 @@ export default function PostEditor({ id, startAt, planId, onClose, onChanged }: 
         )}
 
         {d.platforms.includes('fb') && <label className="block"><span className="font-bold text-gray-700">טקסט לפייסבוק</span>
-          <textarea disabled={locked} value={d.fbText} onFocus={() => (focus.current = 'fbText')} onChange={e => set({ fbText: e.target.value })} rows={5} className="mt-1 w-full border rounded-lg px-3 py-2" /></label>}
+          <textarea ref={fbRef} disabled={locked} value={d.fbText} onFocus={() => (focus.current = 'fbText')} onChange={e => set({ fbText: e.target.value })} rows={5} className="mt-1 w-full border rounded-lg px-3 py-2" /></label>}
         {d.platforms.includes('ig') && <label className="block"><span className="font-bold text-gray-700">טקסט לאינסטגרם <span className="font-normal text-xs text-gray-500">({d.igText.length}/2200 · קישורים לא לחיצים - "הקישור בביו")</span></span>
-          <textarea disabled={locked} value={d.igText} onFocus={() => (focus.current = 'igText')} onChange={e => set({ igText: e.target.value })} rows={5} className="mt-1 w-full border rounded-lg px-3 py-2" /></label>}
+          <textarea ref={igRef} disabled={locked} value={d.igText} onFocus={() => (focus.current = 'igText')} onChange={e => set({ igText: e.target.value })} rows={5} className="mt-1 w-full border rounded-lg px-3 py-2" /></label>}
         {!locked && brand.fixedTexts.length > 0 && (
           <div className="flex flex-wrap gap-1 items-center"><span className="text-xs text-gray-500">טקסט קבוע:</span>
-            {brand.fixedTexts.map((t, i) => <button key={i} onClick={() => insert(t.value)} className="text-xs px-2 py-1 rounded-full bg-gray-100 hover:bg-gray-200" title={t.value}>+ {t.label}</button>)}</div>
+            {brand.fixedTexts.map((t, i) => <button key={i} onClick={() => insert(t)} className="text-xs px-2 py-1 rounded-full bg-gray-100 hover:bg-gray-200" title={withEmoji(t.label, t.value)}>{emojiForLabel(t.label, t.value)} + {t.label}</button>)}</div>
+        )}
+        {!locked && (
+          <div>
+            <button onClick={() => setShowEmoji(v => !v)} className="text-xs px-2 py-1 rounded-full bg-gray-100 hover:bg-gray-200 font-bold">😊 הוספת אימוג'י</button>
+            {showEmoji && (
+              <div className="mt-1 border rounded-lg p-2 bg-white space-y-1 max-h-52 overflow-y-auto">
+                <div className="text-xs text-gray-500">נכנס במקום הסמן בתיבת הטקסט האחרונה ({focus.current === 'fbText' ? 'פייסבוק' : 'אינסטגרם'})</div>
+                {EMOJI_GROUPS.map(g => (
+                  <div key={g.title} className="flex flex-wrap gap-0.5 items-center">
+                    <span className="text-xs text-gray-400 w-24">{g.title}</span>
+                    {g.items.map(e => <button key={e} onMouseDown={ev => ev.preventDefault()} onClick={() => insertAt(e)} className="text-xl w-8 h-8 rounded hover:bg-gray-100">{e}</button>)}
+                  </div>))}
+              </div>)}
+          </div>
         )}
 
         {/* ---- media ---- */}
