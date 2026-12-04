@@ -17,6 +17,7 @@ import { registerAdEditRoutes } from './server/adEdits.js';
 import { registerBrandRoutes } from './server/brand.js';
 import { registerOrganicRoutes, registerOrganicPublicRoutes } from './server/organicPosts.js';
 import { registerImportRoutes } from './server/importOld.js';
+import { registerSwitcherRoutes } from './server/switcher.js';
 
 const requestHost = (req: express.Request) =>
   String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim().toLowerCase();
@@ -56,6 +57,8 @@ export async function createApp({ serveFrontend }: { serveFrontend: boolean }) {
   app.get('/api/auth/me', (req, res) => {
     res.json({ success: true, user: verifySession(String(req.headers[SESSION_HEADER] || '').trim()) });
   });
+
+  registerSwitcherRoutes(app, requestHost);
 
   // Paid campaigns, step 1: read-only snapshot of the Meta ad account.
   registerAdsSnapshotRoutes(app);

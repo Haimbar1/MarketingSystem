@@ -4,6 +4,7 @@ import { getSession, setSession } from './session';
 import AdsSnapshotView from './components/AdsSnapshotView';
 import BrandSettings from './components/BrandSettings';
 import OrganicView from './components/OrganicView';
+import { BusinessSwitcher, ModuleSwitcher } from './components/Switchers';
 
 type User = { tenantId: string; tenantName?: string | null; email: string; name?: string | null; role?: string | null };
 type Tab = 'paid' | 'organic';
@@ -67,7 +68,11 @@ export default function App() {
             <div className="font-bold">מערכת השיווק</div>
             <div className="text-xs text-white/80 truncate">{user?.tenantName || `עסק ${user?.tenantId}`} · {user?.name || user?.email}</div>
           </div>
-          <a href={PORTAL_URL} className="text-xs text-white/80 hover:text-white shrink-0">לפורטל</a>
+          <div className="flex items-center gap-2 shrink-0">
+            <BusinessSwitcher currentId={user?.tenantId || ''} currentName={user?.tenantName || `עסק ${user?.tenantId}`} />
+            <ModuleSwitcher />
+            <a href={PORTAL_URL} className="text-xs text-white/80 hover:text-white">לפורטל</a>
+          </div>
         </div>
         <nav className="max-w-6xl mx-auto px-4 flex gap-1">
           {([['paid', '📣 ממומן'], ['organic', '📝 אורגני']] as [Tab, string][]).map(([id, label]) => (
