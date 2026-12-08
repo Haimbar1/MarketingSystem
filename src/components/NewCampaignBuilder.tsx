@@ -6,6 +6,7 @@
 // Server: server/campaignBuilder.ts. In the page, not a pop-up.
 import React, { useEffect, useRef, useState } from 'react';
 import { ArrowRight, Loader2, X, Plus } from 'lucide-react';
+import MediaLibrary, { LibItem } from './MediaLibrary';
 import { uploadMedia, UploadedMedia } from '../utils/mediaUpload';
 
 type Place = { key: string; name: string; type: 'city' | 'region' | 'country'; region?: string; radiusKm?: number | null };
@@ -51,6 +52,7 @@ export default function NewCampaignBuilder({ onBack }: { onBack: () => void }) {
   const [placeQ, setPlaceQ] = useState('');
   const [placeHits, setPlaceHits] = useState<Place[]>([]);
   const [uploadPct, setUploadPct] = useState('');
+  const [showLib, setShowLib] = useState(false);
   const [result, setResult] = useState<any>(null);
   const [activated, setActivated] = useState(false);
   const [saved, setSaved] = useState<{ briefs: any[]; drafts: any[]; published: any[] } | null>(null);
@@ -186,6 +188,22 @@ export default function NewCampaignBuilder({ onBack }: { onBack: () => void }) {
     try {
       const m: UploadedMedia = await uploadMedia(file, (pct, st) => setUploadPct(st === 'processing' ? 'מטא מעבדת את הסרטון…' : `מעלה… ${pct}%`));
       await save({ ...draft, media: [...draft.media, m.type === 'image' ? { type: 'image', hash: m.hash, thumb: m.thumb, name: m.name } : { type: 'video', id: m.id, thumb: m.thumb, name: m.name }] });
+    } catch (e: any) { setError(e?.message || 'ההעלאה נכשלה'); } finally { setBusy(''); setUploadPct(''); }
+  };
+
+  // pictures uploaded before (organic / earlier) → uploaded to the ad account
+  const addFromLibrary = async (items: LibItem[]) => {
+    setShowLib(false);
+    if (!draft || !items.length) return;
+    setBusy('upload'); setError('');
+    try {
+      let cur = draft;
+      for (const it of items) {
+        const blob = await fetch(it.url).then(r => r.blob());
+        const m = await uploadMedia(new File([blob], (it.name || 'image').replace(/\.\w+$/, '') + '.jpg', { type: blob.type || 'image/jpeg' }), (pct, st) => setUploadPct(`מעלה… ${pct}%`));
+        if (m.type === 'image') cur = { ...cur, media: [...cur.media, { type: 'image', hash: m.hash, thumb: m.thumb, name: m.name }] };
+      }
+      await save(cur);
     } catch (e: any) { setError(e?.message || 'ההעלאה נכשלה'); } finally { setBusy(''); setUploadPct(''); }
   };
 
@@ -410,6 +428,8 @@ export default function NewCampaignBuilder({ onBack }: { onBack: () => void }) {
                 📁 {draft.media.length ? 'עוד תמונה / סרטון' : 'העלאת תמונה / סרטון'}
                 <input type="file" accept="image/*,video/*" className="hidden" onChange={e => { addMedia(e.target.files?.[0] || null); e.target.value = ''; }} />
               </label>
+              <button onClick={() => setShowLib(true)} disabled={!!busy} className="inline-flex items-center gap-1 bg-white border border-blue-300 text-blue-800 font-bold rounded-lg px-3 py-1 mr-1 disabled:opacity-50">📚 תמונה מהספרייה</button>
+              {showLib && <MediaLibrary type="image" multiple onPick={addFromLibrary} onClose={() => setShowLib(false)} />}
               {busy === 'upload' && <span className="text-gray-500 mr-2 inline-flex items-center gap-1"><Loader2 className="w-3.5 h-3.5 animate-spin" /> {uploadPct}</span>}
             </div>
 

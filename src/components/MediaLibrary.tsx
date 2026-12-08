@@ -1,0 +1,48 @@
+// The media library: pictures / videos uploaded before (including AI ones and what was imported from the old
+// system / Meta). Pick one or several instead of uploading again.
+import React, { useEffect, useState } from 'react';
+import { Loader2, X } from 'lucide-react';
+
+export type LibItem = { id: string; url: string; type: 'image' | 'video'; size: number; name: string; createdAt: string };
+
+export default function MediaLibrary({ type, multiple, onPick, onClose }: { type: 'image' | 'video'; multiple?: boolean; onPick: (items: LibItem[]) => void; onClose: () => void }) {
+  const [items, setItems] = useState<LibItem[] | null>(null);
+  const [sel, setSel] = useState<string[]>([]);
+  const [err, setErr] = useState('');
+  useEffect(() => {
+    fetch(`/api/organic/library?type=${type}`).then(r => r.json()).then(x => x?.success ? setItems(x.items) : (setErr(x?.error || 'הטעינה נכשלה'), setItems([]))).catch(() => { setErr('שגיאת רשת'); setItems([]); });
+  }, [type]);
+  const toggle = (id: string) => setSel(multiple ? (s => s.includes(id) ? s.filter(x => x !== id) : [...s, id]) : s => s[0] === id ? [] : [id]);
+  const confirm = () => onPick((items || []).filter(i => sel.includes(i.id)).sort((a, b) => sel.indexOf(a.id) - sel.indexOf(b.id)));
+  return (
+    <div className="fixed inset-0 z-[60] bg-black/50 flex items-center justify-center p-2" dir="rtl" onClick={e => e.target === e.currentTarget && onClose()}>
+      <div className="bg-white rounded-xl shadow-xl w-full max-w-2xl max-h-[90vh] flex flex-col p-3 text-sm">
+        <div className="flex items-center justify-between mb-2">
+          <div className="font-bold text-base">📚 {type === 'video' ? 'הסרטונים שהועלו בעבר' : 'התמונות שהועלו בעבר'}</div>
+          <button onClick={onClose}><X className="w-4 h-4" /></button>
+        </div>
+        <div className="overflow-y-auto flex-1">
+          {items === null && <div className="p-6 text-center text-gray-500"><Loader2 className="w-5 h-5 animate-spin inline" /></div>}
+          {err && <p className="text-red-700 text-xs">{err}</p>}
+          {items && !items.length && !err && <p className="p-6 text-center text-gray-500">עוד אין כאן {type === 'video' ? 'סרטונים' : 'תמונות'}. מה שתעלו או תייצרו יישמר כאן לפעם הבאה; אפשר גם לייבא את הפוסטים הישנים ("⬇️ ייבוא").</p>}
+          <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
+            {(items || []).map(i => {
+              const n = sel.indexOf(i.id);
+              return (
+                <button key={i.id} onClick={() => toggle(i.id)} className={`relative aspect-square rounded-lg overflow-hidden border-2 ${n >= 0 ? 'border-[#075E54]' : 'border-transparent'} bg-gray-100`}>
+                  {i.type === 'image' ? <img src={i.url} alt="" loading="lazy" className="w-full h-full object-cover" />
+                    : <div className="w-full h-full flex flex-col items-center justify-center text-xs text-gray-600 p-1"><span className="text-3xl">🎬</span><span className="truncate w-full">{i.name || 'סרטון'}</span><span>{(i.size / 1048576).toFixed(1)}MB</span></div>}
+                  {n >= 0 && <span className="absolute top-1 right-1 bg-[#075E54] text-white text-xs rounded-full w-5 h-5 flex items-center justify-center font-bold">{multiple ? n + 1 : '✓'}</span>}
+                  <span className="absolute bottom-0 inset-x-0 bg-black/50 text-white text-[10px] px-1">{new Date(i.createdAt).toLocaleDateString('he-IL')}</span>
+                </button>);
+            })}
+          </div>
+        </div>
+        <div className="pt-2 flex gap-2 justify-end">
+          <button onClick={onClose} className="px-3 py-1.5 rounded-lg bg-gray-100 font-bold">ביטול</button>
+          <button onClick={confirm} disabled={!sel.length} className="px-3 py-1.5 rounded-lg bg-[#075E54] text-white font-bold disabled:opacity-40">בחירה{sel.length ? ` (${sel.length})` : ''}</button>
+        </div>
+      </div>
+    </div>
+  );
+}

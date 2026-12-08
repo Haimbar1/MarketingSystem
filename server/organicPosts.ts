@@ -265,13 +265,22 @@ export async function publishDue(): Promise<any[]> {
 }
 
 // ---------- AI text ----------
+const STYLE_RULES = `סגנון - הפוסט חייב להיראות מושך ומעוצב, לא גוש טקסט:
+- שורה ראשונה = וו שעוצר גלילה (שאלה, הבטחה או משפט חזק) עם אימוג'י מתאים בתחילתה.
+- פסקאות קצרות של 1-2 שורות, שורה ריקה בין פסקאות. אפשר רשימה קצרה עם אימוג'י כתבליטים (✅ 👓 ✨ 📍) כשיש כמה נקודות.
+- אימוג'ים רלוונטיים לתוכן (לא יותר מאחד-שניים בכל שורה, בלי להגזים), והדגשה של המשפט החשוב בעזרת אימוג'י או קו מפריד (למשל ━━━ או ✨).
+- סיום עם קריאה ברורה לפעולה עם אימוג'י מכוון (👇 📞 💬 📅), ואחריה פרטי יצירת קשר מהטקסטים הקבועים - כל אחד בשורה משלו עם אימוג'י.
+- ללא markdown (בלי כוכביות או #) - הפלטפורמות לא מציגות אותו. שורות חדשות כתובות כ-\\n בתוך ה-JSON.`;
+
 const WRITE_SYSTEM = `אתה כותב פוסטים לרשתות חברתיות (פייסבוק ואינסטגרם) לעסק קטן בישראל, בעברית טבעית ובטון של העסק.
 מקבלים כוונה של הפוסט (מה רוצים להשיג / לומר) ותחזיר JSON בלבד: {"fbText": "...", "igText": "..."}.
+${STYLE_RULES}
 כללים:
-- פייסבוק: 2-5 משפטים, פתיח שתופס, קריאה ברורה לפעולה. קישור אפשר.
-- אינסטגרם: קצר ויזואלי יותר, אימוג'י במידה, 3-6 האשטגים בסוף. קישורים לא לחיצים באינסטגרם - במקום קישור כתוב "הקישור בביו". טלפון וכתובת מותרים.
+- פייסבוק: 3-6 שורות קצרות בפסקאות, פתיח שתופס, קריאה ברורה לפעולה. קישור אפשר.
+- אינסטגרם: קצר ויזואלי יותר, יותר אימוג'י, 3-6 האשטגים בסוף (אחרי שורה ריקה). קישורים לא לחיצים באינסטגרם - במקום קישור כתוב "הקישור בביו". טלפון וכתובת מותרים.
 - אם יש brand: כתוב בטון שלו, והשתמש בטקסטים הקבועים שלו (טלפון, כתובת, קישור, האשטגים) רק כשהם מתאימים לכוונה. אל תמציא פרטים, מחירים או מבצעים שלא נאמרו.
-- אם נשלחה רשימת platforms - כתוב רק לפלטפורמות האלה והשאר מחרוזת ריקה לאחרת.`;
+- אם נשלחה רשימת platforms - כתוב רק לפלטפורמות האלה והשאר מחרוזת ריקה לאחרת.
+- אם יש current וגם instruction - ערוך את הקיים לפי ההנחיה.`;
 
 function cleanIg(t: string): string {
   return t.replace(/https?:\/\/\S+/g, 'הקישור בביו');
@@ -290,7 +299,8 @@ async function writeTexts(input: { intent: string; platforms: Platform[]; instru
 const PLAN_SYSTEM = `אתה מתכנן תוכן לרשתות חברתיות (פייסבוק ואינסטגרם) לעסק קטן בישראל. מקבלים כוונה של תוכנית / סדרה ומספר פוסטים, ומחזירים JSON בלבד:
 {"posts": [{"intent": "מה הפוסט הזה אומר ולמה (משפט אחד)", "fbText": "...", "igText": "..."}]}
 כללים: בדיוק count פוסטים, כל אחד זווית אחרת (לא חוזרים על עצמם, ולא על existing), בעברית טבעית.
-פייסבוק 2-5 משפטים; אינסטגרם קצר עם 3-6 האשטגים, ובלי קישורים (כתוב "הקישור בביו").
+${STYLE_RULES}
+פייסבוק 3-6 שורות קצרות בפסקאות; אינסטגרם קצר עם 3-6 האשטגים, ובלי קישורים (כתוב "הקישור בביו").
 אם יש brand: בטון שלו ועם הטקסטים הקבועים שלו כשמתאים. לא להמציא מחירים, מבצעים או פרטים.`;
 
 // ---------- routes ----------
@@ -332,6 +342,20 @@ export function registerOrganicRoutes(app: express.Express) {
       const id = crypto.randomBytes(12).toString('hex');
       await p.query('INSERT INTO mk_assets (id, tenant_id, mime, name, data) VALUES ($1,$2,$3,$4,$5)', [id, currentTenant(), mime, text(req.query.name, 120), buf]);
       res.json({ success: true, id, url: assetPath(id), mime });
+    } catch (e) { fail(res, e); }
+  });
+
+  // --- the media library: pictures / videos uploaded before (also AI ones and the old system's, imported) ---
+  app.get('/api/organic/library', async (req, res) => {
+    if (!db()) return res.json({ ...noDb, items: [] });
+    try {
+      const p = await ensureOrganicTables();
+      const want = req.query.type === 'video' ? 'video/%' : req.query.type === 'image' ? 'image/%' : '%';
+      const r = await p.query(`SELECT id, mime, name, octet_length(data)::int AS size, created_at FROM mk_assets a
+        WHERE tenant_id=$1 AND mime LIKE $2 AND octet_length(data) > 0
+          AND COALESCE(name,'') NOT IN ('fb.jpg','ig.jpg','story.jpg')
+        ORDER BY created_at DESC LIMIT 150`, [currentTenant(), want]);
+      res.json({ success: true, items: r.rows.map((x: any) => ({ id: x.id, url: assetPath(x.id), type: x.mime.startsWith('video/') ? 'video' : 'image', size: x.size, name: x.name || '', createdAt: x.created_at })) });
     } catch (e) { fail(res, e); }
   });
 

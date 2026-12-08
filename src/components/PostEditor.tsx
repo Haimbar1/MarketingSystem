@@ -5,6 +5,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { ImagePlus, Loader2, Sparkles, X } from 'lucide-react';
 import { EMOJI_GROUPS, emojiForLabel, withEmoji } from '../utils/emoji';
 import { FORMATS, makeFormats, uploadOrganicImage, uploadVideo } from '../utils/organicImage';
+import MediaLibrary, { LibItem } from './MediaLibrary';
 import { Kind, PLATFORM_LABEL, Platform, PostFull, STATUS_COLOR, STATUS_LABEL, toLocalInput } from './organicTypes';
 
 type Media = PostFull['media'][number];
@@ -28,6 +29,7 @@ export default function PostEditor({ id, startAt, planId, onClose, onChanged }: 
   const fbRef = useRef<HTMLTextAreaElement>(null);
   const igRef = useRef<HTMLTextAreaElement>(null);
   const [showEmoji, setShowEmoji] = useState(false);
+  const [showLib, setShowLib] = useState(false);
   const imgFile = useRef<HTMLInputElement>(null);
   const vidFile = useRef<HTMLInputElement>(null);
 
@@ -73,6 +75,13 @@ export default function PostEditor({ id, startAt, planId, onClose, onChanged }: 
     for (const f of list) ups.push({ ...(await uploadOrganicImage(f)), type: 'image' as const, size: 0 });
     set(d.kind === 'carousel' ? { media: [...d.media, ...ups].slice(0, 10), formats: {} } : { media: [ups[0]], formats: {} });
   });
+  const fromLibrary = (items: LibItem[]) => {
+    setShowLib(false);
+    if (!items.length) return;
+    const ms: Media[] = items.map(i => ({ id: i.id, url: i.url, type: i.type, size: i.size }));
+    if (d.kind === 'video') set({ media: [ms[0]], formats: {} });
+    else set(d.kind === 'carousel' ? { media: [...d.media, ...ms].slice(0, 10), formats: {} } : { media: [ms[0]], formats: {} });
+  };
   const genImage = () => run('genimg', async () => {
     const p = post || await save(); if (!p) return;
     const x = await json(`/api/organic/posts/${p.id}/generate-image`, { prompt: mediaPrompt, aspect });
@@ -146,6 +155,14 @@ export default function PostEditor({ id, startAt, planId, onClose, onChanged }: 
     set({ [key]: next } as any);
     setTimeout(() => { el?.focus(); el?.setSelectionRange(pos, pos); }, 0);
   };
+  // Facebook / Instagram show no markdown; Latin letters and digits can be bold with Unicode characters (Hebrew can't)
+  const boldSelection = () => {
+    const key = focus.current, el = key === 'fbText' ? fbRef.current : igRef.current;
+    if (!el || el.selectionStart === el.selectionEnd) { setMsg('סמנו קודם בטקסט את המילים להדגשה (עובד לאותיות לועזיות ומספרים; בעברית - אימוג\'י וקווים)'); return; }
+    const conv = (c: string) => { const n = c.codePointAt(0)!; return n >= 65 && n <= 90 ? String.fromCodePoint(0x1D5D4 + n - 65) : n >= 97 && n <= 122 ? String.fromCodePoint(0x1D5EE + n - 97) : n >= 48 && n <= 57 ? String.fromCodePoint(0x1D7EC + n - 48) : c; };
+    const s0 = el.selectionStart, e0 = el.selectionEnd, cur = d[key];
+    set({ [key]: cur.slice(0, s0) + Array.from(cur.slice(s0, e0)).map(conv).join('') + cur.slice(e0) } as any);
+  };
   const insert = (t: { label: string; value: string }) => insertAt(withEmoji(t.label, t.value), true);
 
   const status = post?.status;
@@ -190,7 +207,12 @@ export default function PostEditor({ id, startAt, planId, onClose, onChanged }: 
         )}
         {!locked && (
           <div>
+            <div className="flex flex-wrap gap-1">
             <button onClick={() => setShowEmoji(v => !v)} className="text-xs px-2 py-1 rounded-full bg-gray-100 hover:bg-gray-200 font-bold">😊 הוספת אימוג'י</button>
+            <button onMouseDown={ev => ev.preventDefault()} onClick={() => insertAt('\n━━━━━━━━━━\n')} className="text-xs px-2 py-1 rounded-full bg-gray-100 hover:bg-gray-200 font-bold">━ קו מפריד</button>
+            <button onMouseDown={ev => ev.preventDefault()} onClick={() => insertAt('✅ ', true)} className="text-xs px-2 py-1 rounded-full bg-gray-100 hover:bg-gray-200 font-bold">✅ תבליט</button>
+            <button onMouseDown={ev => ev.preventDefault()} onClick={boldSelection} className="text-xs px-2 py-1 rounded-full bg-gray-100 hover:bg-gray-200 font-bold" title="לאותיות לועזיות ומספרים">𝗕 הדגשה</button>
+            </div>
             {showEmoji && (
               <div className="mt-1 border rounded-lg p-2 bg-white space-y-1 max-h-52 overflow-y-auto">
                 <div className="text-xs text-gray-500">נכנס במקום הסמן בתיבת הטקסט האחרונה ({focus.current === 'fbText' ? 'פייסבוק' : 'אינסטגרם'})</div>
@@ -227,9 +249,10 @@ export default function PostEditor({ id, startAt, planId, onClose, onChanged }: 
               <div className="flex flex-wrap gap-2 items-center">
                 <input ref={imgFile} type="file" accept="image/*" multiple={d.kind === 'carousel'} className="hidden" onChange={e => { addImages(e.target.files); e.target.value = ''; }} />
                 <input ref={vidFile} type="file" accept="video/mp4,video/quicktime" className="hidden" onChange={e => { pickVideo(e.target.files?.[0]); e.target.value = ''; }} />
+                <button onClick={() => setShowLib(true)} disabled={!!busy || (d.kind === 'carousel' && d.media.length >= 10)} className="px-3 py-1.5 rounded-lg bg-blue-50 border border-blue-200 text-blue-800 hover:bg-blue-100 font-bold">📚 מהספרייה</button>
                 {d.kind !== 'video'
-                  ? <button onClick={() => imgFile.current?.click()} disabled={!!busy || (d.kind === 'carousel' && d.media.length >= 10)} className="px-3 py-1.5 rounded-lg bg-gray-100 hover:bg-gray-200 font-bold flex items-center gap-1">{busy === 'img' && <Loader2 className="w-4 h-4 animate-spin" />}{d.kind === 'carousel' ? 'הוספת תמונות' : d.media[0] ? 'החלפת תמונה' : 'העלאת תמונה'}</button>
-                  : <button onClick={() => vidFile.current?.click()} disabled={!!busy} className="px-3 py-1.5 rounded-lg bg-gray-100 hover:bg-gray-200 font-bold flex items-center gap-1">{busy === 'upvid' && <Loader2 className="w-4 h-4 animate-spin" />}העלאת סרטון מוכן (MP4){busy === 'upvid' && ` ${progress}%`}</button>}
+                  ? <button onClick={() => imgFile.current?.click()} disabled={!!busy || (d.kind === 'carousel' && d.media.length >= 10)} className="px-3 py-1.5 rounded-lg bg-gray-100 hover:bg-gray-200 font-bold flex items-center gap-1">{busy === 'img' && <Loader2 className="w-4 h-4 animate-spin" />}{d.kind === 'carousel' ? 'הוספת תמונות' : d.media[0] ? 'החלפת תמונה' : 'העלאת תמונה מהמחשב'}</button>
+                  : <button onClick={() => vidFile.current?.click()} disabled={!!busy} className="px-3 py-1.5 rounded-lg bg-gray-100 hover:bg-gray-200 font-bold flex items-center gap-1">{busy === 'upvid' && <Loader2 className="w-4 h-4 animate-spin" />}העלאת סרטון מהמחשב (MP4){busy === 'upvid' && ` ${progress}%`}</button>}
               </div>
               <div className="flex flex-wrap gap-2 items-center bg-purple-50 border border-purple-200 rounded-lg p-2">
                 <input value={mediaPrompt} onChange={e => setMediaPrompt(e.target.value)} placeholder={d.kind === 'video' ? 'מה יהיה בסרטון? (ריק = לפי כוונת הפוסט)' : 'מה לצייר? (ריק = לפי כוונת הפוסט)'} className="flex-1 min-w-[10rem] border rounded px-2 py-1 bg-white" />
@@ -290,6 +313,7 @@ export default function PostEditor({ id, startAt, planId, onClose, onChanged }: 
           </div>
         )}
       </div>
+      {showLib && <MediaLibrary type={d.kind === 'video' ? 'video' : 'image'} multiple={d.kind === 'carousel'} onPick={fromLibrary} onClose={() => setShowLib(false)} />}
     </div>
   );
 }
