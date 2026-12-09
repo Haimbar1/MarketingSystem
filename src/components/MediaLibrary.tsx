@@ -2,7 +2,7 @@
 // system / Meta). Pick one or several instead of uploading again.
 import React, { useEffect, useRef, useState } from 'react';
 import { Loader2, X } from 'lucide-react';
-import { uploadOrganicImage } from '../utils/organicImage';
+import { uploadOrganicImage, uploadVideo } from '../utils/organicImage';
 
 export type LibItem = { id: string; url: string; type: 'image' | 'video'; size: number; name: string; createdAt: string };
 
@@ -11,19 +11,27 @@ export default function MediaLibrary({ type, multiple, onPick, onClose }: { type
   const [sel, setSel] = useState<string[]>([]);
   const [err, setErr] = useState('');
   const [upBusy, setUpBusy] = useState(false);
+  const [pct, setPct] = useState(0);
+  const [msgOther, setMsgOther] = useState('');
   const fileRef = useRef<HTMLInputElement>(null);
   const load = () => fetch(`/api/organic/library?type=${type}`).then(r => r.json()).then(x => x?.success ? setItems(x.items) : (setErr(x?.error || 'הטעינה נכשלה'), setItems([]))).catch(() => { setErr('שגיאת רשת'); setItems([]); });
   useEffect(() => { load(); }, [type]);
   // Upload straight into the gallery (not tied to a post); the new pictures come up selected.
   const upload = async (files: FileList | null) => {
     if (!files?.length) return;
-    setUpBusy(true); setErr('');
+    setUpBusy(true); setErr(''); setMsgOther('');
     const ids: string[] = [];
     const fails: string[] = [];
+    let okOther = 0;
     for (const f of Array.from(files)) {
-      try { ids.push((await uploadOrganicImage(f)).id); }
+      try {
+        const isVid = f.type.startsWith('video/') || /\.(mp4|mov)$/i.test(f.name);
+        if (isVid) { setPct(0); const v = await uploadVideo(f, setPct); if (type === 'video') ids.push(v.id); else okOther++; }
+        else { const im = await uploadOrganicImage(f); if (type === 'image') ids.push(im.id); else okOther++; }
+      }
       catch (e: any) { fails.push(`${f.name}: ${e?.message || 'נכשלה'}`); }
     }
+    if (okOther) setMsgOther(`הועלו ${okOther} קבצים מהסוג השני - הם בספרייה של ${type === 'image' ? 'הסרטונים' : 'התמונות'}`);
     if (fails.length) setErr(`${ids.length ? `הועלו ${ids.length}, ` : ''}נכשלו ${fails.length}: ${fails.join(' | ')}`);
     await load();
     if (ids.length) setSel(multiple ? s => [...s, ...ids] : [ids[ids.length - 1]]);
@@ -56,9 +64,10 @@ export default function MediaLibrary({ type, multiple, onPick, onClose }: { type
           </div>
         </div>
         <div className="pt-2 flex gap-2 justify-end items-center">
-          {type === 'image' && <>
-            <input ref={fileRef} type="file" accept="image/*" multiple className="hidden" onChange={e => { upload(e.target.files); e.target.value = ''; }} />
-            <button onClick={() => fileRef.current?.click()} disabled={upBusy} className="ml-auto px-3 py-1.5 rounded-lg bg-blue-50 border border-blue-200 text-blue-800 font-bold flex items-center gap-1 disabled:opacity-50">{upBusy && <Loader2 className="w-4 h-4 animate-spin" />}⬆️ העלאת תמונות לגלריה</button>
+          {msgOther && <span className="text-xs text-green-700">{msgOther}</span>}
+          {<>
+            <input ref={fileRef} type="file" accept="image/*,video/mp4,video/quicktime" multiple className="hidden" onChange={e => { upload(e.target.files); e.target.value = ''; }} />
+            <button onClick={() => fileRef.current?.click()} disabled={upBusy} className="ml-auto px-3 py-1.5 rounded-lg bg-blue-50 border border-blue-200 text-blue-800 font-bold flex items-center gap-1 disabled:opacity-50">{upBusy && <Loader2 className="w-4 h-4 animate-spin" />}⬆️ העלאה לגלריה (תמונות וסרטונים){upBusy && pct > 0 && pct < 100 ? ` ${pct}%` : ''}</button>
           </>}
           <button onClick={onClose} className="px-3 py-1.5 rounded-lg bg-gray-100 font-bold">ביטול</button>
           <button onClick={confirm} disabled={!sel.length} className="px-3 py-1.5 rounded-lg bg-[#075E54] text-white font-bold disabled:opacity-40">בחירה{sel.length ? ` (${sel.length})` : ''}</button>
