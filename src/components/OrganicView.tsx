@@ -15,7 +15,9 @@ export default function OrganicView({ onBrand }: { onBrand: () => void }) {
   const [month, setMonth] = useState(now.getMonth());
   const [posts, setPosts] = useState<PostLite[]>([]);
   const [plans, setPlans] = useState<Plan[]>([]);
-  const [tab, setTab] = useState<'cal' | 'plans'>('cal');
+  const [tab, setTab] = useState<'cal' | 'list' | 'plans'>('cal')
+  const [fStatus, setFStatus] = useState<'' | Status>('');
+  const [fPf, setFPf] = useState<'' | 'fb' | 'ig'>('');;
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [importOpen, setImportOpen] = useState(false);
@@ -50,7 +52,7 @@ export default function OrganicView({ onBrand }: { onBrand: () => void }) {
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center gap-2">
-        {([['cal', '🗓️ שנה ולוח'], ['plans', '📋 תוכניות']] as const).map(([id, label]) => (
+        {([['cal', '🗓️ שנה ולוח'], ['list', '📃 כל הפוסטים'], ['plans', '📋 תוכניות']] as const).map(([id, label]) => (
           <button key={id} onClick={() => setTab(id)} className={`px-3 py-1.5 rounded-lg text-sm font-bold ${tab === id ? 'bg-[#075E54] text-white' : 'bg-gray-100 text-gray-700 hover:bg-gray-200'}`}>{label}</button>
         ))}
         <button onClick={() => setEditor({ id: null })} className="px-3 py-1.5 rounded-lg text-sm font-bold bg-amber-500 text-white">＋ פוסט חדש</button>
@@ -79,6 +81,42 @@ export default function OrganicView({ onBrand }: { onBrand: () => void }) {
           <p className="text-xs text-gray-500">גוררים פוסט ליום אחר כדי להזיז אותו. פוסט מתפרסם אוטומטית בזמן שנקבע - רק אחרי שאישרתם אותו.</p>
         </div>
       )}
+      {tab === 'list' && !loading && (() => {
+        const shown = posts.filter(p => (!fStatus || p.status === fStatus) && (!fPf || p.platforms.includes(fPf)))
+          .sort((a, b) => (+new Date(b.scheduledAt || '2999-01-01')) - (+new Date(a.scheduledAt || '2999-01-01')));
+        return (
+          <div className="bg-white border border-gray-200 rounded-xl p-3 space-y-3 text-sm">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-bold">{year}</span>
+              <button onClick={() => setYear(year - 1)} className="px-2 py-1 rounded bg-gray-100">›</button>
+              <button onClick={() => setYear(year + 1)} className="px-2 py-1 rounded bg-gray-100">‹</button>
+              <select value={fStatus} onChange={e => setFStatus(e.target.value as any)} className="border rounded-lg px-2 py-1">
+                <option value="">כל הסטטוסים</option>
+                {(Object.keys(STATUS_LABEL) as Status[]).map(s => <option key={s} value={s}>{STATUS_LABEL[s]} ({totals[s] || 0})</option>)}
+              </select>
+              <select value={fPf} onChange={e => setFPf(e.target.value as any)} className="border rounded-lg px-2 py-1">
+                <option value="">פייסבוק + אינסטגרם</option><option value="fb">פייסבוק בלבד</option><option value="ig">אינסטגרם בלבד</option>
+              </select>
+              <span className="text-gray-500 mr-auto">{shown.length} פוסטים</span>
+            </div>
+            {!shown.length && <p className="text-gray-500 p-4 text-center">אין פוסטים לפי הסינון. אפשר לייבא פוסטים קיימים מפייסבוק ומאינסטגרם בכפתור "⬇️ ייבוא".</p>}
+            <div className="divide-y">
+              {shown.map(p => (
+                <button key={p.id} onClick={() => setEditor({ id: p.id })} className="w-full text-right flex gap-3 items-center py-2 hover:bg-gray-50">
+                  {p.thumb ? <img src={p.thumb} alt="" loading="lazy" className="w-14 h-14 rounded-lg object-cover border shrink-0" /> : <div className="w-14 h-14 rounded-lg bg-gray-100 shrink-0 flex items-center justify-center text-gray-400">{p.kind === 'video' ? '🎬' : '—'}</div>}
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                      <span className="font-bold rounded-full px-2 py-0.5 text-white" style={{ background: STATUS_COLOR[p.status] }}>{STATUS_LABEL[p.status]}</span>
+                      <span className="text-gray-600">{p.scheduledAt ? new Date(p.scheduledAt).toLocaleString('he-IL', { day: 'numeric', month: 'numeric', year: '2-digit', hour: '2-digit', minute: '2-digit' }) : 'ללא מועד'}</span>
+                      <span>{p.platforms.includes('fb') && '📘 פייסבוק'} {p.platforms.includes('ig') && '📷 אינסטגרם'} {p.platforms.includes('igs') && '⭕ סטורי'}</span>
+                      <span>{p.kind === 'video' ? '🎬' : p.kind === 'carousel' ? '🎞️' : '🖼️'}</span>
+                    </div>
+                    <div className="truncate text-gray-800">{p.intent || p.fbText || p.igText || '(ללא טקסט)'}</div>
+                  </div>
+                </button>))}
+            </div>
+          </div>);
+      })()}
       {tab === 'plans' && !loading && <PlansPanel plans={plans} onChanged={load} />}
 
       {editor && <PostEditor id={editor.id} startAt={editor.at} onClose={() => setEditor(null)} onChanged={load} />}
