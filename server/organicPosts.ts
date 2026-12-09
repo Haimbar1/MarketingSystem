@@ -139,7 +139,7 @@ export function outPost(r: any, full = true, info: Record<string, { mime: string
   const formats: Record<string, string> = r.formats || {};
   const base = {
     id: String(r.id), planId: r.plan_id ? String(r.plan_id) : null, intent: r.intent, kind: r.kind, imported: !!r.imported,
-    platforms: r.platforms, status: r.status, scheduledAt: (r.scheduled_at || (r.status === 'published' ? r.published_at : null)) ? new Date(r.scheduled_at || r.published_at).toISOString() : null,
+    platforms: r.platforms, status: r.status, scheduledAt: (() => { const t = r.scheduled_at || (r.status === 'published' ? (r.published_at || r.updated_at || r.created_at) : null); return t ? new Date(t).toISOString() : null; })(),
     hasMedia: media.length > 0, thumb: media[0] && r.kind !== 'video' ? assetPath(media[0]) : null, error: r.error || null,
     fbText: full ? r.fb_text : String(r.fb_text || '').slice(0, 400), igText: full ? r.ig_text : String(r.ig_text || '').slice(0, 400),
   };
@@ -362,6 +362,7 @@ export function registerOrganicRoutes(app: express.Express) {
 
   // --- the year: posts of that year (light) + every undated draft + the plans ---
   app.get('/api/organic/overview', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
     if (!db()) return res.json({ ...noDb, posts: [], plans: [] });
     try {
       const p = await ensureOrganicTables();
