@@ -89,19 +89,31 @@ export async function makeFormats(masterUrl: string, logoDataUrl: string | null)
   return out;
 }
 
-// A ready video, in 3MB pieces (the server keeps them until the last one).
+// A ready video, in 3MB pieces (the server keeps them until the last one). Every failure says which step failed and why.
+async function step(stage: string, url: string, init: RequestInit): Promise<any> {
+  const resp = await fetch(url, init).catch(() => null);
+  if (!resp) throw new Error(`${stage}: שגיאת רשת (החיבור נפל)`);
+  const d = await resp.json().catch(() => null);
+  if (!d) throw new Error(`${stage}: השרת ענה ${resp.status} ללא פירוט`);
+  return d;
+}
 export async function uploadVideo(file: File, onProgress: (pct: number) => void): Promise<{ id: string; url: string; size: number }> {
-  const st = await fetch('/api/organic/video/start', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ size: file.size, name: file.name }) }).then(r => r.json());
-  if (!st?.success) throw new Error(st?.error || 'ההעלאה לא התחילה');
+  const st = await step('פתיחת ההעלאה', '/api/organic/video/start', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ size: file.size, name: file.name }) });
+  if (!st.success) throw new Error(st.error || 'ההעלאה לא התחילה');
   const PIECE = 3 * 1024 * 1024;
   let pos = 0;
   while (pos < file.size) {
-    const r = await fetch(`/api/organic/video/chunk?id=${st.id}&pos=${pos}`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: file.slice(pos, pos + PIECE) }).then(x => x.json());
-    if (!r?.success && r?.position == null) throw new Error(r?.error || 'ההעלאה נכשלה');
+    let r: any, lastErr: Error | null = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try { r = await step(`שליחת חלק ${Math.floor(pos / PIECE) + 1} מתוך ${Math.ceil(file.size / PIECE)}`, `/api/organic/video/chunk?id=${st.id}&pos=${pos}`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: file.slice(pos, pos + PIECE) }); lastErr = null; break; }
+      catch (e: any) { lastErr = e; }
+    }
+    if (lastErr) throw lastErr;
+    if (!r.success && r.position == null) throw new Error(r.error || 'ההעלאה נכשלה');
     pos = Number(r.position);
     onProgress(Math.round((pos / file.size) * 100));
   }
-  const fin = await fetch('/api/organic/video/finish', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: st.id }) }).then(r => r.json());
-  if (!fin?.success) throw new Error(fin?.error || 'סיום ההעלאה נכשל');
+  const fin = await step('סיום ההעלאה', '/api/organic/video/finish', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: st.id }) });
+  if (!fin.success) throw new Error(fin.error || 'סיום ההעלאה נכשל');
   return { id: fin.id, url: fin.url, size: fin.size };
 }
