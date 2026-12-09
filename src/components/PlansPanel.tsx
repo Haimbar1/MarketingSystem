@@ -7,7 +7,7 @@ import { DAYS, Plan, Platform, STATUS_COLOR, STATUS_LABEL, Schedule, Status } fr
 const today = () => new Date().toISOString().slice(0, 10);
 const blank = (): Plan => ({ id: '', name: '', intent: '', platforms: ['fb', 'ig'], counts: {}, schedule: { startDate: today(), endDate: new Date(Date.now() + 56 * 86400000).toISOString().slice(0, 10), weekdays: [0, 3], times: ['10:00'], count: 8 } });
 
-export default function PlansPanel({ plans, onChanged }: { plans: Plan[]; onChanged: () => void }) {
+export default function PlansPanel({ plans, onChanged, onShowPosts }: { plans: Plan[]; onChanged: () => void; onShowPosts: (p: { id: string; name: string }) => void }) {
   const [edit, setEdit] = useState<Plan | null>(null);
   const [busy, setBusy] = useState('');
   const [msg, setMsg] = useState('');
@@ -92,6 +92,7 @@ export default function PlansPanel({ plans, onChanged }: { plans: Plan[]; onChan
             <div className="text-xs text-gray-500 truncate">{p.intent}</div>
             <div className="flex gap-2 mt-1">{(Object.keys(p.counts) as Status[]).map(s => <span key={s} className="text-xs flex items-center gap-1"><span className="w-2 h-2 rounded-full" style={{ background: STATUS_COLOR[s] }} />{STATUS_LABEL[s]} {p.counts[s]}</span>)}</div></div>
           <button onClick={() => { setEdit(p); setMsg(''); }} className="px-3 py-1.5 rounded-lg bg-gray-100 hover:bg-gray-200 font-bold">עריכה</button>
+          <button onClick={() => onShowPosts({ id: p.id, name: p.name })} className="px-3 py-1.5 rounded-lg bg-blue-600 text-white font-bold">📃 הצג את הפוסטים</button>
           {(p.counts.draft || 0) > 0 && <button onClick={() => fillMedia(p)} disabled={!!busy} className="px-3 py-1.5 rounded-lg bg-purple-100 text-purple-800 font-bold">🖼️ השלם תמונות מהספרייה</button>}
           {(p.counts.draft || 0) > 0 && <button onClick={() => approveAll(p)} disabled={!!busy} className="px-3 py-1.5 rounded-lg bg-[#075E54] text-white font-bold">אשר את כל הטיוטות ({p.counts.draft})</button>}
         </div>

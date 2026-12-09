@@ -425,7 +425,8 @@ export function registerOrganicRoutes(app: express.Express) {
       const p = await ensureOrganicTables();
       const year = Number(req.query.year) || new Date().getFullYear();
       const t = currentTenant();
-      const posts = (await p.query(
+      const onlyPlan = String(req.query.planId || '').replace(/\D/g, '');
+      const posts = onlyPlan ? (await p.query('SELECT * FROM mk_posts WHERE tenant_id=$1 AND plan_id=$2 ORDER BY scheduled_at NULLS FIRST, id', [t, onlyPlan])).rows : (await p.query(
         `SELECT * FROM mk_posts WHERE tenant_id=$1 AND (scheduled_at IS NULL OR (scheduled_at >= $2 AND scheduled_at < $3)) ORDER BY scheduled_at NULLS FIRST, id`,
         [t, new Date(Date.UTC(year, 0, 1) - 86400000), new Date(Date.UTC(year + 1, 0, 1) + 86400000)])).rows;
       const plans = (await p.query('SELECT * FROM mk_plans WHERE tenant_id=$1 ORDER BY id DESC', [t])).rows;

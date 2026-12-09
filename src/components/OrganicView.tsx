@@ -16,6 +16,9 @@ export default function OrganicView({ onBrand }: { onBrand: () => void }) {
   const [posts, setPosts] = useState<PostLite[]>([]);
   const [plans, setPlans] = useState<Plan[]>([]);
   const [tab, setTab] = useState<'cal' | 'list' | 'plans'>('cal')
+  const [planView, setPlanView] = useState<{ id: string; name: string } | null>(null);
+  const [planPosts, setPlanPosts] = useState<PostLite[]>([]);
+  const [rowMsg, setRowMsg] = useState<Record<string, string>>({});
   const [fStatus, setFStatus] = useState<'' | Status>('');
   const [fPf, setFPf] = useState<'' | 'fb' | 'ig'>('');;
   const [loading, setLoading] = useState(true);
@@ -29,6 +32,15 @@ export default function OrganicView({ onBrand }: { onBrand: () => void }) {
     }).catch(() => setError('שגיאת רשת')).finally(() => setLoading(false));
   }, [year]);
   useEffect(() => { setLoading(true); load(); }, [load]);
+  const loadPlanPosts = useCallback((id: string) => {
+    fetch(`/api/organic/overview?planId=${id}`).then(r => r.json()).then(d => { if (d?.success) setPlanPosts(d.posts); }).catch(() => {});
+  }, []);
+  const showPlan = (pl: { id: string; name: string }) => { setPlanView(pl); setFStatus(''); setFPf(''); setTab('list'); loadPlanPosts(pl.id); };
+  const approveRow = async (id: string) => {
+    const d = await fetch(`/api/organic/posts/${id}/approve`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }).then(r => r.json()).catch(() => null);
+    setRowMsg(m => ({ ...m, [id]: d?.success ? '' : (d?.error || 'האישור נכשל') }));
+    load(); if (planView) loadPlanPosts(planView.id);
+  };
 
   // a step to the previous / next month, across the year's edge
   const step = (delta: -1 | 1) => {
@@ -82,14 +94,16 @@ export default function OrganicView({ onBrand }: { onBrand: () => void }) {
         </div>
       )}
       {tab === 'list' && !loading && (() => {
-        const shown = posts.filter(p => (!fStatus || p.status === fStatus) && (!fPf || p.platforms.includes(fPf)))
+        const shown = (planView ? planPosts : posts).filter(p => (!fStatus || p.status === fStatus) && (!fPf || p.platforms.includes(fPf)))
           .sort((a, b) => (+new Date(b.scheduledAt || '2999-01-01')) - (+new Date(a.scheduledAt || '2999-01-01')));
         return (
           <div className="bg-white border border-gray-200 rounded-xl p-3 space-y-3 text-sm">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="font-bold">{year}</span>
-              <button onClick={() => setYear(year - 1)} className="px-2 py-1 rounded bg-gray-100">›</button>
-              <button onClick={() => setYear(year + 1)} className="px-2 py-1 rounded bg-gray-100">‹</button>
+              {planView
+                ? <><span className="font-bold">התוכנית: {planView.name}</span><button onClick={() => setPlanView(null)} className="px-2 py-1 rounded bg-gray-100 text-xs font-bold">הצג את כל הפוסטים</button></>
+                : <><span className="font-bold">{year}</span>
+                  <button onClick={() => setYear(year - 1)} className="px-2 py-1 rounded bg-gray-100">›</button>
+                  <button onClick={() => setYear(year + 1)} className="px-2 py-1 rounded bg-gray-100">‹</button></>}
               <select value={fStatus} onChange={e => setFStatus(e.target.value as any)} className="border rounded-lg px-2 py-1">
                 <option value="">כל הסטטוסים</option>
                 {(Object.keys(STATUS_LABEL) as Status[]).map(s => <option key={s} value={s}>{STATUS_LABEL[s]} ({totals[s] || 0})</option>)}
@@ -102,7 +116,8 @@ export default function OrganicView({ onBrand }: { onBrand: () => void }) {
             {!shown.length && <p className="text-gray-500 p-4 text-center">אין פוסטים לפי הסינון. אפשר לייבא פוסטים קיימים מפייסבוק ומאינסטגרם בכפתור "⬇️ ייבוא".</p>}
             <div className="divide-y">
               {shown.map(p => (
-                <button key={p.id} onClick={() => setEditor({ id: p.id })} className="w-full text-right flex gap-3 items-center py-2 hover:bg-gray-50">
+                <div key={p.id} className="flex items-center gap-2 hover:bg-gray-50">
+                <button onClick={() => setEditor({ id: p.id })} className="flex-1 min-w-0 text-right flex gap-3 items-center py-2">
                   {p.thumb ? <img src={p.thumb} alt="" loading="lazy" className="w-14 h-14 rounded-lg object-cover border shrink-0" /> : <div className="w-14 h-14 rounded-lg bg-gray-100 shrink-0 flex items-center justify-center text-gray-400">{p.kind === 'video' ? '🎬' : '—'}</div>}
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -113,11 +128,14 @@ export default function OrganicView({ onBrand }: { onBrand: () => void }) {
                     </div>
                     <div className="truncate text-gray-800">{p.intent || p.fbText || p.igText || '(ללא טקסט)'}</div>
                   </div>
-                </button>))}
+                </button>
+                {p.status === 'draft' && <button onClick={() => approveRow(p.id)} className="shrink-0 px-3 py-1.5 rounded-lg bg-[#075E54] text-white font-bold text-xs">✓ אשר</button>}
+                {rowMsg[p.id] && <span className="text-xs text-red-700 max-w-[12rem]">{rowMsg[p.id]}</span>}
+                </div>))}
             </div>
           </div>);
       })()}
-      {tab === 'plans' && !loading && <PlansPanel plans={plans} onChanged={load} />}
+      {tab === 'plans' && !loading && <PlansPanel plans={plans} onChanged={load} onShowPosts={showPlan} />}
 
       {editor && <PostEditor id={editor.id} startAt={editor.at} onClose={() => setEditor(null)} onChanged={load} />}
     </div>
