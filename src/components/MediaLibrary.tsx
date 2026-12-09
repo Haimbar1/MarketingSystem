@@ -1,7 +1,8 @@
 // The media library: pictures / videos uploaded before (including AI ones and what was imported from the old
 // system / Meta). Pick one or several instead of uploading again.
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Loader2, X } from 'lucide-react';
+import { uploadOrganicImage } from '../utils/organicImage';
 
 export type LibItem = { id: string; url: string; type: 'image' | 'video'; size: number; name: string; createdAt: string };
 
@@ -9,9 +10,21 @@ export default function MediaLibrary({ type, multiple, onPick, onClose }: { type
   const [items, setItems] = useState<LibItem[] | null>(null);
   const [sel, setSel] = useState<string[]>([]);
   const [err, setErr] = useState('');
-  useEffect(() => {
-    fetch(`/api/organic/library?type=${type}`).then(r => r.json()).then(x => x?.success ? setItems(x.items) : (setErr(x?.error || 'הטעינה נכשלה'), setItems([]))).catch(() => { setErr('שגיאת רשת'); setItems([]); });
-  }, [type]);
+  const [upBusy, setUpBusy] = useState(false);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const load = () => fetch(`/api/organic/library?type=${type}`).then(r => r.json()).then(x => x?.success ? setItems(x.items) : (setErr(x?.error || 'הטעינה נכשלה'), setItems([]))).catch(() => { setErr('שגיאת רשת'); setItems([]); });
+  useEffect(() => { load(); }, [type]);
+  // Upload straight into the gallery (not tied to a post); the new pictures come up selected.
+  const upload = async (files: FileList | null) => {
+    if (!files?.length) return;
+    setUpBusy(true); setErr('');
+    const ids: string[] = [];
+    try { for (const f of Array.from(files)) ids.push((await uploadOrganicImage(f)).id); }
+    catch (e: any) { setErr(e?.message || 'העלאה נכשלה'); }
+    await load();
+    if (ids.length) setSel(multiple ? s => [...s, ...ids] : [ids[ids.length - 1]]);
+    setUpBusy(false);
+  };
   const toggle = (id: string) => setSel(multiple ? (s => s.includes(id) ? s.filter(x => x !== id) : [...s, id]) : s => s[0] === id ? [] : [id]);
   const confirm = () => onPick((items || []).filter(i => sel.includes(i.id)).sort((a, b) => sel.indexOf(a.id) - sel.indexOf(b.id)));
   return (
@@ -24,7 +37,7 @@ export default function MediaLibrary({ type, multiple, onPick, onClose }: { type
         <div className="overflow-y-auto flex-1">
           {items === null && <div className="p-6 text-center text-gray-500"><Loader2 className="w-5 h-5 animate-spin inline" /></div>}
           {err && <p className="text-red-700 text-xs">{err}</p>}
-          {items && !items.length && !err && <p className="p-6 text-center text-gray-500">עוד אין כאן {type === 'video' ? 'סרטונים' : 'תמונות'}. מה שתעלו או תייצרו יישמר כאן לפעם הבאה; אפשר גם לייבא את הפוסטים הישנים ("⬇️ ייבוא").</p>}
+          {items && !items.length && !err && <p className="p-6 text-center text-gray-500">עוד אין כאן {type === 'video' ? 'סרטונים' : 'תמונות'}. אפשר להעלות עם הכפתור למטה; מה שתעלו או תייצרו יישמר כאן לפעם הבאה; אפשר גם לייבא את הפוסטים הישנים ("⬇️ ייבוא").</p>}
           <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
             {(items || []).map(i => {
               const n = sel.indexOf(i.id);
@@ -38,7 +51,11 @@ export default function MediaLibrary({ type, multiple, onPick, onClose }: { type
             })}
           </div>
         </div>
-        <div className="pt-2 flex gap-2 justify-end">
+        <div className="pt-2 flex gap-2 justify-end items-center">
+          {type === 'image' && <>
+            <input ref={fileRef} type="file" accept="image/*" multiple className="hidden" onChange={e => { upload(e.target.files); e.target.value = ''; }} />
+            <button onClick={() => fileRef.current?.click()} disabled={upBusy} className="ml-auto px-3 py-1.5 rounded-lg bg-blue-50 border border-blue-200 text-blue-800 font-bold flex items-center gap-1 disabled:opacity-50">{upBusy && <Loader2 className="w-4 h-4 animate-spin" />}⬆️ העלאת תמונות לגלריה</button>
+          </>}
           <button onClick={onClose} className="px-3 py-1.5 rounded-lg bg-gray-100 font-bold">ביטול</button>
           <button onClick={confirm} disabled={!sel.length} className="px-3 py-1.5 rounded-lg bg-[#075E54] text-white font-bold disabled:opacity-40">בחירה{sel.length ? ` (${sel.length})` : ''}</button>
         </div>
