@@ -169,12 +169,14 @@ export default function PostEditor({ id, startAt, planId, onClose, onChanged }: 
   const vid = d.media[0]?.type === 'video' ? d.media[0] : null;
   return (
     <div className="fixed inset-0 z-50 bg-black/40 flex items-start sm:items-center justify-center p-2 overflow-y-auto" dir="rtl" onClick={e => e.target === e.currentTarget && onClose()}>
-      <div className="bg-white rounded-xl shadow-xl w-full max-w-2xl my-4 p-4 space-y-3 text-sm">
+      <div className="bg-white rounded-xl shadow-xl w-full max-w-5xl my-4 p-4 space-y-3 text-sm">
         <div className="flex items-center justify-between">
           <div className="font-bold text-base">{post ? 'פוסט' : 'פוסט חדש'} {status && <span className="text-xs font-bold rounded-full px-2 py-0.5 text-white mr-1" style={{ background: STATUS_COLOR[status] }}>{STATUS_LABEL[status]}</span>}</div>
           <button onClick={onClose}><X className="w-4 h-4" /></button>
         </div>
 
+        <div className="lg:grid lg:grid-cols-2 lg:gap-5 space-y-3 lg:space-y-0">
+        <div className="space-y-3 min-w-0">
         <label className="block"><span className="font-bold text-gray-700">מה כוונת הפוסט?</span>
           <textarea disabled={locked} value={d.intent} onChange={e => set({ intent: e.target.value })} rows={2} placeholder="למשל: להזכיר שיש בדיקת ראייה מהירה בלי תור, ולהניע להתקשר" className="mt-1 w-full border rounded-lg px-3 py-2" />
         </label>
@@ -225,6 +227,8 @@ export default function PostEditor({ id, startAt, planId, onClose, onChanged }: 
           </div>
         )}
 
+        </div>
+        <div className="space-y-3 min-w-0">
         {/* ---- media ---- */}
         <div className="border rounded-lg p-2 space-y-2">
           <div className="font-bold text-gray-700">{d.kind === 'video' ? 'סרטון' : d.kind === 'carousel' ? 'תמונות הקרוסלה (2-10, לפי הסדר)' : 'תמונה'}</div>
@@ -233,7 +237,7 @@ export default function PostEditor({ id, startAt, planId, onClose, onChanged }: 
               {d.media.length === 0 && <div className="w-24 h-24 rounded-lg border border-dashed flex items-center justify-center text-gray-300"><ImagePlus className="w-6 h-6" /></div>}
               {d.media.map((m, i) => (
                 <div key={m.id} className="relative">
-                  <img src={m.url} alt="" className="w-24 h-24 object-cover rounded-lg border" />
+                  <img src={m.url} alt="" className="w-32 h-32 object-cover rounded-lg border" />
                   {!locked && <div className="absolute inset-x-0 bottom-0 flex justify-between bg-black/50 text-white text-xs rounded-b-lg px-1">
                     {d.kind === 'carousel' ? <><button onClick={() => moveMedia(i, -1)}>›</button><button onClick={() => set({ media: d.media.filter((_, j) => j !== i), formats: {} })}>✕</button><button onClick={() => moveMedia(i, 1)}>‹</button></> : <button className="mx-auto" onClick={() => set({ media: [], formats: {} })}>הסרה</button>}
                   </div>}
@@ -293,6 +297,9 @@ export default function PostEditor({ id, startAt, planId, onClose, onChanged }: 
             ))}
           </div>
         )}
+        </div>
+        </div>
+        <div className="sticky bottom-0 -mx-4 -mb-4 px-4 py-2 bg-white/95 border-t rounded-b-xl space-y-2">
         {post?.error && status === 'failed' && <p className="text-xs text-red-700 bg-red-50 rounded-lg p-2">{post.error}</p>}
         {msg && <p className={`text-xs ${msg.startsWith('✓') ? 'text-green-700' : 'text-red-700'}`}>{msg}</p>}
 
@@ -312,6 +319,7 @@ export default function PostEditor({ id, startAt, planId, onClose, onChanged }: 
             {post && <button onClick={del} disabled={!!busy} className="text-red-600 font-bold px-3 py-2 mr-auto">מחק</button>}
           </div>
         )}
+        </div>
       </div>
       {showLib && <MediaLibrary type={d.kind === 'video' ? 'video' : 'image'} multiple={d.kind === 'carousel'} onPick={fromLibrary} onClose={() => setShowLib(false)} />}
     </div>
