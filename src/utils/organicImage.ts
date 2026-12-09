@@ -30,11 +30,16 @@ export async function prepareImage(file: File): Promise<Blob> {
 }
 
 export async function uploadOrganicImage(file: File): Promise<{ id: string; url: string }> {
-  const blob = await prepareImage(file);
-  const d = await fetch(`/api/organic/assets?name=${encodeURIComponent(file.name.replace(/\.\w+$/, '') + '.jpg')}`, {
+  let blob: Blob;
+  try { blob = await prepareImage(file); }
+  catch (e: any) { throw new Error(/גדולה/.test(e?.message || '') ? e.message : 'הדפדפן לא הצליח לקרוא את הקובץ (פורמט כמו HEIC / WebP לא נתמך? אפשר לשמור אותו כ-JPG או PNG)'); }
+  const resp = await fetch(`/api/organic/assets?name=${encodeURIComponent(file.name.replace(/\.\w+$/, '') + '.jpg')}`, {
     method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: blob,
-  }).then(r => r.json());
-  if (!d?.success) throw new Error(d?.error || 'העלאת התמונה נכשלה');
+  }).catch(() => null);
+  if (!resp) throw new Error('שגיאת רשת בהעלאה');
+  const d = await resp.json().catch(() => null);
+  if (!d) throw new Error(`השרת ענה ${resp.status} ללא פירוט (${(blob.size / 1048576).toFixed(1)}MB)`);
+  if (!d.success) throw new Error(d.error || 'העלאת התמונה נכשלה');
   return { id: d.id, url: d.url };
 }
 

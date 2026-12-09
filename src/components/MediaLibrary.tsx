@@ -19,8 +19,12 @@ export default function MediaLibrary({ type, multiple, onPick, onClose }: { type
     if (!files?.length) return;
     setUpBusy(true); setErr('');
     const ids: string[] = [];
-    try { for (const f of Array.from(files)) ids.push((await uploadOrganicImage(f)).id); }
-    catch (e: any) { setErr(e?.message || 'העלאה נכשלה'); }
+    const fails: string[] = [];
+    for (const f of Array.from(files)) {
+      try { ids.push((await uploadOrganicImage(f)).id); }
+      catch (e: any) { fails.push(`${f.name}: ${e?.message || 'נכשלה'}`); }
+    }
+    if (fails.length) setErr(`${ids.length ? `הועלו ${ids.length}, ` : ''}נכשלו ${fails.length}: ${fails.join(' | ')}`);
     await load();
     if (ids.length) setSel(multiple ? s => [...s, ...ids] : [ids[ids.length - 1]]);
     setUpBusy(false);
