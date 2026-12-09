@@ -139,7 +139,7 @@ export function outPost(r: any, full = true, info: Record<string, { mime: string
   const formats: Record<string, string> = r.formats || {};
   const base = {
     id: String(r.id), planId: r.plan_id ? String(r.plan_id) : null, intent: r.intent, kind: r.kind, imported: !!r.imported,
-    platforms: r.platforms, status: r.status, scheduledAt: r.scheduled_at ? new Date(r.scheduled_at).toISOString() : null,
+    platforms: r.platforms, status: r.status, scheduledAt: (r.scheduled_at || (r.status === 'published' ? r.published_at : null)) ? new Date(r.scheduled_at || r.published_at).toISOString() : null,
     hasMedia: media.length > 0, thumb: media[0] && r.kind !== 'video' ? assetPath(media[0]) : null, error: r.error || null,
     fbText: full ? r.fb_text : String(r.fb_text || '').slice(0, 400), igText: full ? r.ig_text : String(r.ig_text || '').slice(0, 400),
   };
@@ -228,7 +228,8 @@ async function publishRow(row: any): Promise<any> {
   const errs = pf.filter(k => !results[k]?.ok).map(k => `${PLATFORM_NAME[k]}: ${results[k]?.error || 'נכשל'}`).join(' | ');
   const status = allOk ? 'published' : waiting ? 'scheduled' : 'failed';
   const r = await p.query(
-    `UPDATE mk_posts SET status=$3, results=$4, error=$5, published_at=CASE WHEN $3='published' THEN now() ELSE published_at END, updated_at=now()
+    `UPDATE mk_posts SET status=$3, results=$4, error=$5, published_at=CASE WHEN $3='published' THEN now() ELSE published_at END,
+       scheduled_at=CASE WHEN $3='published' AND scheduled_at IS NULL THEN now() ELSE scheduled_at END, updated_at=now()
      WHERE id=$1 AND tenant_id=$2 RETURNING *`,
     [row.id, row.tenant_id, status, JSON.stringify(results), allOk ? null : errs]);
   return r.rows[0];
