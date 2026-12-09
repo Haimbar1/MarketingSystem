@@ -39,6 +39,10 @@ export default function PlansPanel({ plans, onChanged }: { plans: Plan[]; onChan
     const d = await call('appr' + p.id, `/api/organic/plans/${p.id}/approve-all`, 'POST');
     if (d?.success) { onChanged(); setMsg(`אושרו ${d.approved} פוסטים${d.skipped?.length ? ` · ${d.skipped.length} לא אושרו: ${d.skipped[0].reasons.join(', ')}` : ''}`); } else setMsg(d?.error || 'האישור נכשל');
   };
+  const fillMedia = async (p: Plan) => {
+    const d = await call('fill' + p.id, `/api/organic/plans/${p.id}/fill-media`, 'POST');
+    if (d?.success) { onChanged(); setMsg(`✓ נוספו תמונות מהספרייה ל-${d.filled} טיוטות${d.left ? ` · ${d.left} סרטונים לא הושלמו (אין סרטון בספרייה לצרף אוטומטית)` : ''} - כעת אפשר לאשר`); } else setMsg(d?.error || 'ההשלמה נכשלה');
+  };
   const del = async (p: Plan) => {
     if (!confirm(`למחוק את "${p.name}" ואת הטיוטות והפוסטים המתוזמנים שלה? פוסטים שכבר פורסמו נשארים.`)) return;
     const d = await call('del', `/api/organic/plans/${p.id}`, 'DELETE');
@@ -88,6 +92,7 @@ export default function PlansPanel({ plans, onChanged }: { plans: Plan[]; onChan
             <div className="text-xs text-gray-500 truncate">{p.intent}</div>
             <div className="flex gap-2 mt-1">{(Object.keys(p.counts) as Status[]).map(s => <span key={s} className="text-xs flex items-center gap-1"><span className="w-2 h-2 rounded-full" style={{ background: STATUS_COLOR[s] }} />{STATUS_LABEL[s]} {p.counts[s]}</span>)}</div></div>
           <button onClick={() => { setEdit(p); setMsg(''); }} className="px-3 py-1.5 rounded-lg bg-gray-100 hover:bg-gray-200 font-bold">עריכה</button>
+          {(p.counts.draft || 0) > 0 && <button onClick={() => fillMedia(p)} disabled={!!busy} className="px-3 py-1.5 rounded-lg bg-purple-100 text-purple-800 font-bold">🖼️ השלם תמונות מהספרייה</button>}
           {(p.counts.draft || 0) > 0 && <button onClick={() => approveAll(p)} disabled={!!busy} className="px-3 py-1.5 rounded-lg bg-[#075E54] text-white font-bold">אשר את כל הטיוטות ({p.counts.draft})</button>}
         </div>
       ))}

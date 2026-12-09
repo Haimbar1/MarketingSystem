@@ -834,6 +834,34 @@ export function registerOrganicRoutes(app: express.Express) {
     } catch (e) { fail(res, e); }
   });
 
+
+  // Gives every draft of the plan that has no picture / video a picture from the library (least used first).
+  app.post('/api/organic/plans/:id/fill-media', async (req, res) => {
+    if (!db()) return res.json(noDb);
+    try {
+      const p = await ensureOrganicTables();
+      const t = currentTenant(), id = String(req.params.id).replace(/\D/g, '') || '0';
+      const drafts = (await p.query(`SELECT id, kind, platforms FROM mk_posts WHERE plan_id=$1 AND tenant_id=$2 AND status='draft' AND jsonb_array_length(media)=0 ORDER BY scheduled_at`, [id, t])).rows;
+      if (!drafts.length) return res.json({ success: true, filled: 0, left: 0 });
+      const uses: Record<string, number> = {};
+      for (const r of (await p.query(`SELECT m AS id, count(*)::int AS n FROM mk_posts, jsonb_array_elements_text(media) AS m WHERE tenant_id=$1 GROUP BY m`, [t])).rows) uses[r.id] = r.n;
+      const lib = (await p.query(`SELECT id, mime, substring(data from 1 for 131072) AS head FROM mk_assets WHERE tenant_id=$1 AND octet_length(data) > 0
+        AND COALESCE(name,'') NOT IN ('fb.jpg','ig.jpg','story.jpg') ORDER BY created_at DESC LIMIT 300`, [t])).rows.filter((r: any) => String(r.mime).startsWith('image/'));
+      if (!lib.length) return res.json({ success: false, error: 'הספרייה ריקה - העלו תמונות לגלריה (📚 מהספרייה ← ⬆️ העלאת תמונות לגלריה)' });
+      const ok = lib.filter((r: any) => { const z = imageSize(r.head); return !z || (z.w / z.h >= 0.8 && z.w / z.h <= 1.91); });
+      const pool = (ok.length ? ok : lib).map((r: any) => ({ id: r.id as string, k: Math.random() })).sort((a: any, b: any) => (uses[a.id] || 0) - (uses[b.id] || 0) || a.k - b.k).map((x: any) => x.id);
+      let i = 0, filled = 0, left = 0;
+      for (const d of drafts) {
+        if (d.kind === 'video') { left++; continue; } // a video can't come from pictures
+        const need = d.kind === 'carousel' ? Math.min(4, pool.length) : 1;
+        const ids = Array.from({ length: need }, () => pool[i++ % pool.length]);
+        await p.query(`UPDATE mk_posts SET media=$3, formats='{}', updated_at=now() WHERE id=$1 AND tenant_id=$2 AND status='draft'`, [d.id, t, JSON.stringify(ids)]);
+        filled++;
+      }
+      res.json({ success: true, filled, left });
+    } catch (e) { fail(res, e); }
+  });
+
   // Approves every ready draft of the plan; the ones that can't be (no picture for Instagram…) are listed.
   app.post('/api/organic/plans/:id/approve-all', async (req, res) => {
     if (!db()) return res.json(noDb);
