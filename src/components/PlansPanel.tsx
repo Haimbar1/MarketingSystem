@@ -17,20 +17,22 @@ export default function PlansPanel({ plans, onChanged }: { plans: Plan[]; onChan
     const d = await fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined }).then(r => r.json()).catch(() => null);
     setBusy(''); return d;
   };
-  const save = async () => {
-    if (!edit) return;
+  // Saves the plan (creating it when new) and returns its id, or null when it couldn't be saved.
+  const save = async (): Promise<string | null> => {
+    if (!edit) return null;
     const d = await call('save', edit.id ? `/api/organic/plans/${edit.id}` : '/api/organic/plans', edit.id ? 'PUT' : 'POST', edit);
-    if (d?.success) { setEdit(d.plan); onChanged(); setMsg('✓ נשמר'); } else setMsg(d?.error || 'השמירה נכשלה');
+    if (d?.success) { setEdit(d.plan); onChanged(); setMsg('✓ נשמר'); return d.plan.id; }
+    setMsg(d?.error || 'השמירה נכשלה'); return null;
   };
   const generate = async () => {
-    if (!edit?.id) return setMsg('שמרו קודם את התוכנית');
-    const d = await call('gen', `/api/organic/plans/${edit.id}/generate`, 'POST', { count: edit.schedule.count });
+    const id = await save(); if (!id) return;
+    const d = await call('gen', `/api/organic/plans/${id}/generate`, 'POST', { count: edit.schedule.count });
     if (d?.success) { onChanged(); setMsg(`✓ נוצרו ${d.created} טיוטות - הן בלוח השנה, שם בודקים ומאשרים`); } else setMsg(d?.error || 'היצירה נכשלה');
   };
   const generateSmart = async () => {
-    if (!edit?.id) return setMsg('שמרו קודם את התוכנית');
+    const id = await save(); if (!id) return;
     setMsg('⏳ כותב פוסטים לפי מבנה וו ← בעיה ← פתרון… זה לוקח עד דקה');
-    const d = await call('smart', `/api/organic/plans/${edit.id}/generate-smart`, 'POST', { count: edit.schedule.count });
+    const d = await call('smart', `/api/organic/plans/${id}/generate-smart`, 'POST', { count: edit.schedule.count });
     if (d?.success) { onChanged(); setMsg(`✓ נוצרו ${d.created} טיוטות עם תמונות מהספרייה - בלוח השנה בודקים, מחליפים תמונה אם צריך, ומאשרים${d.notes?.length ? ' · ' + d.notes.join(' · ') : ''}`); } else setMsg(d?.error || 'היצירה נכשלה');
   };
   const approveAll = async (p: Plan) => {
@@ -69,9 +71,9 @@ export default function PlansPanel({ plans, onChanged }: { plans: Plan[]; onChan
               <button onClick={() => sch({ times: edit.schedule.times!.filter((_, j) => j !== i) })} className="text-red-600">×</button></span>)}
             {(edit.schedule.times || []).length < 4 && <button onClick={() => sch({ times: [...(edit.schedule.times || []), '18:00'] })} className="text-xs px-2 py-1 rounded-full bg-gray-100">+ שעה</button>}</div>
           <div className="flex flex-wrap gap-2 items-center">
-            <button onClick={save} disabled={!!busy} className="bg-[#075E54] text-white font-bold rounded-lg px-3 py-2">{busy === 'save' ? 'שומר…' : 'שמירה'}</button>
-            <button onClick={generate} disabled={!!busy || !edit.id} className="bg-amber-500 text-white font-bold rounded-lg px-3 py-2 disabled:opacity-50 flex items-center gap-1">{busy === 'gen' && <Loader2 className="w-4 h-4 animate-spin" />}✨ צור פוסטים (טיוטות)</button>
-            <button onClick={generateSmart} disabled={!!busy || !edit.id} className="bg-purple-600 text-white font-bold rounded-lg px-3 py-2 disabled:opacity-50 flex items-center gap-1" title="פוסט שונה לכל מועד, עם תמונות / סרטונים מהספרייה, פורמטים מתחלפים, וו-בעיה-פתרון וקישורי יצירת קשר">{busy === 'smart' && <Loader2 className="w-4 h-4 animate-spin" />}🎯 פוסט שונה לכל יום, מהספרייה</button>
+            <button onClick={() => save()} disabled={!!busy} className="bg-[#075E54] text-white font-bold rounded-lg px-3 py-2">{busy === 'save' ? 'שומר…' : 'שמירה'}</button>
+            <button onClick={generate} disabled={!!busy} className="bg-amber-500 text-white font-bold rounded-lg px-3 py-2 disabled:opacity-50 flex items-center gap-1">{busy === 'gen' && <Loader2 className="w-4 h-4 animate-spin" />}✨ צור פוסטים (טיוטות)</button>
+            <button onClick={generateSmart} disabled={!!busy} className="bg-purple-600 text-white font-bold rounded-lg px-3 py-2 disabled:opacity-50 flex items-center gap-1" title="פוסט שונה לכל מועד, עם תמונות / סרטונים מהספרייה, פורמטים מתחלפים, וו-בעיה-פתרון וקישורי יצירת קשר">{busy === 'smart' && <Loader2 className="w-4 h-4 animate-spin" />}🎯 פוסט שונה לכל יום, מהספרייה</button>
             {edit.id && <button onClick={() => del(edit)} className="text-red-600 font-bold px-2">מחק תוכנית</button>}
             <button onClick={() => { setEdit(null); setMsg(''); }} className="text-gray-600 px-2 mr-auto">סגירה</button>
           </div>
