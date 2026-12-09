@@ -304,6 +304,63 @@ ${STYLE_RULES}
 פייסבוק 3-6 שורות קצרות בפסקאות; אינסטגרם קצר עם 3-6 האשטגים, ובלי קישורים (כתוב "הקישור בביו").
 אם יש brand: בטון שלו ועם הטקסטים הקבועים שלו כשמתאים. לא להמציא מחירים, מבצעים או פרטים.`;
 
+
+// ---------- "a post for every day" from the library (Haim, 2026-12-09) ----------
+// Different idea / picture / format each day (picture post, reel = a library video, carousel), every text built as
+// hook → problem → solution → call to action, with the business's booking / phone / WhatsApp from the brand's fixed texts.
+const SMART_SYSTEM = `אתה כותב פוסטים לרשתות חברתיות (פייסבוק ואינסטגרם) לעסק קטן בישראל, בעברית טבעית ובטון של העסק.
+מקבלים רשימת פוסטים (slots) - לכל אחד פורמט (תמונה / ריל = סרטון קצר / קרוסלה) - ומחזירים JSON בלבד:
+{"posts": [{"intent": "הרעיון של הפוסט במשפט אחד", "hook": "...", "problem": "...", "solution": "...", "fbText": "...", "igText": "..."}]}
+כללים:
+- בדיוק פוסט אחד לכל slot, לפי הסדר. כל פוסט עם רעיון אחר ממש (נושא, זווית, קהל או בעיה אחרים) - בלי לחזור על עצמם ובלי לחזור על previous.
+- מבנה קבוע לכל טקסט: 1) HOOK - שורה ראשונה שעוצרת גלילה (שאלה, הבטחה, משפט חזק) עם אימוג'י; 2) הבעיה - מה הלקוח מרגיש או סובל ממנו, בפסקה קצרה וקרובה אליו; 3) הפתרון - איך העסק פותר את זה, ובמה זה טוב ללקוח; 4) קריאה ברורה לפעולה.
+- ריל: טקסט קצר וקצבי (כתובית לסרטון). קרוסלה: אפשר לרמוז "החליקו ←". תמונה: הטקסט המלא.
+- אפשר להשתמש ב-hook / problem / solution כשדות נפרדים כדי להבטיח שהם קיימים, אבל fbText ו-igText חייבים להכיל את כולם כטקסט שלם ומוכן לפרסום.
+${STYLE_RULES}
+פייסבוק 4-7 שורות קצרות בפסקאות; אינסטגרם קצר ויזואלי עם 3-6 האשטגים בסוף, ובלי קישורים (כתוב "הקישור בביו").
+אל תמציא מחירים, מבצעים או פרטים שאינם ב-brand. את פרטי יצירת הקשר (תור / טלפון / וואטסאפ) אל תכתוב בעצמך - המערכת מוסיפה אותם בסוף.`;
+
+const CONTACT_LABEL = /תור|לקבוע|קביעת|זימון|הזמנ|טלפון|נייד|התקשר|וואטסאפ|ווטסאפ|whatsapp|wa\.me|קישור|לינק|אתר/i;
+function contactEmoji(label: string, value: string): string {
+  const x = `${label} ${value}`.toLowerCase();
+  if (/וואטסאפ|ווטסאפ|whatsapp|wa\.me/.test(x)) return '💬';
+  if (/תור|לקבוע|קביעת|זימון|הזמנ|book/.test(x)) return '📅';
+  if (/טלפון|נייד|התקשר|^\s*\+?[\d\-\s()]{7,}$/.test(x) || /tel:/.test(x)) return '📞';
+  return '🔗';
+}
+// Makes sure every contact way of the brand is at the end of the text (once, each on its own line).
+function withContacts(textIn: string, brand: { fixedTexts: { label: string; value: string }[] } | null, ig: boolean): string {
+  let t = String(textIn || '').trim();
+  const rows = (brand?.fixedTexts || []).filter(f => CONTACT_LABEL.test(f.label) && !/האשטג|hashtag/i.test(f.label));
+  const add: string[] = [];
+  let urlNote = false;
+  for (const f of rows) {
+    const isUrl = /https?:\/\//.test(f.value);
+    if (ig && isUrl) { urlNote = true; continue; }
+    if (t.includes(f.value.trim())) continue;
+    add.push(`${contactEmoji(f.label, f.value)} ${f.label}: ${f.value}`);
+  }
+  if (ig && urlNote && !/הקישור בביו/.test(t)) add.push('🔗 לקביעת תור: הקישור בביו');
+  return add.length ? `${t}\n\n${add.join('\n')}` : t;
+}
+
+// Picture size from the file header (JPEG / PNG) - to keep to Instagram's 4:5 … 1.91:1.
+function imageSize(b: Buffer): { w: number; h: number } | null {
+  try {
+    if (b.length > 24 && b[0] === 0x89 && b[1] === 0x50) return { w: b.readUInt32BE(16), h: b.readUInt32BE(20) };
+    if (b[0] === 0xff && b[1] === 0xd8) {
+      let i = 2;
+      while (i + 9 < b.length) {
+        if (b[i] !== 0xff) { i++; continue; }
+        const m = b[i + 1];
+        if (m >= 0xc0 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc) return { h: b.readUInt16BE(i + 5), w: b.readUInt16BE(i + 7) };
+        i += 2 + b.readUInt16BE(i + 2);
+      }
+    }
+  } catch { /* unknown */ }
+  return null;
+}
+
 // ---------- routes ----------
 const noDb = { success: false, error: 'צריך מסד נתונים (DATABASE_URL)' };
 const fail = (res: express.Response, e: any) => res.json({ success: false, error: e?.message || 'שגיאה' });
@@ -700,6 +757,80 @@ export function registerOrganicRoutes(app: express.Express) {
           [t, id, text(post.intent, 1000), JSON.stringify(platforms), platforms.includes('fb') ? text(post.fbText, 3000) : '', platforms.includes('ig') ? cleanIg(text(post.igText, 2200)) : '', free[i], currentUser()?.email || null]);
       }
       res.json({ success: true, created: list.length });
+    } catch (e) { fail(res, e); }
+  });
+
+
+  // A post for every free slot of the plan (draft each): different idea, library pictures / video, rotating formats.
+  app.post('/api/organic/plans/:id/generate-smart', async (req, res) => {
+    if (!db()) return res.json(noDb);
+    try {
+      const p = await ensureOrganicTables();
+      const t = currentTenant(), id = String(req.params.id).replace(/\D/g, '') || '0';
+      const t0 = Date.now();
+      const plan = (await p.query('SELECT * FROM mk_plans WHERE id=$1 AND tenant_id=$2', [id, t])).rows[0];
+      if (!plan) return res.json({ success: false, error: 'התוכנית לא נמצאה' });
+      const sched = cleanSchedule(plan.schedule);
+      const existing = (await p.query('SELECT intent, scheduled_at FROM mk_posts WHERE plan_id=$1 AND tenant_id=$2', [id, t])).rows;
+      const taken = new Set(existing.map((r: any) => r.scheduled_at && new Date(r.scheduled_at).getTime()));
+      const free = planSlots(sched).filter(s => !taken.has(s.getTime()));
+      if (!free.length) return res.json({ success: false, error: 'אין מועדי פרסום פנויים - בדקו תאריכים, ימים ושעות בתוכנית' });
+      const want = Math.min(Number(req.body?.count) || sched.count || 8, free.length, 31);
+      const platforms = parsePlatforms(plan.platforms).filter(x => x !== 'igs');
+      if (!platforms.length) return res.json({ success: false, error: 'בחרו פלטפורמה אחת לפחות בתוכנית' });
+      const wantIg = platforms.includes('ig');
+
+      // the library: least used first; for Instagram, pictures inside its allowed shape first
+      const uses: Record<string, number> = {};
+      for (const r of (await p.query(`SELECT m AS id, count(*)::int AS n FROM mk_posts, jsonb_array_elements_text(media) AS m WHERE tenant_id=$1 GROUP BY m`, [t])).rows) uses[r.id] = r.n;
+      const lib = (await p.query(`SELECT id, mime, octet_length(data)::int AS size, substring(data from 1 for 131072) AS head FROM mk_assets
+        WHERE tenant_id=$1 AND octet_length(data) > 0 AND COALESCE(name,'') NOT IN ('fb.jpg','ig.jpg','story.jpg') ORDER BY created_at DESC LIMIT 300`, [t])).rows;
+      const shuffle = <T,>(a: T[]) => a.map(x => [Math.random(), x] as const).sort((a, b) => a[0] - b[0]).map(x => x[1]);
+      const byUse = <T extends { id: string }>(a: T[]) => shuffle(a).sort((x, y) => (uses[x.id] || 0) - (uses[y.id] || 0));
+      const allImgs = lib.filter((r: any) => String(r.mime).startsWith('image/'));
+      const okShape = allImgs.filter((r: any) => { const z = imageSize(r.head); return !z || (z.w / z.h >= 0.8 && z.w / z.h <= 1.91); });
+      let imgs = byUse(wantIg && okShape.length ? okShape : allImgs).map((r: any) => r.id as string);
+      const vids = byUse(lib.filter((r: any) => String(r.mime).startsWith('video/') && r.size <= 80_000_000)).map((r: any) => r.id as string);
+      if (!imgs.length && !vids.length) return res.json({ success: false, error: 'הספרייה ריקה - העלו תמונות לגלריה (📚 מהספרייה ← ⬆️ העלאת תמונות לגלריה) ואז נסו שוב' });
+
+      // formats in rotation; what the library can't give is replaced by a picture post
+      const ROT = ['image', 'video', 'carousel', 'image', 'carousel', 'video'] as const;
+      const notes: string[] = [];
+      const slots = Array.from({ length: want }, (_, i) => {
+        let kind: string = ROT[(existing.length + i) % ROT.length];
+        if (kind === 'video' && !vids.length) kind = 'image';
+        if (kind === 'carousel' && imgs.length < 3) kind = 'image';
+        if (kind === 'image' && !imgs.length) kind = 'video';
+        return { kind, at: free[i] };
+      });
+      if (!vids.length && ROT.includes('video')) notes.push('אין סרטונים בספרייה - במקום ריל נוצרו פוסטי תמונה');
+      if (imgs.length < 3) notes.push('יש פחות מ-3 תמונות בספרייה - במקום קרוסלה נוצרו פוסטי תמונה');
+      let ip = 0, vp = 0;
+      const nextImg = () => imgs[ip++ % imgs.length];
+      const nextVid = () => vids[vp++ % vids.length];
+      const brand = await brandForAi();
+      const brandFull = await getBrand();
+      const prev: string[] = existing.map((r: any) => r.intent).filter(Boolean).slice(-20);
+      let created = 0;
+      const label: Record<string, string> = { image: 'פוסט תמונה', video: 'ריל (סרטון קצר)', carousel: 'קרוסלה' };
+      for (let b = 0; b < slots.length; b += 6) {
+        if (Date.now() - t0 > 40000) { notes.push(`נעצרתי אחרי ${created} פוסטים כדי לא לחרוג מהזמן - הריצו שוב ליצירת השאר`); break; }
+        const chunk = slots.slice(b, b + 6);
+        const ai = await aiJson(SMART_SYSTEM, JSON.stringify({ slots: chunk.map((c, i) => ({ n: b + i + 1, format: label[c.kind] })), platforms, previous: prev.slice(-24), planName: plan.name, planIntent: plan.intent, ...(brand ? { brand } : {}) }), 'פוסטים יומיים מהספרייה', String(plan.name).slice(0, 80));
+        if (!ai.text) { if (!created) return res.json({ success: false, error: `כתיבת הפוסטים נכשלה: ${ai.error}` }); notes.push('חלק מהפוסטים לא נכתבו - הריצו שוב'); break; }
+        let list: any[] = [];
+        try { list = JSON.parse(ai.text.replace(/^```json\s*|```$/g, '')).posts || []; } catch { if (!created) return res.json({ success: false, error: 'ה-AI החזיר תשובה לא קריאה - נסו שוב' }); break; }
+        for (const [i, c] of chunk.entries()) {
+          const post = list[i]; if (!post) break;
+          const media = c.kind === 'video' ? [nextVid()] : c.kind === 'carousel' ? Array.from({ length: Math.min(4, imgs.length) }, nextImg) : [nextImg()];
+          const fb = platforms.includes('fb') ? withContacts(text(post.fbText, 3000), brandFull, false) : '';
+          const ig = wantIg ? cleanIg(withContacts(text(post.igText || post.fbText, 2200), brandFull, true)) : '';
+          await p.query(`INSERT INTO mk_posts (tenant_id, plan_id, intent, kind, platforms, fb_text, ig_text, media, scheduled_at, created_by) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+            [t, id, text(post.intent, 1000), c.kind, JSON.stringify(platforms), fb, ig, JSON.stringify(media), c.at, currentUser()?.email || null]);
+          prev.push(text(post.intent, 200)); created++;
+        }
+      }
+      res.json({ success: true, created, notes });
     } catch (e) { fail(res, e); }
   });
 

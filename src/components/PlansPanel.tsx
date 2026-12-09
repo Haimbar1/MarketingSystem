@@ -27,6 +27,12 @@ export default function PlansPanel({ plans, onChanged }: { plans: Plan[]; onChan
     const d = await call('gen', `/api/organic/plans/${edit.id}/generate`, 'POST', { count: edit.schedule.count });
     if (d?.success) { onChanged(); setMsg(`✓ נוצרו ${d.created} טיוטות - הן בלוח השנה, שם בודקים ומאשרים`); } else setMsg(d?.error || 'היצירה נכשלה');
   };
+  const generateSmart = async () => {
+    if (!edit?.id) return setMsg('שמרו קודם את התוכנית');
+    setMsg('⏳ כותב פוסטים לפי מבנה וו ← בעיה ← פתרון… זה לוקח עד דקה');
+    const d = await call('smart', `/api/organic/plans/${edit.id}/generate-smart`, 'POST', { count: edit.schedule.count });
+    if (d?.success) { onChanged(); setMsg(`✓ נוצרו ${d.created} טיוטות עם תמונות מהספרייה - בלוח השנה בודקים, מחליפים תמונה אם צריך, ומאשרים${d.notes?.length ? ' · ' + d.notes.join(' · ') : ''}`); } else setMsg(d?.error || 'היצירה נכשלה');
+  };
   const approveAll = async (p: Plan) => {
     const d = await call('appr' + p.id, `/api/organic/plans/${p.id}/approve-all`, 'POST');
     if (d?.success) { onChanged(); setMsg(`אושרו ${d.approved} פוסטים${d.skipped?.length ? ` · ${d.skipped.length} לא אושרו: ${d.skipped[0].reasons.join(', ')}` : ''}`); } else setMsg(d?.error || 'האישור נכשל');
@@ -56,6 +62,7 @@ export default function PlansPanel({ plans, onChanged }: { plans: Plan[]; onChan
             <label>מספר פוסטים <input type="number" min={1} max={12} value={edit.schedule.count || 8} onChange={e => sch({ count: Number(e.target.value) })} className="border rounded-lg px-2 py-1 w-16" /></label>
           </div>
           <div className="flex flex-wrap gap-1 items-center"><span className="font-bold text-gray-700 ml-2">ימים:</span>
+            <button onClick={() => sch({ weekdays: [0, 1, 2, 3, 4, 5, 6] })} className="text-xs px-2 py-1 rounded-full bg-gray-100 hover:bg-gray-200 font-bold">כל הימים</button>
             {DAYS.map((d, i) => { const on = edit.schedule.weekdays?.includes(i); return <button key={i} onClick={() => sch({ weekdays: on ? edit.schedule.weekdays!.filter(x => x !== i) : [...(edit.schedule.weekdays || []), i] })} className={`w-8 h-8 rounded-full font-bold ${on ? 'bg-[#075E54] text-white' : 'bg-gray-100'}`}>{d}</button>; })}</div>
           <div className="flex flex-wrap gap-2 items-center"><span className="font-bold text-gray-700">שעות (שעון ישראל):</span>
             {(edit.schedule.times || []).map((t, i) => <span key={i} className="flex items-center gap-1"><input type="time" value={t} onChange={e => sch({ times: edit.schedule.times!.map((x, j) => j === i ? e.target.value : x) })} className="border rounded-lg px-2 py-1" dir="ltr" />
@@ -64,10 +71,11 @@ export default function PlansPanel({ plans, onChanged }: { plans: Plan[]; onChan
           <div className="flex flex-wrap gap-2 items-center">
             <button onClick={save} disabled={!!busy} className="bg-[#075E54] text-white font-bold rounded-lg px-3 py-2">{busy === 'save' ? 'שומר…' : 'שמירה'}</button>
             <button onClick={generate} disabled={!!busy || !edit.id} className="bg-amber-500 text-white font-bold rounded-lg px-3 py-2 disabled:opacity-50 flex items-center gap-1">{busy === 'gen' && <Loader2 className="w-4 h-4 animate-spin" />}✨ צור פוסטים (טיוטות)</button>
+            <button onClick={generateSmart} disabled={!!busy || !edit.id} className="bg-purple-600 text-white font-bold rounded-lg px-3 py-2 disabled:opacity-50 flex items-center gap-1" title="פוסט שונה לכל מועד, עם תמונות / סרטונים מהספרייה, פורמטים מתחלפים, וו-בעיה-פתרון וקישורי יצירת קשר">{busy === 'smart' && <Loader2 className="w-4 h-4 animate-spin" />}🎯 פוסט שונה לכל יום, מהספרייה</button>
             {edit.id && <button onClick={() => del(edit)} className="text-red-600 font-bold px-2">מחק תוכנית</button>}
             <button onClick={() => { setEdit(null); setMsg(''); }} className="text-gray-600 px-2 mr-auto">סגירה</button>
           </div>
-          <p className="text-xs text-gray-500">הפוסטים נוצרים כטיוטות בלבד, במועדים הפנויים לפי הימים והשעות. כל פוסט מתפרסם רק אחרי שמאשרים אותו.</p>
+          <p className="text-xs text-gray-500">"🎯 פוסט שונה לכל יום" בוחר תמונות וסרטונים מהספרייה (הפחות בשימוש קודם), מחליף פורמט (תמונה / ריל / קרוסלה), וכותב כל פוסט כוו ← בעיה ← פתרון עם פרטי יצירת הקשר מ"🎨 מותג". הפוסטים נוצרים כטיוטות בלבד, במועדים הפנויים לפי הימים והשעות. כל פוסט מתפרסם רק אחרי שמאשרים אותו.</p>
           {msg && <p className={`text-xs ${msg.startsWith('✓') ? 'text-green-700' : 'text-red-700'}`}>{msg}</p>}
         </div>
       )}
