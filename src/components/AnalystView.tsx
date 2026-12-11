@@ -7,6 +7,7 @@ import { Loader2, RefreshCw, ChevronDown, ChevronLeft } from 'lucide-react';
 import WeeklyTrend from './WeeklyTrend';
 import CopywriterPanel from './CopywriterPanel';
 import CreativePanel from './CreativePanel';
+import PlannerPanel from './PlannerPanel';
 
 const AGENTS: Record<string, { label: string; cls: string }> = {
   copywriter: { label: '✍️ קופירייטר', cls: 'bg-purple-50 border-purple-200' },
@@ -99,7 +100,7 @@ function AdCard({ a, cur }: { a: any; cur: string }) {
   );
 }
 
-export default function AnalystView({ onBack, onOpenCampaign }: { onBack: () => void; onOpenCampaign: (c: { id: string; name: string }) => void }) {
+export default function AnalystView({ onBack, onOpenCampaign, onOpenDraft }: { onBack: () => void; onOpenCampaign: (c: { id: string; name: string }) => void; onOpenDraft?: (id: number) => void }) {
   const [rep, setRep] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState('');
@@ -140,6 +141,7 @@ export default function AnalystView({ onBack, onOpenCampaign }: { onBack: () => 
 
   const cur = rep?.currency || '';
   if (agentRun?.agent === 'copywriter') return <CopywriterPanel start={agentRun.start} onBack={() => { setAgentRun(null); load(); }} onOpenCampaign={onOpenCampaign} />;
+  if (agentRun?.agent === 'campaign_planner') return <PlannerPanel start={agentRun.start} onBack={() => { setAgentRun(null); load(); }} onOpenCampaign={onOpenCampaign} onOpenDraft={onOpenDraft} />;
   if (agentRun?.agent === 'creative') return <CreativePanel start={agentRun.start} onBack={() => { setAgentRun(null); load(); }} onOpenCampaign={onOpenCampaign} />;
   const runAgent = (agent: string, start: any) => setAgentRun({ agent, start });
   const recs = (rep?.recommendations || []).filter((r: any) => showDone || r.status === 'open');
@@ -158,9 +160,12 @@ export default function AnalystView({ onBack, onOpenCampaign }: { onBack: () => 
             {rep && <> · נכון ל{when(rep.thoughtAt || rep.createdAt)}{rep.trigger === 'daily' ? ' (ריצה יומית)' : ''}</>}
           </p>
         </div>
+        <div className="flex flex-wrap gap-2">
+        {rep?.report && <button onClick={() => { const t = window.prompt('מה לבקש מסוכן התכנון? (למשל: "תוכנית לחודש הבא בתקציב 150 ש\"ח ליום")'); if (t?.trim()) runAgent('campaign_planner', { reportId: rep.id, instruction: t.trim() }); }} disabled={!!busy} className="bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold rounded-lg px-3 py-2 disabled:opacity-50">🧭 תוכנית קמפיינים</button>}
         <button onClick={run} disabled={!!busy} className="bg-[#075E54] hover:bg-[#064d45] text-white text-xs font-bold rounded-lg px-3 py-2 flex items-center gap-1 disabled:opacity-50">
           {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <RefreshCw className="w-4 h-4" />} נתח עכשיו
         </button>
+        </div>
       </div>
 
       <div className="p-4 space-y-4">
@@ -207,8 +212,8 @@ export default function AnalystView({ onBack, onOpenCampaign }: { onBack: () => 
                     <p className="text-gray-800 whitespace-pre-wrap bg-gray-50 rounded p-1.5"><b>הנחיה לסוכן:</b> {r.brief}</p>
                     {r.successMetric && <p className="text-gray-600"><b>מדד הצלחה:</b> {r.successMetric}</p>}
                     <div className="flex flex-wrap gap-1 pt-1">
-                      {(agent === 'copywriter' || agent === 'creative') && r.status !== 'dismissed' && (r.status !== 'done' ? (
-                        <button onClick={() => runAgent(agent, { reportId: rep.id, recId: r.id })} className={`${agent === 'copywriter' ? 'bg-purple-600 hover:bg-purple-700' : 'bg-pink-600 hover:bg-pink-700'} text-white font-bold rounded px-2 py-1`}>{agent === 'copywriter' ? '✍️ הפעל את הקופירייטר' : '🎨 הפעל את סוכן הקריאייטיב'}</button>
+                      {(agent === 'copywriter' || agent === 'creative' || agent === 'campaign_planner') && r.status !== 'dismissed' && (r.status !== 'done' ? (
+                        <button onClick={() => runAgent(agent, { reportId: rep.id, recId: r.id })} className={`${agent === 'copywriter' ? 'bg-purple-600 hover:bg-purple-700' : agent === 'creative' ? 'bg-pink-600 hover:bg-pink-700' : 'bg-sky-600 hover:bg-sky-700'} text-white font-bold rounded px-2 py-1`}>{agent === 'copywriter' ? '✍️ הפעל את הקופירייטר' : agent === 'creative' ? '🎨 הפעל את סוכן הקריאייטיב' : '🧭 הפעל את סוכן התכנון'}</button>
                       ) : r.jobId ? <button onClick={() => runAgent(agent, { jobId: r.jobId })} className="text-purple-700 hover:underline">מה הסוכן עשה</button> : null)}
                       {r.status === 'open' ? (
                         <>

@@ -30,7 +30,7 @@ const TYPE_HE: Record<string, string> = { city: 'עיר', region: 'אזור', co
 const KIND_HE: Record<string, string> = { lead_form: '📋 טופס לידים', whatsapp: '💬 וואטסאפ', website: '🌐 אתר', messenger: '💬 מסנג׳ר', other: 'אחר' };
 const OBJ_HE: Record<string, string> = { OUTCOME_LEADS: 'לידים', OUTCOME_SALES: 'מכירות', OUTCOME_TRAFFIC: 'תנועה', OUTCOME_ENGAGEMENT: 'מעורבות', OUTCOME_AWARENESS: 'מודעות' };
 
-export default function NewCampaignBuilder({ onBack }: { onBack: () => void }) {
+export default function NewCampaignBuilder({ onBack, openDraftId }: { onBack: () => void; openDraftId?: number | null }) {
   const [bases, setBases] = useState<Base[] | null>(null);
   const [baseId, setBaseId] = useState('');
   const [instruction, setInstruction] = useState('');
@@ -90,7 +90,7 @@ export default function NewCampaignBuilder({ onBack }: { onBack: () => void }) {
 
   // "📂 שמורות" - everything is kept as it goes; this is what isn't finished (Haim, 2026-11-20)
   const loadSaved = () => fetch('/api/meta-ads/saved').then(r => r.json()).then(d => { if (d?.success) setSaved(d); }).catch(() => {});
-  useEffect(() => { loadSaved(); }, []);
+  useEffect(() => { loadSaved(); if (openDraftId) resumeDraft(openDraftId); }, []);
   const saveForLater = () => { restart(); setNotice('💾 נשמר. אפשר לחזור לזה מתי שתרצו מ"📂 שמורות" כאן למטה.'); loadSaved(); };
   const resumeDraft = async (id: number) => {
     setError(''); setNotice('');

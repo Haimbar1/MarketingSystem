@@ -186,7 +186,7 @@ export default function AdsSnapshotView() {
   const [showAll, setShowAll] = useState(false);
   const [open, setOpen] = useState<Record<string, boolean>>({});
   const [optimizeFor, setOptimizeFor] = useState<{ id: string; name: string } | null>(null);
-  const [building, setBuilding] = useState(false);
+  const [building, setBuilding] = useState<boolean | number>(false);
   const [analyst, setAnalyst] = useState(false);
   const [approversOpen, setApproversOpen] = useState(false);
   const [ownCampaigns, setOwnCampaigns] = useState<string[]>([]);
@@ -246,8 +246,8 @@ export default function AdsSnapshotView() {
 
   // the campaign's analysis opens in the page, in place of the list (Haim, 2026-11-19 - not a pop-up)
   if (optimizeFor) return <CampaignOptimizer campaign={optimizeFor} onBack={() => setOptimizeFor(null)} />;
-  if (analyst) return <AnalystView onBack={() => setAnalyst(false)} onOpenCampaign={c => { setAnalyst(false); setOptimizeFor(c); }} />;
-  if (building) return <NewCampaignBuilder onBack={() => { setBuilding(false); load(); }} />;
+  if (analyst) return <AnalystView onBack={() => setAnalyst(false)} onOpenCampaign={c => { setAnalyst(false); setOptimizeFor(c); }} onOpenDraft={id => { setAnalyst(false); setBuilding(id); }} />;
+  if (building) return <NewCampaignBuilder openDraftId={typeof building === 'number' ? building : null} onBack={() => { setBuilding(false); load(); }} />;
 
   return (
     <div dir="rtl">
