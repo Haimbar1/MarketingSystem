@@ -235,6 +235,8 @@ export async function readCampaign(creds: Creds, campaignId: string) {
           fbLeads: t ? t.fbLeads : r.fbLeads ?? null,
           leads: t ? t.leads : 0, booked: t ? t.booked : 0, buyers: t ? t.buyers : 0, revenue: t ? t.revenue : 0,
           campaignSpendIls: r.spendIls ?? null,
+          // this campaign's own leads by name (like the dashboard's row) - the analyst's cost per booked / buyer
+          own: { leads: r.leads ?? 0, booked: r.booked ?? 0, buyers: r.buyers ?? 0, revenue: r.revenue ?? 0 },
           campaignsWithSpend: t?.campaignsWithSpend ?? null,
         };
       })
@@ -277,10 +279,10 @@ export async function readCampaign(creds: Creds, campaignId: string) {
   };
 }
 
-type CampaignData = Awaited<ReturnType<typeof readCampaign>>;
+export type CampaignData = Awaited<ReturnType<typeof readCampaign>>;
 
 // What the AI sees: compact, amounts in the account's currency (major units).
-function forAi(d: CampaignData) {
+export function forAi(d: CampaignData) {
   const minor = (v: any) => (v == null || v === '' ? null : round(num(v) / 100));
   const crm: any[] | null = d.crm;
   return {

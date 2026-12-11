@@ -7,6 +7,7 @@ import { Loader2, RefreshCw, Download, ChevronDown, ChevronLeft } from 'lucide-r
 import CampaignOptimizer from './CampaignOptimizer';
 import NewCampaignBuilder from './NewCampaignBuilder';
 import WaApprovers from './WaApprovers';
+import AnalystView from './AnalystView';
 
 type Part = { ok: boolean; data: any[]; error?: string; droppedFields?: string[] };
 type Snapshot = {
@@ -186,6 +187,7 @@ export default function AdsSnapshotView() {
   const [open, setOpen] = useState<Record<string, boolean>>({});
   const [optimizeFor, setOptimizeFor] = useState<{ id: string; name: string } | null>(null);
   const [building, setBuilding] = useState(false);
+  const [analyst, setAnalyst] = useState(false);
   const [approversOpen, setApproversOpen] = useState(false);
   const [ownCampaigns, setOwnCampaigns] = useState<string[]>([]);
   useEffect(() => { fetch('/api/meta-ads/deletable').then(r => r.json()).then(d => { if (d?.success) setOwnCampaigns(d.campaigns || []); }).catch(() => {}); }, [snap]);
@@ -244,6 +246,7 @@ export default function AdsSnapshotView() {
 
   // the campaign's analysis opens in the page, in place of the list (Haim, 2026-11-19 - not a pop-up)
   if (optimizeFor) return <CampaignOptimizer campaign={optimizeFor} onBack={() => setOptimizeFor(null)} />;
+  if (analyst) return <AnalystView onBack={() => setAnalyst(false)} onOpenCampaign={c => { setAnalyst(false); setOptimizeFor(c); }} />;
   if (building) return <NewCampaignBuilder onBack={() => { setBuilding(false); load(); }} />;
 
   return (
@@ -259,6 +262,7 @@ export default function AdsSnapshotView() {
           </div>
           <div className="flex flex-wrap items-center justify-end gap-1">
             <button onClick={() => setApproversOpen(o => !o)} className="bg-green-600 hover:bg-green-700 text-white text-xs font-bold rounded-lg px-3 py-2 whitespace-nowrap">📲 מורשים בוואטסאפ</button>
+            <button onClick={() => setAnalyst(true)} className="bg-[#075E54] hover:bg-[#064d45] text-white text-xs font-bold rounded-lg px-3 py-2 whitespace-nowrap">🧠 האנליסט</button>
             <button onClick={() => setBuilding(true)} className="bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold rounded-lg px-3 py-2 whitespace-nowrap">✨ קמפיין חדש מהוראה</button>
             <button onClick={load} disabled={loading} title="קרא שוב" className="p-2 rounded-lg hover:bg-gray-100 text-gray-600 disabled:opacity-50">
               {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <RefreshCw className="w-4 h-4" />}

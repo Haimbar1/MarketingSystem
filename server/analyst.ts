@@ -1,0 +1,478 @@
+// 🧠 The analyst (Haim, 2026-12-11 - "an analyst that follows the performance: leads, cost per lead,
+// cost per lead that books; gets all the campaign's build data - ad, size, audiences, campaign - and
+// prepares an analysis, notes and suggestions. Next: other agents carry the suggestions out -
+// copywriting, creative, campaign planning").
+//
+// One run = the whole ad account of the business, not one campaign:
+//  1. COLLECT  (no AI) every campaign that spent in the last 30 days or is running (≤ MAX_CAMPAIGNS,
+//     by spend): readCampaign (the optimizer's read - ad sets, ads, 7 / 30-day results, the CRM's
+//     outcomes by period) + each ad's creative in full: every text / title / description, call to
+//     action, and every picture's / video's size, aspect ratio and length. The numbers are computed
+//     HERE, not by the AI: spend, leads, cost per lead, cost per booked exam, per buyer, ROAS of the
+//     matured period, 7 days vs 30 days, and rule alerts (a cost jump, spend with no leads, ad
+//     fatigue, learning limited, rejected ads, one ad per set, no video / no 9:16…).
+//  2. THINK  (one AI call) the analyst reads all of it and writes a summary, notes per campaign, and
+//     recommendations - each addressed to the agent that will carry it out in the next step:
+//     copywriter ✍️, creative 🎨, campaign planner 🧭, optimizer 🔧 (budget / pause - the existing
+//     "🔧 ניתוח והצעות לשיפור" executes those, with approval).
+//  The two steps are separate requests (each well inside Vercel's 60s); the screen calls both, the
+//  daily cron collects for every business and thinks while time is left - a report left "collected"
+//  is thought through when the screen opens.
+//
+// Nothing here changes anything at Meta. A person marks each recommendation "להעביר לסוכן" (queued
+// for the next stage's agents) or "לא רלוונטי". Stored in mk_analyst_reports.
+import express from 'express';
+import { adsCredsForCurrentBusiness } from './metaAdsSnapshot.js';
+import { readCampaign, forAi, parseJson, gget, israelToday, shiftDay, type CampaignData } from './campaignOptimizer.js';
+import { aiJson } from './ai.js';
+import { db, ensureTables } from './db.js';
+import { currentTenant, currentUser, runWithTenant } from './tenant.js';
+import { brandForAi } from './brand.js';
+
+const MAX_CAMPAIGNS = 5;
+const num = (v: any) => (v == null || v === '' ? 0 : Number(v) || 0);
+const round = (v: number, d = 2) => Math.round(v * 10 ** d) / 10 ** d;
+const div = (a: number | null | undefined, b: number | null | undefined) => (a != null && b ? round(a / b) : null);
+
+export const AGENTS = {
+  copywriter: { label: '✍️ קופירייטר', what: 'טקסטים, כותרות, תיאורים, הודעת הפתיחה בוואטסאפ' },
+  creative: { label: '🎨 קריאייטיב', what: 'תמונות, סרטונים, קרוסלות, מידות ופורמטים' },
+  campaign_planner: { label: '🧭 תכנון קמפיין', what: 'מבנה, קהלים, מיקומים, מטרה, קמפיין חדש לפייסבוק ואינסטגרם' },
+  optimizer: { label: '🔧 תחזוקה ותקציב', what: 'תקציב, עצירה / הפעלה, גיל - מבוצע מ"ניתוח והצעות לשיפור" באישור' },
+} as const;
+type AgentId = keyof typeof AGENTS;
+
+// ---------- tables ----------
+
+let tableReady: Promise<void> | null = null;
+async function ensureAnalystTables() {
+  const p = await ensureTables();
+  if (!tableReady) {
+    tableReady = p.query(`
+      CREATE TABLE IF NOT EXISTS mk_analyst_reports (
+        id BIGSERIAL PRIMARY KEY,
+        tenant_id TEXT NOT NULL,
+        day TEXT NOT NULL,
+        trigger TEXT,
+        created_by TEXT,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        thought_at TIMESTAMPTZ,
+        status TEXT NOT NULL,
+        data JSONB NOT NULL,
+        report JSONB,
+        recommendations JSONB,
+        error TEXT
+      );
+      CREATE INDEX IF NOT EXISTS mk_analyst_reports_t ON mk_analyst_reports (tenant_id, created_at DESC);
+    `).then(() => undefined).catch(e => { tableReady = null; throw e; });
+  }
+  await tableReady;
+  return p;
+}
+
+// ---------- the creative in full ----------
+
+const aspect = (w: number, h: number) => {
+  if (!w || !h) return null;
+  const r = w / h;
+  const known: [string, number][] = [['9:16', 9 / 16], ['4:5', 4 / 5], ['1:1', 1], ['1.91:1', 1.91], ['16:9', 16 / 9], ['2:3', 2 / 3]];
+  const best = known.reduce((a, b) => (Math.abs(b[1] - r) < Math.abs(a[1] - r) ? b : a));
+  return Math.abs(best[1] - r) < 0.04 ? best[0] : `${round(r, 2)}:1`;
+};
+
+function creativeParts(c: any) {
+  const afs = c?.asset_feed_spec, oss = c?.object_story_spec || {};
+  const ld = oss.link_data || {}, vd = oss.video_data || {};
+  const texts = (arr: any[] | undefined) => (arr || []).map((x: any) => String(x?.text || '')).filter(Boolean);
+  const imageHashes = new Set<string>(), videoIds = new Set<string>();
+  (afs?.images || []).forEach((x: any) => x?.hash && imageHashes.add(String(x.hash)));
+  (afs?.videos || []).forEach((x: any) => x?.video_id && videoIds.add(String(x.video_id)));
+  if (ld.image_hash) imageHashes.add(String(ld.image_hash));
+  (ld.child_attachments || []).forEach((x: any) => { if (x?.image_hash) imageHashes.add(String(x.image_hash)); if (x?.video_id) videoIds.add(String(x.video_id)); });
+  if (vd.video_id) videoIds.add(String(vd.video_id));
+  if (c?.video_id) videoIds.add(String(c.video_id));
+  const kind = afs ? 'flexible' : ld.child_attachments ? 'carousel' : videoIds.size ? 'video' : 'image';
+  return {
+    kind,
+    bodies: afs ? texts(afs.bodies) : [ld.message || vd.message || c?.body].filter(Boolean).map(String),
+    titles: afs ? texts(afs.titles) : [ld.name || vd.title || c?.title].filter(Boolean).map(String),
+    descriptions: afs ? texts(afs.descriptions) : [ld.description || vd.link_description].filter(Boolean).map(String),
+    cards: (ld.child_attachments || []).map((x: any) => ({ title: x?.name || '', description: x?.description || '' })),
+    callToAction: afs?.call_to_action_types?.[0] || ld.call_to_action?.type || vd.call_to_action?.type || null,
+    link: afs?.link_urls?.[0]?.website_url || ld.link || vd.call_to_action?.value?.link || null,
+    placementRules: Array.isArray(afs?.asset_customization_rules) ? afs.asset_customization_rules.length : 0,
+    imageHashes: [...imageHashes],
+    videoIds: [...videoIds],
+  };
+}
+
+// sizes of every picture (the ad account's image library) and every video (length + size)
+async function mediaInfo(token: string, accountId: string, hashes: string[], videoIds: string[]) {
+  const images = new Map<string, any>(), videos = new Map<string, any>();
+  for (let i = 0; i < hashes.length; i += 50) {
+    const r = await gget(`${accountId}/adimages`, token, { hashes: JSON.stringify(hashes.slice(i, i + 50)), fields: 'hash,width,height,name' });
+    (r.data?.data || []).forEach((x: any) => images.set(String(x.hash), { width: num(x.width), height: num(x.height), aspect: aspect(num(x.width), num(x.height)), name: x.name || '' }));
+  }
+  for (let i = 0; i < videoIds.length; i += 40) {
+    const r = await gget('', token, { ids: videoIds.slice(i, i + 40).join(','), fields: 'length,title,format' });
+    Object.entries(r.data || {}).forEach(([id, v]: [string, any]) => {
+      if (!v || v.error) return;
+      const f = (v.format || []).find((x: any) => x?.width && x?.height) || {};
+      videos.set(id, { lengthSec: round(num(v.length), 1), width: num(f.width), height: num(f.height), aspect: aspect(num(f.width), num(f.height)), title: v.title || '' });
+    });
+  }
+  return { images, videos };
+}
+
+// ---------- the numbers (code, not AI) ----------
+
+function campaignKpis(d: CampaignData) {
+  const sum = (list: any[], k: string) => round(list.reduce((s, m) => s + num(m?.[k]), 0));
+  const m7 = d.adsets.map(s => s.m7).filter(Boolean), m30 = d.adsets.map(s => s.m30).filter(Boolean);
+  const rate = d.ilsRate || null;
+  const ils = (v: number) => (rate ? round(v * rate) : null);
+  const meta = (list: any[]) => {
+    const spend = sum(list, 'spend'), leads = sum(list, 'leads');
+    return { spend, spendIls: ils(spend), leads, cplIls: div(ils(spend), leads), impressions: sum(list, 'impressions'), clicks: sum(list, 'clicks') };
+  };
+  // CRM: this campaign's own leads (by name, like the dashboard's row) against its own spend
+  const crm = (d.crm || []).map((p: any) => {
+    const spend = p.campaignSpendIls, o = p.own || {};
+    return {
+      key: p.key, label: p.label, maturity: p.maturity, since: p.since, until: p.until, spendIls: spend,
+      leads: o.leads ?? 0, booked: o.booked ?? 0, buyers: o.buyers ?? 0, revenue: o.revenue ?? 0,
+      cplIls: div(spend, o.leads), costPerBookedIls: div(spend, o.booked), costPerBuyerIls: div(spend, o.buyers),
+      bookRate: o.leads ? round((o.booked / o.leads) * 100, 0) : null,
+      roas: p.maturity === 'early' || !spend ? null : round((o.revenue || 0) / spend, 1),
+    };
+  });
+  return { last7: meta(m7), last30: meta(m30), crm };
+}
+
+type Alert = { level: 'high' | 'medium' | 'info'; campaignId: string; targetType: 'campaign' | 'adset' | 'ad'; targetId: string; targetName: string; text: string; agent: AgentId };
+
+function alertsFor(d: CampaignData, k: ReturnType<typeof campaignKpis>, ads: any[]): Alert[] {
+  const out: Alert[] = [];
+  const cid = String(d.campaign.id), cname = d.campaign.name;
+  const add = (a: Omit<Alert, 'campaignId'>) => out.push({ campaignId: cid, ...a });
+  const cpl30 = k.last30.leads ? k.last30.spend / k.last30.leads : null;
+  const cpl7 = k.last7.leads ? k.last7.spend / k.last7.leads : null;
+  if (d.campaign.effective_status === 'WITH_ISSUES') add({ level: 'high', targetType: 'campaign', targetId: cid, targetName: cname, text: 'למטא יש בעיה בקמפיין (WITH_ISSUES) - לבדוק במנהל המודעות', agent: 'campaign_planner' });
+  if (cpl7 && cpl30 && k.last7.leads >= 3 && cpl7 > cpl30 * 1.3)
+    add({ level: 'high', targetType: 'campaign', targetId: cid, targetName: cname, text: `העלות לליד עלתה ב-${Math.round((cpl7 / cpl30 - 1) * 100)}% ב-7 הימים האחרונים לעומת 30 יום`, agent: 'creative' });
+  if (k.last7.leads === 0 && cpl30 && k.last7.spend > cpl30 * 2)
+    add({ level: 'high', targetType: 'campaign', targetId: cid, targetName: cname, text: 'שבוע של הוצאה בלי אף ליד', agent: 'campaign_planner' });
+  const c7 = k.crm.find(p => p.key === 'last7'), c30 = k.crm.find(p => p.key === 'last30');
+  if (c7?.costPerBookedIls && c30?.costPerBookedIls && c7.booked >= 2 && c7.costPerBookedIls > c30.costPerBookedIls * 1.3)
+    add({ level: 'medium', targetType: 'campaign', targetId: cid, targetName: cname, text: `העלות לתור שנקבע עלתה ל-₪${c7.costPerBookedIls} (30 יום: ₪${c30.costPerBookedIls})`, agent: 'copywriter' });
+  if (c30 && c30.leads >= 10 && c30.bookRate != null && c30.bookRate < 15)
+    add({ level: 'medium', targetType: 'campaign', targetId: cid, targetName: cname, text: `רק ${c30.bookRate}% מהלידים קבעו תור ב-30 יום - הלידים לא איכותיים או שההצעה לא ברורה`, agent: 'copywriter' });
+  for (const s of d.adsets) {
+    if (s.effective_status !== 'ACTIVE') continue;
+    if (s.learning_stage_info?.status === 'FAIL') add({ level: 'medium', targetType: 'adset', targetId: String(s.id), targetName: s.name, text: 'הסט תקוע ב"למידה מוגבלת" - מעט מדי אירועים לתקציב / לקהל', agent: 'campaign_planner' });
+    const live = ads.filter(a => String(a.adsetId) === String(s.id) && a.status === 'ACTIVE');
+    if (live.length === 1) add({ level: 'info', targetType: 'adset', targetId: String(s.id), targetName: s.name, text: 'רק מודעה פעילה אחת בסט - אין למטא בין מה לבחור', agent: 'creative' });
+    if (live.length && !live.some(a => a.media.some((m: any) => m.type === 'video'))) add({ level: 'info', targetType: 'adset', targetId: String(s.id), targetName: s.name, text: 'אין סרטון באף מודעה פעילה בסט (רילס וסטוריז עובדים בעיקר עם וידאו)', agent: 'creative' });
+    if (live.length && !live.some(a => a.media.some((m: any) => m.aspect === '9:16'))) add({ level: 'info', targetType: 'adset', targetId: String(s.id), targetName: s.name, text: 'אין חומר במידה 9:16 - בסטוריז / רילס המודעה נחתכת', agent: 'creative' });
+  }
+  for (const a of ads) {
+    if (['DISAPPROVED', 'WITH_ISSUES'].includes(a.status)) add({ level: 'high', targetType: 'ad', targetId: a.id, targetName: a.name, text: 'המודעה נדחתה / עם בעיה אצל מטא', agent: 'copywriter' });
+    if (a.status !== 'ACTIVE') continue;
+    if (num(a.m7?.frequency) > 3) add({ level: 'medium', targetType: 'ad', targetId: a.id, targetName: a.name, text: `תדירות ${a.m7.frequency} ב-7 ימים - הקהל שחוק מהמודעה`, agent: 'creative' });
+    if (cpl30 && num(a.m30?.spend) > cpl30 * 3 && !num(a.m30?.leads)) add({ level: 'medium', targetType: 'ad', targetId: a.id, targetName: a.name, text: `הוציאה ${d.ilsRate ? `₪${Math.round(num(a.m30.spend) * d.ilsRate)}` : `${a.m30.spend} ${d.currency}`} ב-30 יום בלי ליד`, agent: 'optimizer' });
+  }
+  return out;
+}
+
+// ---------- 1. collect ----------
+
+async function campaignsToFollow(token: string, accountId: string) {
+  const [ins, list] = await Promise.all([
+    gget(`${accountId}/insights`, token, { level: 'campaign', date_preset: 'last_30d', fields: 'campaign_id,campaign_name,spend', limit: '200' }),
+    gget(`${accountId}/campaigns`, token, { fields: 'id,name,effective_status', limit: '200', effective_status: JSON.stringify(['ACTIVE', 'IN_PROCESS', 'WITH_ISSUES']) }),
+  ]);
+  const spend = new Map<string, number>((ins.data?.data || []).map((r: any) => [String(r.campaign_id), num(r.spend)]));
+  const ids = new Set<string>([...spend.keys(), ...(list.data?.data || []).map((c: any) => String(c.id))]);
+  return [...ids].sort((a, b) => (spend.get(b) || 0) - (spend.get(a) || 0)).slice(0, MAX_CAMPAIGNS);
+}
+
+export async function collect(trigger: string): Promise<{ id: number | null; data: any }> {
+  const creds = await adsCredsForCurrentBusiness();
+  if (!creds) throw new Error('חסר טוקן פרסום של פייסבוק בפורטל ("מזהים וחיבורים" ← פייסבוק)');
+  const ids = await campaignsToFollow(creds.token, creds.accountId);
+  const read = await Promise.all(ids.map(id => readCampaign(creds, id).catch((e: any) => ({ error: e?.message || 'שגיאה', id }))));
+  const ok = read.filter((x: any) => !x.error) as CampaignData[];
+  const failed = read.filter((x: any) => x.error).map((x: any) => ({ id: x.id, error: x.error }));
+  const parts = new Map<string, ReturnType<typeof creativeParts>>();
+  for (const d of ok) for (const a of d.ads) parts.set(String(a.id), creativeParts(a.creative));
+  const all = [...parts.values()];
+  const media = await mediaInfo(creds.token, creds.accountId, [...new Set(all.flatMap(p => p.imageHashes))], [...new Set(all.flatMap(p => p.videoIds))]);
+
+  const campaigns = ok.map(d => {
+    const ads = d.ads.map(a => {
+      const p = parts.get(String(a.id))!;
+      const crm30 = d.crm?.find((x: any) => x.key === 'last30')?.byAd?.[String(a.id)] || null;
+      const spendIls = d.ilsRate && a.m30 ? round(num(a.m30.spend) * d.ilsRate) : null;
+      return {
+        id: String(a.id), adsetId: String(a.adset_id), name: a.name, status: a.effective_status, created: a.created_time,
+        thumb: a.creative?.thumbnail_url || a.creative?.image_url || null,
+        kind: p.kind, bodies: p.bodies, titles: p.titles, descriptions: p.descriptions, cards: p.cards,
+        callToAction: p.callToAction, link: p.link, placementRules: p.placementRules,
+        media: [
+          ...p.imageHashes.map(h => ({ type: 'image', ...(media.images.get(h) || {}) })),
+          ...p.videoIds.map(v => ({ type: 'video', ...(media.videos.get(v) || {}) })),
+        ],
+        m7: a.m7, m30: a.m30,
+        crm30: crm30 ? { ...crm30, costPerBookedIls: div(spendIls, crm30.booked), cplIls: div(spendIls, crm30.leads) } : null,
+      };
+    });
+    const kpis = campaignKpis(d);
+    return {
+      id: String(d.campaign.id), name: d.campaign.name, status: d.campaign.effective_status, objective: d.campaign.objective,
+      dailyBudget: d.campaign.daily_budget ? round(num(d.campaign.daily_budget) / 100) : null,
+      kpis, weeks: d.crmWeeks, alerts: alertsFor(d, kpis, ads),
+      adsets: d.adsets.map(s => ({
+        id: String(s.id), name: s.name, status: s.effective_status, optimizationGoal: s.optimization_goal, destination: s.destination_type || null,
+        dailyBudget: s.daily_budget ? round(num(s.daily_budget) / 100) : null, learning: s.learning_stage_info?.status || null,
+        valueRuleSet: s.value_rule_set_id || null, m7: s.m7, m30: s.m30,
+      })),
+      ads,
+      forAi: forAi(d),
+    };
+  });
+  const data = { currency: ok[0]?.currency || '', ilsRate: ok[0]?.ilsRate ?? null, campaigns, failed, accountCrm: ok[0]?.crm || null };
+  if (!db()) return { id: null, data };
+  const p = await ensureAnalystTables();
+  const r = await p.query(
+    `INSERT INTO mk_analyst_reports (tenant_id, day, trigger, created_by, status, data) VALUES ($1, $2, $3, $4, 'collected', $5::jsonb) RETURNING id`,
+    [currentTenant(), israelToday(), trigger, currentUser()?.email || 'מערכת', JSON.stringify(data)],
+  );
+  return { id: Number(r.rows[0].id), data };
+}
+
+// ---------- 2. think ----------
+
+const SYSTEM = `אתה האנליסט הבכיר של הקמפיינים הממומנים (פייסבוק ואינסטגרם) של עסק קטן בישראל. אתה עוקב אחרי הביצועים כל יום ומכין ניתוח, הערות והצעות.
+אתה לא מבצע שום שינוי. ההצעות שלך עוברות לסוכנים אחרים שמבצעים אותן, באישור בעל העסק:
+- "copywriter" ✍️ קופירייטר: טקסטים, כותרות, תיאורים, הצעה / מבצע, קריאה לפעולה, הודעת הפתיחה בוואטסאפ.
+- "creative" 🎨 קריאייטיב: תמונות, סרטונים, קרוסלות, מידות (1:1 / 4:5 / 9:16), אורך סרטון, מה רואים בשנייה הראשונה.
+- "campaign_planner" 🧭 תכנון קמפיין: מבנה הקמפיין, קהלים, מיקומים, מטרת אופטימיזציה, כללי ערך, קמפיין / סט חדש.
+- "optimizer" 🔧 תחזוקה: תקציב, עצירה / הפעלה של מודעה או סט, טווח גיל.
+
+מה קיבלת, לכל קמפיין:
+- kpis: המספרים, חושבו בקוד - לא לחשב מחדש ולא לשנות אותם. last7 / last30 = נתוני מטא (spend במטבע החשבון, spendIls בשקלים, cplIls). crm = מה עשו לידי הקמפיין עצמו ב-CRM (לפי שם הקמפיין) מול ההוצאה שלו: cplIls, costPerBookedIls (עלות לליד שקבע תור - המדד החשוב ביותר), costPerBuyerIls, bookRate (% שקבעו), roas.
+  maturity: "early" (7 ימים) - מוקדם לרכישות, לשפוט רק לידים ותורים. "partial" (30 יום) - רכישות עוד מגיעות. "mature" (30–60 יום) - ה-ROAS האמיתי.
+- weeks: 9 שבועות אחרונים ברמת החשבון (כמו הדשבורד) - המגמה.
+- alerts: התראות שזוהו בקוד - להתייחס אליהן.
+- ads: כל מודעה עם כל הטקסטים, הכותרות, הקריאה לפעולה, הקישור, ה-media (סוג, רוחב × גובה, aspect, אורך סרטון בשניות), תוצאות 7 / 30 יום, ו-crm30 (לידים / תורים לפי שם המודעה - חלקי).
+- details: הגדרות הקמפיין, הסטים והקהלים (גיל, מגדר, מיקומים, קהלים מותאמים, תחומי עניין, Advantage+), מיקומים, גיל × מגדר, אזורים.
+- brand: המותג של העסק.
+
+כללים:
+- להעדיף תורים ורכישות על לידים זולים. מודעה עם לידים יקרים יותר אבל יותר תורים - עדיפה.
+- לא להסיק ממעט נתונים (פחות מ-3 לידים / הוצאה נמוכה) - לומר "אין מספיק נתונים".
+- כל הערה והצעה - עם המספרים שעליהם היא נשענת (₪ בלבד בטקסטים).
+- להשוות בין מודעות: איזה טקסט / סוג מדיה / מידה מביאים תורים זולים יותר, ולמה זה כנראה עובד.
+- בהצעה לסוכן - brief מעשי שהסוכן יכול לבצע בלי לשאול: מה בדיוק לעשות, על איזו מודעה / סט, מה לשמור ממה שעובד (לצטט את הטקסט / הסגנון המנצח), ואיך נמדוד הצלחה.
+- אם הכל תקין - לומר את זה ולא להמציא הצעות.
+
+החזר JSON בלבד, בעברית:
+{
+ "summary": "3-5 משפטים: מצב החשבון היום, מה השתנה, הדבר החשוב ביותר",
+ "health": "good" | "ok" | "bad",
+ "campaigns": [ { "campaignId": "...", "verdict": "good" | "ok" | "bad", "headline": "שורה אחת", "notes": ["הערה עם מספרים", ...] (2-6), "winners": ["מה עובד - מודעה / טקסט / מדיה", ...], "losers": ["מה לא עובד", ...] } ],
+ "recommendations": [
+   { "agent": "copywriter" | "creative" | "campaign_planner" | "optimizer", "priority": 1 | 2 | 3, "campaignId": "...", "targetIds": ["מזהי מודעות / סטים"], "title": "קצר", "why": "למה, עם המספרים", "brief": "ההנחיה המלאה לסוכן", "successMetric": "איך נדע שזה עבד (למשל עלות לתור מתחת ל-₪X תוך 7 ימים)" }
+ ] (0-10, החשובות קודם; priority 1 = דחוף)
+}`;
+
+function aiInput(data: any, brand: any) {
+  return {
+    currency: data.currency, ilsPerCurrencyUnit: data.ilsRate, today: israelToday(), brand,
+    campaigns: data.campaigns.map((c: any) => ({
+      id: c.id, name: c.name, status: c.status, objective: c.objective, kpis: c.kpis, alerts: c.alerts.map((a: any) => `[${a.level}] ${a.targetName}: ${a.text}`),
+      weeks: (c.weeks || []).map((w: any) => ({ from: w.since, to: w.until, maturity: w.maturity, spendIls: w.spendIls, leads: w.leads, booked: w.booked, buyers: w.buyers, revenue: w.revenue })),
+      ads: c.ads.map((a: any) => ({ id: a.id, adsetId: a.adsetId, name: a.name, status: a.status, created: a.created, kind: a.kind, bodies: a.bodies.map((t: string) => t.slice(0, 600)), titles: a.titles, descriptions: a.descriptions, cards: a.cards, callToAction: a.callToAction, link: a.link, media: a.media, last7: a.m7, last30: a.m30, crm30: a.crm30 })),
+      details: { campaign: c.forAi.campaign, adsets: c.forAi.adsets.map((s: any) => ({ ...s, crm: undefined })), placementsLast30: c.forAi.placementsLast30, ageGenderLast60: c.forAi.ageGenderLast60, regionsLast60: c.forAi.regionsLast60, crmLeadsByCityLast60: c.forAi.crmLeadsByCityLast60 },
+    })),
+  };
+}
+
+export async function think(id: number): Promise<any> {
+  const p = await ensureAnalystTables();
+  const row = (await p.query(`SELECT * FROM mk_analyst_reports WHERE id = $1 AND tenant_id = $2`, [id, currentTenant()])).rows[0];
+  if (!row) throw new Error('הדו"ח לא נמצא');
+  if (row.status === 'done') return rowOut(row);
+  const data = row.data;
+  if (!data.campaigns?.length) {
+    const report = { summary: 'אין קמפיינים שהוציאו כסף ב-30 הימים האחרונים או שרצים עכשיו.', health: 'ok', campaigns: [] };
+    await p.query(`UPDATE mk_analyst_reports SET status = 'done', report = $2::jsonb, recommendations = '[]'::jsonb, thought_at = now() WHERE id = $1`, [id, JSON.stringify(report)]);
+    return rowOut((await p.query(`SELECT * FROM mk_analyst_reports WHERE id = $1`, [id])).rows[0]);
+  }
+  const brand = await brandForAi().catch(() => null);
+  const ai = await aiJson(SYSTEM, JSON.stringify(aiInput(data, brand)), 'אנליסט קמפיינים', `${data.campaigns.length} קמפיינים`);
+  const parsed = ai.text ? parseJson(ai.text) : null;
+  if (!parsed) {
+    const error = ai.text ? 'ה-AI החזיר תשובה לא קריאה' : `ה-AI לא ענה: ${ai.error}`;
+    await p.query(`UPDATE mk_analyst_reports SET error = $2 WHERE id = $1`, [id, error]);
+    throw new Error(error);
+  }
+  const known = new Set<string>(data.campaigns.map((c: any) => c.id));
+  const report = {
+    summary: String(parsed.summary || ''),
+    health: ['good', 'ok', 'bad'].includes(parsed.health) ? parsed.health : 'ok',
+    campaigns: (Array.isArray(parsed.campaigns) ? parsed.campaigns : []).filter((c: any) => known.has(String(c?.campaignId))).map((c: any) => ({
+      campaignId: String(c.campaignId), verdict: ['good', 'ok', 'bad'].includes(c.verdict) ? c.verdict : 'ok', headline: String(c.headline || ''),
+      notes: (c.notes || []).map(String).slice(0, 8), winners: (c.winners || []).map(String).slice(0, 5), losers: (c.losers || []).map(String).slice(0, 5),
+    })),
+  };
+  const recommendations = (Array.isArray(parsed.recommendations) ? parsed.recommendations : []).filter((r: any) => r?.title && r?.brief).slice(0, 10).map((r: any, i: number) => ({
+    id: `r${i + 1}`,
+    agent: (Object.keys(AGENTS) as AgentId[]).includes(r?.agent) ? r.agent : 'campaign_planner',
+    priority: [1, 2, 3].includes(Number(r?.priority)) ? Number(r.priority) : 2,
+    campaignId: known.has(String(r?.campaignId)) ? String(r.campaignId) : null,
+    targetIds: (Array.isArray(r?.targetIds) ? r.targetIds : []).map(String).slice(0, 10),
+    title: String(r?.title || 'הצעה').slice(0, 200), why: String(r?.why || '').slice(0, 1000),
+    brief: String(r?.brief || '').slice(0, 2500), successMetric: String(r?.successMetric || '').slice(0, 400),
+    status: 'open' as 'open' | 'queued' | 'dismissed', decidedBy: null as string | null, decidedAt: null as string | null,
+  }));
+  await p.query(
+    `UPDATE mk_analyst_reports SET status = 'done', report = $2::jsonb, recommendations = $3::jsonb, thought_at = now(), error = NULL WHERE id = $1`,
+    [id, JSON.stringify(report), JSON.stringify(recommendations)],
+  );
+  return rowOut((await p.query(`SELECT * FROM mk_analyst_reports WHERE id = $1`, [id])).rows[0]);
+}
+
+// what the screen gets (without the AI's raw input)
+function rowOut(r: any) {
+  if (!r) return null;
+  const data = r.data || {};
+  return {
+    id: Number(r.id), day: r.day, trigger: r.trigger, createdBy: r.created_by, createdAt: r.created_at, thoughtAt: r.thought_at,
+    status: r.status, error: r.error, report: r.report, recommendations: r.recommendations || [],
+    currency: data.currency, ilsRate: data.ilsRate, failed: data.failed || [],
+    campaigns: (data.campaigns || []).map(({ forAi: _f, ...c }: any) => c),
+  };
+}
+
+// ---------- the daily run (cron) ----------
+
+async function tenantsToAnalyse(): Promise<string[]> {
+  const p = await ensureAnalystTables();
+  const tables = ['mk_wa_settings', 'mk_optimizations', 'mk_drafts', 'mk_analyst_reports', 'mk_briefs'];
+  const out = new Set<string>();
+  for (const t of tables) {
+    const exists = (await p.query(`SELECT to_regclass($1) AS t`, [t])).rows[0]?.t;
+    if (!exists) continue;
+    (await p.query(`SELECT DISTINCT tenant_id FROM ${t}`)).rows.forEach((r: any) => r.tenant_id && out.add(String(r.tenant_id)));
+  }
+  return [...out];
+}
+
+export async function dailyAnalyst(budgetMs = 50000): Promise<any[]> {
+  if (!db()) return [];
+  const started = Date.now();
+  const tenants = await tenantsToAnalyse();
+  const p = await ensureAnalystTables();
+  return Promise.all(tenants.map(tenantId => runWithTenant({ tenantId, email: 'האנליסט (ריצה יומית)', role: 'system' }, async () => {
+    try {
+      const today = (await p.query(`SELECT id FROM mk_analyst_reports WHERE tenant_id = $1 AND day = $2 AND trigger = 'daily' LIMIT 1`, [tenantId, israelToday()])).rows[0];
+      if (today) return { tenantId, skipped: 'already-today' };
+      if (!(await adsCredsForCurrentBusiness())) return { tenantId, skipped: 'no-ads-token' };
+      const { id } = await collect('daily');
+      if (id && Date.now() - started < budgetMs - 30000) await think(id).catch(() => null);
+      return { tenantId, id };
+    } catch (e: any) { return { tenantId, error: e?.message }; }
+  })));
+}
+
+// ---------- routes ----------
+
+export function registerAnalystCron(app: express.Express) {
+  app.get('/api/cron/analyst', async (req, res) => {
+    const secret = process.env.CRON_SECRET;
+    if (secret ? req.headers.authorization !== `Bearer ${secret}` : !String(req.headers['user-agent'] || '').includes('vercel-cron')) return res.status(401).json({ success: false });
+    try { res.json({ success: true, results: await dailyAnalyst() }); }
+    catch (e: any) { res.json({ success: false, error: e?.message }); }
+  });
+}
+
+export function registerAnalystRoutes(app: express.Express) {
+  // the latest report + the open recommendations of the last reports (the "queue")
+  app.get('/api/analyst/latest', async (_req, res) => {
+    if (!db()) return res.json({ success: true, report: null, noDb: true });
+    try {
+      const p = await ensureAnalystTables();
+      const r = (await p.query(`SELECT * FROM mk_analyst_reports WHERE tenant_id = $1 ORDER BY created_at DESC LIMIT 1`, [currentTenant()])).rows[0];
+      res.json({ success: true, report: rowOut(r) });
+    } catch (e: any) { res.json({ success: false, error: e?.message }); }
+  });
+
+  app.get('/api/analyst/history', async (_req, res) => {
+    if (!db()) return res.json({ success: true, reports: [] });
+    try {
+      const p = await ensureAnalystTables();
+      const rows = (await p.query(`SELECT id, day, trigger, created_at, status, report->>'health' AS health, report->>'summary' AS summary FROM mk_analyst_reports WHERE tenant_id = $1 ORDER BY created_at DESC LIMIT 30`, [currentTenant()])).rows;
+      res.json({ success: true, reports: rows.map(r => ({ id: Number(r.id), day: r.day, trigger: r.trigger, createdAt: r.created_at, status: r.status, health: r.health, summary: r.summary })) });
+    } catch (e: any) { res.json({ success: false, error: e?.message }); }
+  });
+
+  app.get('/api/analyst/reports/:id', async (req, res) => {
+    try {
+      const p = await ensureAnalystTables();
+      const r = (await p.query(`SELECT * FROM mk_analyst_reports WHERE id = $1 AND tenant_id = $2`, [Number(req.params.id), currentTenant()])).rows[0];
+      res.json({ success: !!r, report: rowOut(r), error: r ? undefined : 'לא נמצא' });
+    } catch (e: any) { res.json({ success: false, error: e?.message }); }
+  });
+
+  // step 1 (the screen calls step 2 right after)
+  app.post('/api/analyst/collect', async (_req, res) => {
+    try {
+      const { id, data } = await collect('manual');
+      if (!id) return res.json({ success: false, error: 'אין מסד נתונים - אי אפשר לשמור את הניתוח', campaigns: data.campaigns.length });
+      res.json({ success: true, id, campaigns: data.campaigns.length, failed: data.failed });
+    } catch (e: any) { res.json({ success: false, error: e?.message || 'שגיאה באיסוף הנתונים' }); }
+  });
+
+  app.post('/api/analyst/reports/:id/think', async (req, res) => {
+    try { res.json({ success: true, report: await think(Number(req.params.id)) }); }
+    catch (e: any) { res.json({ success: false, error: e?.message || 'שגיאה בניתוח' }); }
+  });
+
+  // a person decides on one recommendation: queued (for the next stage's agents) / dismissed / open
+  app.post('/api/analyst/reports/:id/recommendations/:recId', async (req, res) => {
+    const status = String(req.body?.status || '');
+    if (!['open', 'queued', 'dismissed'].includes(status)) return res.json({ success: false, error: 'סטטוס לא מוכר' });
+    try {
+      const p = await ensureAnalystTables();
+      const c = await p.connect();
+      try {
+        await c.query('BEGIN');
+        const r = (await c.query(`SELECT recommendations FROM mk_analyst_reports WHERE id = $1 AND tenant_id = $2 FOR UPDATE`, [Number(req.params.id), currentTenant()])).rows[0];
+        if (!r) { await c.query('ROLLBACK'); return res.json({ success: false, error: 'לא נמצא' }); }
+        const recs = (r.recommendations || []).map((x: any) => x.id === req.params.recId
+          ? { ...x, status, decidedBy: status === 'open' ? null : currentUser()?.email || null, decidedAt: status === 'open' ? null : new Date().toISOString(), note: req.body?.note ? String(req.body.note).slice(0, 500) : x.note }
+          : x);
+        await c.query(`UPDATE mk_analyst_reports SET recommendations = $2::jsonb WHERE id = $1`, [Number(req.params.id), JSON.stringify(recs)]);
+        await c.query('COMMIT');
+        res.json({ success: true, recommendations: recs });
+      } catch (e) { await c.query('ROLLBACK').catch(() => {}); throw e; } finally { c.release(); }
+    } catch (e: any) { res.json({ success: false, error: e?.message }); }
+  });
+
+  // what's waiting for the agents (stage 2 reads this): every queued recommendation of the last 30 days
+  app.get('/api/analyst/queue', async (_req, res) => {
+    if (!db()) return res.json({ success: true, items: [] });
+    try {
+      const p = await ensureAnalystTables();
+      const rows = (await p.query(
+        `SELECT r.id AS report_id, r.day, x AS rec FROM mk_analyst_reports r, jsonb_array_elements(COALESCE(r.recommendations, '[]'::jsonb)) x
+          WHERE r.tenant_id = $1 AND r.created_at > now() - interval '30 days' AND x->>'status' = 'queued' ORDER BY r.created_at DESC`,
+        [currentTenant()],
+      )).rows;
+      res.json({ success: true, items: rows.map(r => ({ reportId: Number(r.report_id), day: r.day, ...r.rec })) });
+    } catch (e: any) { res.json({ success: false, error: e?.message }); }
+  });
+}
+
+export const _test = { creativeParts, aspect, campaignKpis, alertsFor, shiftDay };

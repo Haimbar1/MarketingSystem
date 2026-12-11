@@ -18,6 +18,7 @@ import { registerBrandRoutes } from './server/brand.js';
 import { registerOrganicRoutes, registerOrganicPublicRoutes } from './server/organicPosts.js';
 import { registerImportRoutes } from './server/importOld.js';
 import { registerSwitcherRoutes } from './server/switcher.js';
+import { registerAnalystCron, registerAnalystRoutes } from './server/analyst.js';
 
 const requestHost = (req: express.Request) =>
   String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim().toLowerCase();
@@ -44,6 +45,8 @@ export async function createApp({ serveFrontend }: { serveFrontend: boolean }) {
   registerBotRoutes(app);
   // organic: signed pictures for Meta's fetcher + the publish cron (no session)
   registerOrganicPublicRoutes(app);
+  // the analyst's daily run (Vercel cron)
+  registerAnalystCron(app);
 
   app.use('/api', (req, res, next) => {
     const claims = verifySession(String(req.headers[SESSION_HEADER] || '').trim());
@@ -71,6 +74,8 @@ export async function createApp({ serveFrontend }: { serveFrontend: boolean }) {
   registerChatRoutes(app);
   registerDeleteRoutes(app);
   registerAdEditRoutes(app);
+  // 🧠 the analyst: the whole account, every day - numbers, alerts, notes, recommendations for the agents
+  registerAnalystRoutes(app);
   // The business's brand - shared by the organic posts and the paid campaigns.
   registerBrandRoutes(app);
   // Organic posts: plans → posts → approval → our cron publishes to Facebook + Instagram.
