@@ -20,6 +20,7 @@
 // the business's alert template goes out ("השיבו כאן כדי לראות") and the full message waits for the
 // reply (`prompt.kind = 'show'`).
 import express from 'express';
+import { collectDaily } from './analyst.js';
 import jwt from 'jsonwebtoken';
 import { db, ensureTables } from './db.js';
 import { aiJson } from './ai.js';
@@ -70,7 +71,7 @@ async function ensureChatTables() {
 
 // ---------- settings ----------
 
-async function getSettings(): Promise<{ approvers: Approver[]; template: string }> {
+export async function getSettings(): Promise<{ approvers: Approver[]; template: string }> {
   const p = await ensureChatTables();
   const r = await p.query(`SELECT approvers, template FROM mk_wa_settings WHERE tenant_id = $1`, [currentTenant()]);
   const row = r.rows[0];
@@ -844,9 +845,11 @@ export function registerBotRoutes(app: express.Express) {
     if (secret ? req.headers.authorization !== `Bearer ${secret}` : !String(req.headers['user-agent'] || '').includes('vercel-cron')) return res.status(401).json({ success: false });
     try {
       const results = await warmStats();
+      // the analyst's data for the morning (its AI + WhatsApp summary run at /api/cron/analyst)
+      const analyst = await collectDaily().catch((e: any) => [{ error: e?.message }]);
       // catch-up for organic posts whose time came (the 10-minute publisher is /api/cron/publish-due)
       const published = await publishDue().catch(() => []);
-      res.json({ success: true, results, published });
+      res.json({ success: true, results, published, analyst });
     } catch (e: any) { res.json({ success: false, error: e?.message }); }
   });
 

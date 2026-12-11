@@ -5,7 +5,7 @@
   },
   "crons": [
     { "path": "/api/cron/warm-stats", "schedule": "30 3 * * *" },
-    { "path": "/api/cron/analyst", "schedule": "15 4 * * *" }
+    { "path": "/api/cron/analyst", "schedule": "15 5 * * *" }
   ],
   "rewrites": [
     { "source": "/api/:path*", "destination": "/api/index" }

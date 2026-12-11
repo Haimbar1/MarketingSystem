@@ -17,11 +17,11 @@ import { cleanDof } from './assetRules.js';
 import { instagramIdFor, withInstagram, postCreative } from './instagram.js';
 
 const who = () => currentUser()?.email || 'unknown';
-const AD_FIELDS = 'id,name,adset_id,campaign_id,account_id,status,creative{id,name,object_story_spec,asset_feed_spec,degrees_of_freedom_spec,url_tags}';
+export const AD_FIELDS = 'id,name,adset_id,campaign_id,account_id,status,creative{id,name,object_story_spec,asset_feed_spec,degrees_of_freedom_spec,url_tags}';
 const list = (v: any, max: number) => (Array.isArray(v) ? v : []).map((x: any) => String(x || '').trim()).filter(Boolean).slice(0, max);
 
 // the WhatsApp box an ad has now (to start the form from)
-function welcomeOf(spec: any): { prefill: string; welcome: string; quick: string[] } | null {
+export function welcomeOf(spec: any): { prefill: string; welcome: string; quick: string[] } | null {
   const raw = spec?.object_story_spec?.video_data?.page_welcome_message || spec?.object_story_spec?.link_data?.page_welcome_message || spec?.asset_feed_spec?.additional_data?.page_welcome_message;
   if (!raw) return null;
   try {
@@ -30,7 +30,7 @@ function welcomeOf(spec: any): { prefill: string; welcome: string; quick: string
     return { prefill: String(m.autofill_message?.content || ''), welcome: String(m.text || ''), quick: (m.ice_breakers || []).map((x: any) => String(x?.title || '')).filter(Boolean) };
   } catch { return null; }
 }
-function textsOf(c: any) {
+export function textsOf(c: any) {
   const afs = c?.asset_feed_spec;
   const oss = c?.object_story_spec || {};
   if (afs) return { bodies: (afs.bodies || []).map((b: any) => b.text), titles: (afs.titles || []).map((b: any) => b.text), descriptions: (afs.descriptions || []).map((b: any) => b.text), placementRules: !!afs.asset_customization_rules?.length };
@@ -44,6 +44,57 @@ async function log(p: any, campaignId: string, type: string, id: string, name: s
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb, $10, $11, $12)`,
     [currentTenant(), campaignId, type, id, name, action, title, JSON.stringify(before), JSON.stringify(after), ok ? 'done' : 'failed', error, who()],
   );
+}
+
+
+// The texts / WhatsApp box of several ads: a new creative each, swapped in ("replace") or as a new PAUSED
+// ad in the same ad set ("new_ad"). Shared by "✏️ טקסטים" and the copywriter agent (server/copywriter.ts).
+export type AdTexts = { bodies: string[]; titles: string[]; descriptions: string[] };
+export type WaBox = { waPrefill: string; waWelcome: string; waQuickReplies: string[] } | null;
+export async function editAdsTexts(p: any, creds: { token: string; accountId: string }, campaignId: string, adIds: string[], mode: 'replace' | 'new_ad', texts: AdTexts, wa: WaBox, nameMark = '✏️'): Promise<any[]> {
+  const results: any[] = [];
+  for (const adId of adIds) {
+    const ad = await gget(adId, creds.token, { fields: AD_FIELDS });
+    const name = String(ad.data?.name || adId);
+    if (!ad.ok) { results.push({ adId, name, ok: false, error: metaErr(ad.data) }); continue; }
+    if (String(ad.data.campaign_id) !== campaignId || (ad.data.account_id && `act_${ad.data.account_id}` !== creds.accountId)) { results.push({ adId, name, ok: false, error: 'לא שייכת לקמפיין' }); continue; }
+    const c = ad.data.creative || {};
+    if (!c.object_story_spec && !c.asset_feed_spec) { results.push({ adId, name, ok: false, error: 'המודעה מבוססת על פוסט קיים מהדף - את הטקסט שלה משנים בפוסט עצמו' }); continue; }
+    let spec: any = JSON.parse(JSON.stringify({ object_story_spec: c.object_story_spec, asset_feed_spec: c.asset_feed_spec, degrees_of_freedom_spec: c.degrees_of_freedom_spec, url_tags: c.url_tags }));
+    spec = applyTexts(spec, texts);
+    if (spec.degrees_of_freedom_spec !== undefined) spec.degrees_of_freedom_spec = cleanDof(spec.degrees_of_freedom_spec);
+    const oss = c.object_story_spec;
+    spec = withInstagram(spec, await instagramIdFor(creds.token, { oss: [oss], creativeIds: [String(c.id || '')], pageId: String(oss?.page_id || '') }));
+    const isWa = kindOf(null, [ad.data]) === 'whatsapp';
+    let notes = '';
+    if (wa && isWa) spec = withWelcomeMessage(spec, welcomeMessageJson(wa));
+    else if (wa && !isWa && !texts.bodies.length && !texts.titles.length && !texts.descriptions.length) { results.push({ adId, name, ok: false, error: 'זו לא מודעת וואטסאפ' }); continue; }
+    const body: Record<string, any> = { name: `${c.name || name} · ${nameMark} ${new Date().toLocaleDateString('he-IL')}`.slice(0, 200) };
+    for (const [k, v] of Object.entries(spec)) if (v != null) body[k] = typeof v === 'string' ? v : JSON.stringify(v);
+    let cr = await postCreative(gpost, `${creds.accountId}/adcreatives`, creds.token, body);
+    if (!cr.ok && wa && isWa) {
+      // the WhatsApp box is the least documented part - the texts go without it rather than not at all
+      const strip = (k: string) => { if (!body[k]) return; const v = JSON.parse(body[k]); delete v.video_data?.page_welcome_message; delete v.link_data?.page_welcome_message; delete v.additional_data?.page_welcome_message; body[k] = JSON.stringify(v); };
+      strip('object_story_spec'); strip('asset_feed_spec');
+      const again = await postCreative(gpost, `${creds.accountId}/adcreatives`, creds.token, body);
+      if (again.ok) { cr = again; notes = 'הודעת הוואטסאפ לא התקבלה אצל מטא - לשנות במנהל המודעות (Conversations ← Edit)'; }
+    }
+    if (!cr.ok || !cr.data?.id) { results.push({ adId, name, ok: false, error: metaErr(cr.data) }); continue; }
+    const creativeId = String(cr.data.id);
+    const what = [texts.bodies.length || texts.titles.length || texts.descriptions.length ? 'טקסטים' : '', wa && isWa && !notes ? 'הודעת וואטסאפ' : ''].filter(Boolean).join(' + ');
+    if (mode === 'replace') {
+      const sw = await gpost(adId, creds.token, { creative: JSON.stringify({ creative_id: creativeId }) });
+      const ok = sw.ok && sw.data?.success !== false;
+      await log(p, campaignId, 'ad', adId, name, 'replace_creative', `שינוי ${what} במודעה`, { creative_id: String(c.id || '') }, { creative_id: creativeId }, ok, ok ? null : metaErr(sw.data));
+      results.push({ adId, name, ok, error: ok ? undefined : metaErr(sw.data), note: notes || undefined });
+    } else {
+      const na = await gpost(`${creds.accountId}/ads`, creds.token, { name: `${name} · ${nameMark}`.slice(0, 200), adset_id: String(ad.data.adset_id), creative: JSON.stringify({ creative_id: creativeId }), status: 'PAUSED' });
+      const ok = na.ok && !!na.data?.id;
+      await log(p, campaignId, 'ad', ok ? String(na.data.id) : adId, `${name} · ${nameMark}`, 'create_ad', `מודעה חדשה (${what})`, { status: 'ARCHIVED' }, { status: 'PAUSED' }, ok, ok ? null : metaErr(na.data));
+      results.push({ adId, name, ok, newAdId: ok ? String(na.data.id) : undefined, error: ok ? undefined : metaErr(na.data), note: notes || undefined });
+    }
+  }
+  return results;
 }
 
 export function registerAdEditRoutes(app: express.Express) {
@@ -74,48 +125,7 @@ export function registerAdEditRoutes(app: express.Express) {
       const wa = b.wa ? { waPrefill: String(b.wa.prefill || '').slice(0, 300), waWelcome: String(b.wa.welcome || '').slice(0, 600), waQuickReplies: list(b.wa.quick, 3) } : null;
       if (!adIds.length) return res.json({ success: false, error: 'לא נבחרו מודעות' });
       if (!texts.bodies.length && !texts.titles.length && !texts.descriptions.length && !wa) return res.json({ success: false, error: 'אין מה לשנות' });
-      const results: any[] = [];
-      for (const adId of adIds) {
-        const ad = await gget(adId, creds.token, { fields: AD_FIELDS });
-        const name = String(ad.data?.name || adId);
-        if (!ad.ok) { results.push({ adId, name, ok: false, error: metaErr(ad.data) }); continue; }
-        if (String(ad.data.campaign_id) !== campaignId || (ad.data.account_id && `act_${ad.data.account_id}` !== creds.accountId)) { results.push({ adId, name, ok: false, error: 'לא שייכת לקמפיין' }); continue; }
-        const c = ad.data.creative || {};
-        if (!c.object_story_spec && !c.asset_feed_spec) { results.push({ adId, name, ok: false, error: 'המודעה מבוססת על פוסט קיים מהדף - את הטקסט שלה משנים בפוסט עצמו' }); continue; }
-        let spec: any = JSON.parse(JSON.stringify({ object_story_spec: c.object_story_spec, asset_feed_spec: c.asset_feed_spec, degrees_of_freedom_spec: c.degrees_of_freedom_spec, url_tags: c.url_tags }));
-        spec = applyTexts(spec, texts);
-        if (spec.degrees_of_freedom_spec !== undefined) spec.degrees_of_freedom_spec = cleanDof(spec.degrees_of_freedom_spec);
-        const oss = c.object_story_spec;
-        spec = withInstagram(spec, await instagramIdFor(creds.token, { oss: [oss], creativeIds: [String(c.id || '')], pageId: String(oss?.page_id || '') }));
-        const isWa = kindOf(null, [ad.data]) === 'whatsapp';
-        let notes = '';
-        if (wa && isWa) spec = withWelcomeMessage(spec, welcomeMessageJson(wa));
-        else if (wa && !isWa && !texts.bodies.length && !texts.titles.length && !texts.descriptions.length) { results.push({ adId, name, ok: false, error: 'זו לא מודעת וואטסאפ' }); continue; }
-        const body: Record<string, any> = { name: `${c.name || name} · ✏️ ${new Date().toLocaleDateString('he-IL')}`.slice(0, 200) };
-        for (const [k, v] of Object.entries(spec)) if (v != null) body[k] = typeof v === 'string' ? v : JSON.stringify(v);
-        let cr = await postCreative(gpost, `${creds.accountId}/adcreatives`, creds.token, body);
-        if (!cr.ok && wa && isWa) {
-          // the WhatsApp box is the least documented part - the texts go without it rather than not at all
-          const strip = (k: string) => { if (!body[k]) return; const v = JSON.parse(body[k]); delete v.video_data?.page_welcome_message; delete v.link_data?.page_welcome_message; delete v.additional_data?.page_welcome_message; body[k] = JSON.stringify(v); };
-          strip('object_story_spec'); strip('asset_feed_spec');
-          const again = await postCreative(gpost, `${creds.accountId}/adcreatives`, creds.token, body);
-          if (again.ok) { cr = again; notes = 'הודעת הוואטסאפ לא התקבלה אצל מטא - לשנות במנהל המודעות (Conversations ← Edit)'; }
-        }
-        if (!cr.ok || !cr.data?.id) { results.push({ adId, name, ok: false, error: metaErr(cr.data) }); continue; }
-        const creativeId = String(cr.data.id);
-        const what = [texts.bodies.length || texts.titles.length || texts.descriptions.length ? 'טקסטים' : '', wa && isWa && !notes ? 'הודעת וואטסאפ' : ''].filter(Boolean).join(' + ');
-        if (mode === 'replace') {
-          const sw = await gpost(adId, creds.token, { creative: JSON.stringify({ creative_id: creativeId }) });
-          const ok = sw.ok && sw.data?.success !== false;
-          await log(p, campaignId, 'ad', adId, name, 'replace_creative', `שינוי ${what} במודעה`, { creative_id: String(c.id || '') }, { creative_id: creativeId }, ok, ok ? null : metaErr(sw.data));
-          results.push({ adId, name, ok, error: ok ? undefined : metaErr(sw.data), note: notes || undefined });
-        } else {
-          const na = await gpost(`${creds.accountId}/ads`, creds.token, { name: `${name} · ✏️`.slice(0, 200), adset_id: String(ad.data.adset_id), creative: JSON.stringify({ creative_id: creativeId }), status: 'PAUSED' });
-          const ok = na.ok && !!na.data?.id;
-          await log(p, campaignId, 'ad', ok ? String(na.data.id) : adId, `${name} · ✏️`, 'create_ad', `מודעה חדשה (${what})`, { status: 'ARCHIVED' }, { status: 'PAUSED' }, ok, ok ? null : metaErr(na.data));
-          results.push({ adId, name, ok, newAdId: ok ? String(na.data.id) : undefined, error: ok ? undefined : metaErr(na.data), note: notes || undefined });
-        }
-      }
+      const results = await editAdsTexts(p, creds, campaignId, adIds, mode, texts, wa);
       res.json({ success: results.some(r => r.ok), results });
     } catch (e: any) {
       res.json({ success: false, error: e?.message || 'שגיאה' });

@@ -5,6 +5,7 @@
 import React, { useEffect, useState } from 'react';
 import { Loader2, RefreshCw, ChevronDown, ChevronLeft } from 'lucide-react';
 import WeeklyTrend from './WeeklyTrend';
+import CopywriterPanel from './CopywriterPanel';
 
 const AGENTS: Record<string, { label: string; cls: string }> = {
   copywriter: { label: '✍️ קופירייטר', cls: 'bg-purple-50 border-purple-200' },
@@ -104,6 +105,7 @@ export default function AnalystView({ onBack, onOpenCampaign }: { onBack: () => 
   const [error, setError] = useState('');
   const [openCamp, setOpenCamp] = useState<Record<string, boolean>>({});
   const [showDone, setShowDone] = useState(false);
+  const [agentRun, setAgentRun] = useState<any>(null);
 
   const think = async (id: number) => {
     setBusy('האנליסט קורא את כל הנתונים וכותב את הניתוח…');
@@ -136,6 +138,8 @@ export default function AnalystView({ onBack, onOpenCampaign }: { onBack: () => 
   };
 
   const cur = rep?.currency || '';
+  if (agentRun?.agent === 'copywriter') return <CopywriterPanel start={agentRun.start} onBack={() => { setAgentRun(null); load(); }} onOpenCampaign={onOpenCampaign} />;
+  const runAgent = (agent: string, start: any) => setAgentRun({ agent, start });
   const recs = (rep?.recommendations || []).filter((r: any) => showDone || r.status === 'open');
   const byAgent = Object.keys(AGENTS).map(k => [k, recs.filter((r: any) => r.agent === k)] as [string, any[]]).filter(([, l]) => l.length);
   const campName = (id: string) => rep?.campaigns?.find((c: any) => c.id === id)?.name || '';
@@ -201,6 +205,9 @@ export default function AnalystView({ onBack, onOpenCampaign }: { onBack: () => 
                     <p className="text-gray-800 whitespace-pre-wrap bg-gray-50 rounded p-1.5"><b>הנחיה לסוכן:</b> {r.brief}</p>
                     {r.successMetric && <p className="text-gray-600"><b>מדד הצלחה:</b> {r.successMetric}</p>}
                     <div className="flex flex-wrap gap-1 pt-1">
+                      {agent === 'copywriter' && r.status !== 'dismissed' && (r.status !== 'done' ? (
+                        <button onClick={() => runAgent('copywriter', { reportId: rep.id, recId: r.id })} className="bg-purple-600 hover:bg-purple-700 text-white font-bold rounded px-2 py-1">✍️ הפעל את הקופירייטר</button>
+                      ) : r.jobId ? <button onClick={() => runAgent('copywriter', { jobId: r.jobId })} className="text-purple-700 hover:underline">✍️ מה הקופירייטר עשה</button> : null)}
                       {r.status === 'open' ? (
                         <>
                           <button onClick={() => decide(r.id, 'queued')} className="bg-green-600 hover:bg-green-700 text-white font-bold rounded px-2 py-1">✅ להעביר לסוכן</button>
@@ -209,8 +216,8 @@ export default function AnalystView({ onBack, onOpenCampaign }: { onBack: () => 
                         </>
                       ) : (
                         <>
-                          <span className="text-gray-500">{r.status === 'queued' ? '✅ ממתין לסוכן' : '✖️ לא רלוונטי'}{r.decidedBy ? ` · ${r.decidedBy}` : ''}</span>
-                          <button onClick={() => decide(r.id, 'open')} className="text-blue-700 hover:underline">בטל</button>
+                          <span className="text-gray-500">{r.status === 'queued' ? '✅ ממתין לסוכן' : r.status === 'done' ? '✔️ בוצע' : '✖️ לא רלוונטי'}{r.decidedBy ? ` · ${r.decidedBy}` : ''}</span>
+                          {r.status !== 'done' && <button onClick={() => decide(r.id, 'open')} className="text-blue-700 hover:underline">בטל</button>}
                         </>
                       )}
                     </div>
@@ -249,7 +256,10 @@ export default function AnalystView({ onBack, onOpenCampaign }: { onBack: () => 
                       <b className="text-xs">המודעות ({c.ads.length}) — טקסטים, מידות ותוצאות 30 יום</b>
                       {[...c.ads].sort((a: any, b: any) => Number(b.status === 'ACTIVE') - Number(a.status === 'ACTIVE') || (b.m30?.leads || 0) - (a.m30?.leads || 0)).map((a: any) => <AdCard key={a.id} a={a} cur={cur} />)}
                     </div>
-                    <button onClick={() => onOpenCampaign({ id: c.id, name: c.name })} className="text-xs text-blue-700 hover:underline">🔧 פתח את "ניתוח והצעות לשיפור" של הקמפיין</button>
+                    <div className="flex flex-wrap gap-3">
+                      <button onClick={() => onOpenCampaign({ id: c.id, name: c.name })} className="text-xs text-blue-700 hover:underline">🔧 פתח את "ניתוח והצעות לשיפור" של הקמפיין</button>
+                      <button onClick={() => { const t = window.prompt('מה לבקש מהקופירייטר? (למשל: "טקסטים חדשים עם דגש על בדיקת ראייה חינם")'); if (t?.trim()) runAgent('copywriter', { reportId: rep.id, campaignId: c.id, instruction: t.trim() }); }} className="text-xs text-purple-700 hover:underline">✍️ לבקש מהקופירייטר טקסטים לקמפיין</button>
+                    </div>
                   </>
                 )}
               </div>

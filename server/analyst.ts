@@ -26,8 +26,9 @@ import { adsCredsForCurrentBusiness } from './metaAdsSnapshot.js';
 import { readCampaign, forAi, parseJson, gget, israelToday, shiftDay, type CampaignData } from './campaignOptimizer.js';
 import { aiJson } from './ai.js';
 import { db, ensureTables } from './db.js';
-import { currentTenant, currentUser, runWithTenant } from './tenant.js';
+import { currentTenant, currentUser, runWithTenant, OPTICS_TENANT } from './tenant.js';
 import { brandForAi } from './brand.js';
+import { getSettings, sendToOwner } from './campaignChat.js';
 
 const MAX_CAMPAIGNS = 5;
 const num = (v: any) => (v == null || v === '' ? 0 : Number(v) || 0);
@@ -64,6 +65,8 @@ async function ensureAnalystTables() {
         error TEXT
       );
       CREATE INDEX IF NOT EXISTS mk_analyst_reports_t ON mk_analyst_reports (tenant_id, created_at DESC);
+      ALTER TABLE mk_analyst_reports ADD COLUMN IF NOT EXISTS wa_sent_at TIMESTAMPTZ;
+      ALTER TABLE mk_analyst_reports ADD COLUMN IF NOT EXISTS wa_result JSONB;
     `).then(() => undefined).catch(e => { tableReady = null; throw e; });
   }
   await tableReady;
@@ -360,7 +363,7 @@ function rowOut(r: any) {
 async function tenantsToAnalyse(): Promise<string[]> {
   const p = await ensureAnalystTables();
   const tables = ['mk_wa_settings', 'mk_optimizations', 'mk_drafts', 'mk_analyst_reports', 'mk_briefs'];
-  const out = new Set<string>();
+  const out = new Set<string>([OPTICS_TENANT]); // the pilot is always followed
   for (const t of tables) {
     const exists = (await p.query(`SELECT to_regclass($1) AS t`, [t])).rows[0]?.t;
     if (!exists) continue;
@@ -369,21 +372,85 @@ async function tenantsToAnalyse(): Promise<string[]> {
   return [...out];
 }
 
-export async function dailyAnalyst(budgetMs = 50000): Promise<any[]> {
+// The morning summary to the business's WhatsApp approvers, through נועם (Haim, 2026-12-11 - "yes to
+// the WhatsApp summary"). Once per report (claimed with wa_sent_at), only for the daily run.
+export function summaryText(rep: any): string {
+  const H: Record<string, string> = { good: '🟢 תקין', ok: '🟡 יש מה לשפר', bad: '🔴 דורש טיפול' };
+  const ils = (v: any) => (v == null ? '—' : `₪${Math.round(Number(v)).toLocaleString('he-IL')}`);
+  const lines = [`🧠 *האנליסט — סיכום בוקר* · ${H[rep.report?.health] || ''}`, '', rep.report?.summary || ''];
+  for (const c of (rep.campaigns || []).slice(0, 5)) {
+    const k = (c.kpis?.crm || []).find((p: any) => p.key === 'last7');
+    const v = rep.report?.campaigns?.find((x: any) => x.campaignId === c.id);
+    lines.push('', `📣 *${c.name}*${v?.headline ? ` — ${v.headline}` : ''}`);
+    if (k) lines.push(`7 ימים: ${ils(k.spendIls)} · ${k.leads} לידים (${ils(k.cplIls)} לליד) · ${k.booked} תורים (${ils(k.costPerBookedIls)} לתור)`);
+    else lines.push(`7 ימים: ${c.kpis?.last7?.leads ?? 0} לידים, ${ils(c.kpis?.last7?.cplIls)} לליד`);
+  }
+  const alerts = (rep.campaigns || []).flatMap((c: any) => c.alerts || []).filter((a: any) => a.level === 'high');
+  if (alerts.length) lines.push('', '⚠️ *דחוף:*', ...alerts.slice(0, 4).map((a: any) => `• ${a.targetName}: ${a.text}`));
+  const recs = (rep.recommendations || []).filter((r: any) => r.status === 'open');
+  if (recs.length) {
+    const L: Record<string, string> = { copywriter: '✍️', creative: '🎨', campaign_planner: '🧭', optimizer: '🔧' };
+    lines.push('', `💡 *${recs.length} הצעות:*`, ...recs.slice(0, 4).map((r: any) => `${L[r.agent] || '•'} ${r.title}`));
+    lines.push('', 'לאישור ההצעות: מערכת השיווק ← 📣 ממומן ← 🧠 האנליסט');
+  }
+  return lines.join('\n').slice(0, 3800);
+}
+
+export async function sendSummary(id: number): Promise<any> {
+  const p = await ensureAnalystTables();
+  const claim = (await p.query(`UPDATE mk_analyst_reports SET wa_sent_at = now() WHERE id = $1 AND tenant_id = $2 AND status = 'done' AND wa_sent_at IS NULL RETURNING *`, [id, currentTenant()])).rows[0];
+  if (!claim) return { skipped: 'not-done-or-sent' };
+  const rep = rowOut(claim);
+  const approvers = (await getSettings()).approvers || [];
+  const results: any[] = [];
+  for (const a of approvers) {
+    const r = await sendToOwner(a.phone, [{ text: summaryText(rep) }], `סיכום הבוקר של האנליסט: ${rep.recommendations.filter((x: any) => x.status === 'open').length} הצעות`).catch((e: any) => ({ ok: false, error: e?.message }));
+    results.push({ name: a.name, ok: r.ok, via: (r as any).via, error: r.error });
+  }
+  await p.query(`UPDATE mk_analyst_reports SET wa_result = $2::jsonb WHERE id = $1`, [id, JSON.stringify(results)]);
+  return { sent: results.filter(r => r.ok).length, of: results.length };
+}
+
+// The daily run in two crons, so each fits in Vercel's 60s:
+//  - collectDaily: from the early warm-stats cron (03:30 UTC) - reads Meta + the CRM, no AI;
+//  - finishDaily: the analyst cron (05:15 UTC, ~07:15-08:15 Israel) - thinks and sends the WhatsApp
+//    summary; collects first if the early run didn't.
+async function forEachBusiness(label: string, fn: (p: any) => Promise<any>) {
   if (!db()) return [];
-  const started = Date.now();
   const tenants = await tenantsToAnalyse();
   const p = await ensureAnalystTables();
-  return Promise.all(tenants.map(tenantId => runWithTenant({ tenantId, email: 'האנליסט (ריצה יומית)', role: 'system' }, async () => {
+  return Promise.all(tenants.map(tenantId => runWithTenant({ tenantId, email: `האנליסט (${label})`, role: 'system' }, async () => {
     try {
-      const today = (await p.query(`SELECT id FROM mk_analyst_reports WHERE tenant_id = $1 AND day = $2 AND trigger = 'daily' LIMIT 1`, [tenantId, israelToday()])).rows[0];
-      if (today) return { tenantId, skipped: 'already-today' };
       if (!(await adsCredsForCurrentBusiness())) return { tenantId, skipped: 'no-ads-token' };
-      const { id } = await collect('daily');
-      if (id && Date.now() - started < budgetMs - 30000) await think(id).catch(() => null);
-      return { tenantId, id };
+      return { tenantId, ...(await fn(p)) };
     } catch (e: any) { return { tenantId, error: e?.message }; }
   })));
+}
+const todays = async (p: any) => (await p.query(`SELECT id, status, wa_sent_at FROM mk_analyst_reports WHERE tenant_id = $1 AND day = $2 AND trigger = 'daily' ORDER BY id DESC LIMIT 1`, [currentTenant(), israelToday()])).rows[0];
+
+export const collectDaily = () => forEachBusiness('איסוף יומי', async p => {
+  if (await todays(p)) return { skipped: 'already-today' };
+  return { id: (await collect('daily')).id };
+});
+
+export async function finishDaily(budgetMs = 52000) {
+  const started = Date.now();
+  return forEachBusiness('ריצה יומית', async p => {
+    let row = await todays(p);
+    if (!row) { const { id } = await collect('daily'); row = { id, status: 'collected' }; }
+    if (row.status !== 'done') {
+      if (Date.now() - started > budgetMs - 30000) return { id: row.id, skipped: 'no-time-to-think' };
+      await think(Number(row.id));
+    }
+    const wa = await sendSummary(Number(row.id));
+    return { id: row.id, wa };
+  });
+}
+
+// kept for the tests / a manual full run
+export async function dailyAnalyst() {
+  await collectDaily();
+  return finishDaily();
 }
 
 // ---------- routes ----------
@@ -392,7 +459,7 @@ export function registerAnalystCron(app: express.Express) {
   app.get('/api/cron/analyst', async (req, res) => {
     const secret = process.env.CRON_SECRET;
     if (secret ? req.headers.authorization !== `Bearer ${secret}` : !String(req.headers['user-agent'] || '').includes('vercel-cron')) return res.status(401).json({ success: false });
-    try { res.json({ success: true, results: await dailyAnalyst() }); }
+    try { res.json({ success: true, results: await finishDaily() }); }
     catch (e: any) { res.json({ success: false, error: e?.message }); }
   });
 }

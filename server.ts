@@ -19,6 +19,7 @@ import { registerOrganicRoutes, registerOrganicPublicRoutes } from './server/org
 import { registerImportRoutes } from './server/importOld.js';
 import { registerSwitcherRoutes } from './server/switcher.js';
 import { registerAnalystCron, registerAnalystRoutes } from './server/analyst.js';
+import { registerCopywriterRoutes } from './server/copywriter.js';
 
 const requestHost = (req: express.Request) =>
   String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim().toLowerCase();
@@ -76,6 +77,8 @@ export async function createApp({ serveFrontend }: { serveFrontend: boolean }) {
   registerAdEditRoutes(app);
   // 🧠 the analyst: the whole account, every day - numbers, alerts, notes, recommendations for the agents
   registerAnalystRoutes(app);
+  // ✍️ the copywriter agent: new texts from an analyst recommendation → approval → new paused ads / swapped in
+  registerCopywriterRoutes(app);
   // The business's brand - shared by the organic posts and the paid campaigns.
   registerBrandRoutes(app);
   // Organic posts: plans → posts → approval → our cron publishes to Facebook + Instagram.
