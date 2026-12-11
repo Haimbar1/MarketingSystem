@@ -31,7 +31,7 @@ async function ensureUploadTable() {
   return p;
 }
 
-async function metaForm(path: string, token: string, fields: Record<string, string | Blob>): Promise<{ ok: boolean; data: any }> {
+export async function metaForm(path: string, token: string, fields: Record<string, string | Blob>): Promise<{ ok: boolean; data: any }> {
   const form = new FormData();
   for (const [k, v] of Object.entries(fields)) form.append(k, v as any);
   form.append('access_token', token);
@@ -200,6 +200,73 @@ export function creativeWithVideo(c: any, videoId: string, thumbUrl: string, fee
 }
 
 // ---------- routes ----------
+
+// Put a picture / video into an ad ("🖼️ מדיה" and the creative agent - server/creativeAgent.ts): a new creative,
+// as a new PAUSED ad in the same ad set (mode new_ad) or swapped in. Logged in mk_changes.
+export async function applyMediaToAd(adIdIn: string, b: any): Promise<any> {
+  if (!db()) return { success: false, error: 'צריך מסד נתונים (DATABASE_URL)' };
+  const adId = String(adIdIn).replace(/\D/g, '');
+  try {
+      const p = await ensureTables();
+    const creds = await adsCredsForCurrentBusiness();
+    if (!creds) return ({ success: false, error: 'חסר טוקן פרסום של פייסבוק בפורטל' });
+    const mode = b.mode === 'replace' ? 'replace' : 'new_ad';
+    const ad = await gget(adId, creds.token, { fields: 'id,name,adset_id,campaign_id,account_id,status,creative{id,name,object_story_spec,asset_feed_spec,degrees_of_freedom_spec,url_tags}' });
+    if (!ad.ok) return ({ success: false, error: metaErr(ad.data) });
+    if (String(ad.data?.account_id || '') && `act_${ad.data.account_id}` !== creds.accountId) return ({ success: false, error: 'המודעה לא שייכת לחשבון המודעות של העסק' });
+
+    const m = b.media || (b.videoId ? { type: 'video', id: b.videoId } : null);
+    const target: Target = b.target || (b.videoId ? { action: b.feed === 'replace' ? 'replace' : 'add', replaceId: b.replaceVideoId } : {});
+    let media: Media | null = null;
+    if (m?.type === 'video') {
+      const videoId = String(m.id || '').replace(/\D/g, '');
+      const v = await gget(videoId, creds.token, { fields: 'status,picture,thumbnails{uri,is_preferred}' });
+      const thumbs: any[] = v.data?.thumbnails?.data || [];
+      const thumb = (thumbs.find(t => t.is_preferred) || thumbs[0])?.uri || v.data?.picture || '';
+      if (!v.ok || v.data?.status?.video_status !== 'ready' || !thumb) return ({ success: false, error: 'הסרטון עוד בעיבוד אצל מטא - נסו שוב בעוד דקה' });
+      media = { type: 'video', id: videoId, thumb };
+    } else if (m?.type === 'image') {
+      const hash = String(m.hash || '').replace(/[^\w]/g, '');
+      if (!hash) return ({ success: false, error: 'התמונה לא הועלתה' });
+      media = { type: 'image', hash };
+    } else if (target.action !== 'remove') return ({ success: false, error: 'לא נבחרה מדיה' });
+
+    const spec = creativeWithMedia(ad.data.creative, media, target);
+    if ('error' in spec) return ({ success: false, error: spec.error });
+    if ((spec as any).asset_feed_spec) fixAssetRules((spec as any).asset_feed_spec);
+    const igOss = ad.data.creative?.object_story_spec;
+    const ig = await instagramIdFor(creds.token, { oss: [igOss], creativeIds: [String(ad.data.creative?.id || '')], pageId: String(igOss?.page_id || '') });
+    if (body0(spec)) withInstagram(spec, ig);
+    const what = target.action === 'remove' ? 'הסרת כרטיס' : media?.type === 'image' ? 'תמונה' : 'סרטון';
+    const body: Record<string, string> = { name: `${ad.data.creative?.name || ad.data.name} · ${what} ${new Date().toLocaleDateString('he-IL')}`.slice(0, 200) };
+    for (const [k, val] of Object.entries(spec)) if (val != null) body[k] = typeof val === 'string' ? val : JSON.stringify(val);
+    const cr = await postCreative(metaPost, `${creds.accountId}/adcreatives`, creds.token, body);
+    if (!cr.ok || !cr.data?.id) return ({ success: false, error: `יצירת המודעה נכשלה: ${metaErr(cr.data)}` });
+    const creativeId = String(cr.data.id);
+    const log = (objectId: string, objectName: string, action: string, title: string, before: any, after: any, ok: boolean, error: string | null) =>
+      p.query(
+        `INSERT INTO mk_changes (tenant_id, campaign_id, object_type, object_id, object_name, action, title, before, after, status, error, done_by)
+         VALUES ($1, $2, 'ad', $3, $4, $5, $6, $7::jsonb, $8::jsonb, $9, $10, $11)`,
+        [currentTenant(), String(ad.data.campaign_id), objectId, objectName, action, title, JSON.stringify(before), JSON.stringify(after), ok ? 'done' : 'failed', error, who()],
+      );
+
+    if (mode === 'new_ad') {
+      const name = String(b.newAdName || `${ad.data.name} · ${what} חדש`).slice(0, 200);
+      const na = await metaPost(`${creds.accountId}/ads`, creds.token, { name, adset_id: String(ad.data.adset_id), creative: JSON.stringify({ creative_id: creativeId }), status: 'PAUSED' });
+      const ok = na.ok && !!na.data?.id;
+      await log(ok ? String(na.data.id) : adId, name, 'create_ad', `מודעה חדשה (${what})`, { status: 'ARCHIVED' }, { status: 'PAUSED' }, ok, ok ? null : metaErr(na.data));
+      return (ok ? { success: true, adId: String(na.data.id), name } : { success: false, error: metaErr(na.data) });
+    }
+    const oldCreative = String(ad.data.creative?.id || '');
+    const sw = await metaPost(adId, creds.token, { creative: JSON.stringify({ creative_id: creativeId }) });
+    const ok = sw.ok && sw.data?.success !== false;
+    await log(adId, String(ad.data.name), 'replace_creative', `${what === 'הסרת כרטיס' ? 'הסרת כרטיס מהקרוסלה' : `החלפת ${what} במודעה`}`, { creative_id: oldCreative }, { creative_id: creativeId }, ok, ok ? null : metaErr(sw.data));
+    return ok ? { success: true, adId } : { success: false, error: metaErr(sw.data) };
+  } catch (e: any) {
+    console.error('[ad media]', e?.message);
+    return { success: false, error: e?.message || 'שגיאה' };
+  }
+}
 
 export function registerAdMediaRoutes(app: express.Express) {
   // 1. start: { fileSize } → { sessionId, videoId, startOffset, endOffset }
@@ -400,69 +467,5 @@ export function registerAdMediaRoutes(app: express.Express) {
   // 6. apply: { media: { type: 'video', id } | { type: 'image', hash } (none to remove a card),
   //   target: { kind, action, replaceId?, index?, name?, description? }, mode: 'new_ad' | 'replace', newAdName? }
   //   (the video-only body { videoId, feed, replaceVideoId } of the first version still works)
-  app.post('/api/meta-ads/ads/:adId/media', async (req, res) => {
-    if (!db()) return res.json({ success: false, error: 'צריך מסד נתונים (DATABASE_URL)' });
-    try {
-      const p = await ensureTables();
-      const creds = await adsCredsForCurrentBusiness();
-      if (!creds) return res.json({ success: false, error: 'חסר טוקן פרסום של פייסבוק בפורטל' });
-      const adId = String(req.params.adId).replace(/\D/g, '');
-      const b = req.body || {};
-      const mode = b.mode === 'replace' ? 'replace' : 'new_ad';
-      const ad = await gget(adId, creds.token, { fields: 'id,name,adset_id,campaign_id,account_id,status,creative{id,name,object_story_spec,asset_feed_spec,degrees_of_freedom_spec,url_tags}' });
-      if (!ad.ok) return res.json({ success: false, error: metaErr(ad.data) });
-      if (String(ad.data?.account_id || '') && `act_${ad.data.account_id}` !== creds.accountId) return res.json({ success: false, error: 'המודעה לא שייכת לחשבון המודעות של העסק' });
-
-      const m = b.media || (b.videoId ? { type: 'video', id: b.videoId } : null);
-      const target: Target = b.target || (b.videoId ? { action: b.feed === 'replace' ? 'replace' : 'add', replaceId: b.replaceVideoId } : {});
-      let media: Media | null = null;
-      if (m?.type === 'video') {
-        const videoId = String(m.id || '').replace(/\D/g, '');
-        const v = await gget(videoId, creds.token, { fields: 'status,picture,thumbnails{uri,is_preferred}' });
-        const thumbs: any[] = v.data?.thumbnails?.data || [];
-        const thumb = (thumbs.find(t => t.is_preferred) || thumbs[0])?.uri || v.data?.picture || '';
-        if (!v.ok || v.data?.status?.video_status !== 'ready' || !thumb) return res.json({ success: false, error: 'הסרטון עוד בעיבוד אצל מטא - נסו שוב בעוד דקה' });
-        media = { type: 'video', id: videoId, thumb };
-      } else if (m?.type === 'image') {
-        const hash = String(m.hash || '').replace(/[^\w]/g, '');
-        if (!hash) return res.json({ success: false, error: 'התמונה לא הועלתה' });
-        media = { type: 'image', hash };
-      } else if (target.action !== 'remove') return res.json({ success: false, error: 'לא נבחרה מדיה' });
-
-      const spec = creativeWithMedia(ad.data.creative, media, target);
-      if ('error' in spec) return res.json({ success: false, error: spec.error });
-      if ((spec as any).asset_feed_spec) fixAssetRules((spec as any).asset_feed_spec);
-      const igOss = ad.data.creative?.object_story_spec;
-      const ig = await instagramIdFor(creds.token, { oss: [igOss], creativeIds: [String(ad.data.creative?.id || '')], pageId: String(igOss?.page_id || '') });
-      if (body0(spec)) withInstagram(spec, ig);
-      const what = target.action === 'remove' ? 'הסרת כרטיס' : media?.type === 'image' ? 'תמונה' : 'סרטון';
-      const body: Record<string, string> = { name: `${ad.data.creative?.name || ad.data.name} · ${what} ${new Date().toLocaleDateString('he-IL')}`.slice(0, 200) };
-      for (const [k, val] of Object.entries(spec)) if (val != null) body[k] = typeof val === 'string' ? val : JSON.stringify(val);
-      const cr = await postCreative(metaPost, `${creds.accountId}/adcreatives`, creds.token, body);
-      if (!cr.ok || !cr.data?.id) return res.json({ success: false, error: `יצירת המודעה נכשלה: ${metaErr(cr.data)}` });
-      const creativeId = String(cr.data.id);
-      const log = (objectId: string, objectName: string, action: string, title: string, before: any, after: any, ok: boolean, error: string | null) =>
-        p.query(
-          `INSERT INTO mk_changes (tenant_id, campaign_id, object_type, object_id, object_name, action, title, before, after, status, error, done_by)
-           VALUES ($1, $2, 'ad', $3, $4, $5, $6, $7::jsonb, $8::jsonb, $9, $10, $11)`,
-          [currentTenant(), String(ad.data.campaign_id), objectId, objectName, action, title, JSON.stringify(before), JSON.stringify(after), ok ? 'done' : 'failed', error, who()],
-        );
-
-      if (mode === 'new_ad') {
-        const name = String(b.newAdName || `${ad.data.name} · ${what} חדש`).slice(0, 200);
-        const na = await metaPost(`${creds.accountId}/ads`, creds.token, { name, adset_id: String(ad.data.adset_id), creative: JSON.stringify({ creative_id: creativeId }), status: 'PAUSED' });
-        const ok = na.ok && !!na.data?.id;
-        await log(ok ? String(na.data.id) : adId, name, 'create_ad', `מודעה חדשה (${what})`, { status: 'ARCHIVED' }, { status: 'PAUSED' }, ok, ok ? null : metaErr(na.data));
-        return res.json(ok ? { success: true, adId: String(na.data.id), name } : { success: false, error: metaErr(na.data) });
-      }
-      const oldCreative = String(ad.data.creative?.id || '');
-      const sw = await metaPost(adId, creds.token, { creative: JSON.stringify({ creative_id: creativeId }) });
-      const ok = sw.ok && sw.data?.success !== false;
-      await log(adId, String(ad.data.name), 'replace_creative', `${what === 'הסרת כרטיס' ? 'הסרת כרטיס מהקרוסלה' : `החלפת ${what} במודעה`}`, { creative_id: oldCreative }, { creative_id: creativeId }, ok, ok ? null : metaErr(sw.data));
-      res.json(ok ? { success: true, adId } : { success: false, error: metaErr(sw.data) });
-    } catch (e: any) {
-      console.error('[ad media]', e?.message);
-      res.json({ success: false, error: e?.message || 'שגיאה' });
-    }
-  });
+  app.post('/api/meta-ads/ads/:adId/media', async (req, res) => res.json(await applyMediaToAd(req.params.adId, req.body || {})));
 }

@@ -30,7 +30,7 @@ const MAX_ADS = 6;
 export const LIMITS = { body: 500, title: 40, description: 30, bodies: 5, titles: 5, descriptions: 3, prefill: 300, welcome: 600, quick: 3 };
 
 let ready: Promise<void> | null = null;
-async function ensureJobs() {
+export async function ensureJobs() {
   const p = await ensureTables();
   if (!ready) {
     ready = p.query(`
@@ -184,7 +184,7 @@ export async function startCopywriter(b: any) {
   return jobOut((await p.query(`SELECT * FROM mk_agent_jobs WHERE id = $1`, [r.rows[0].id])).rows[0]);
 }
 
-function jobOut(r: any) {
+export function jobOut(r: any) {
   if (!r) return null;
   return {
     id: Number(r.id), agent: r.agent, reportId: r.report_id ? Number(r.report_id) : null, recId: r.rec_id, campaignId: r.campaign_id,
@@ -195,7 +195,7 @@ function jobOut(r: any) {
   };
 }
 
-async function markRec(p: any, reportId: number | null, recId: string | null, jobId: number) {
+export async function markRec(p: any, reportId: number | null, recId: string | null, jobId: number) {
   if (!reportId || !recId) return;
   const c = await p.connect();
   try {
@@ -237,7 +237,7 @@ export function registerCopywriterRoutes(app: express.Express) {
   app.post('/api/agents/jobs/:id/rewrite', async (req, res) => {
     try {
       const p = await ensureJobs();
-      const r = (await p.query(`SELECT * FROM mk_agent_jobs WHERE id = $1 AND tenant_id = $2`, [Number(req.params.id), currentTenant()])).rows[0];
+      const r = (await p.query(`SELECT * FROM mk_agent_jobs WHERE id = $1 AND tenant_id = $2 AND agent = 'copywriter'`, [Number(req.params.id), currentTenant()])).rows[0];
       if (!r) return res.json({ success: false, error: 'לא נמצא' });
       if (r.status !== 'draft') return res.json({ success: false, error: 'כבר הוחל - פתחו משימה חדשה' });
       const { current: _c, ...input } = r.input;
@@ -262,7 +262,7 @@ export function registerCopywriterRoutes(app: express.Express) {
       const creds = await adsCredsForCurrentBusiness();
       if (!creds) return res.json({ success: false, error: 'חסר טוקן פרסום של פייסבוק בפורטל' });
       // claim it once (two taps must not create the ads twice)
-      const claim = (await p.query(`UPDATE mk_agent_jobs SET status = 'applying' WHERE id = $1 AND tenant_id = $2 AND status = 'draft' RETURNING *`, [Number(req.params.id), currentTenant()])).rows[0];
+      const claim = (await p.query(`UPDATE mk_agent_jobs SET status = 'applying' WHERE id = $1 AND tenant_id = $2 AND agent = 'copywriter' AND status = 'draft' RETURNING *`, [Number(req.params.id), currentTenant()])).rows[0];
       if (!claim) return res.json({ success: false, error: 'המשימה כבר הוחלה או בוטלה' });
       const mode = req.body?.mode === 'replace' ? 'replace' : 'new_ad';
       const curById = new Map<string, any>((claim.input?.current || []).map((a: any) => [String(a.adId), a]));
