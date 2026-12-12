@@ -19,7 +19,7 @@ export async function activity(campaignId: string | null, days: number) {
   const camp = (c: any) => !campaignId || !c || String(c) === campaignId;
   const changes = (await p.query(
     `SELECT id, campaign_id, object_type, object_id, object_name, action, title, before, after, status, error, done_by, done_at, undone_at, undone_by, undo_of
-       FROM mk_changes WHERE tenant_id = $1 AND done_at >= $2 ${campaignId ? 'AND campaign_id = $3' : ''} ORDER BY done_at DESC LIMIT 300`,
+       FROM mk_changes WHERE tenant_id = $1 AND done_at >= $2 AND status <> 'retried' ${campaignId ? 'AND campaign_id = $3' : ''} ORDER BY done_at DESC LIMIT 300`,
     campaignId ? [t, since, campaignId] : [t, since],
   )).rows;
 

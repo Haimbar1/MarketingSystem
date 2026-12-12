@@ -723,6 +723,38 @@ export function registerOptimizerRoutes(app: express.Express) {
     } catch (e: any) { res.json({ success: false, error: e?.message }); }
   });
 
+  // 🔁 write a change again (it failed, or Meta shows something else now) and read it back to confirm.
+  // Not for a creative swap (the creative it would put back may be the unwanted one) or create / delete.
+  app.post('/api/meta-ads/changes/:id/reapply', async (req, res) => {
+    if (!db()) return res.json({ success: false, error: 'אין מסד נתונים' });
+    try {
+      const p = await ensureTables();
+      const creds = await adsCredsForCurrentBusiness();
+      if (!creds) return res.json({ success: false, error: 'חסר טוקן פרסום של פייסבוק בפורטל' });
+      const ch = (await p.query(`SELECT * FROM mk_changes WHERE id = $1 AND tenant_id = $2`, [Number(req.params.id), currentTenant()])).rows[0];
+      if (!ch) return res.json({ success: false, error: 'השינוי לא נמצא' });
+      if (!ch.after || ['replace_creative', 'create_ad', 'create_campaign', 'delete'].includes(ch.action) || String(ch.action).startsWith('undo:') || ch.undone_at)
+        return res.json({ success: false, error: 'את השינוי הזה לא מבצעים שוב מכאן' });
+      const now = await readTarget(creds.token, ch.object_type, ch.object_id);
+      if (!now.ok) return res.json({ success: false, error: metaErr(now.data) });
+      if (stillAsBefore(now.data, ch.after)) return res.json({ success: true, already: true });
+      const w = await writeTarget(creds.token, ch.object_type, ch.object_id, now.data, ch.after);
+      let ok = w.ok && w.data?.success !== false;
+      let error = ok ? null : metaErr(w.data);
+      if (ok) { // read back: Meta may answer success and keep another value
+        const back = await readTarget(creds.token, ch.object_type, ch.object_id);
+        if (back.ok && !stillAsBefore(back.data, ch.after)) { ok = false; error = 'מטא ענתה "הצלחה" אבל הערך במטא לא השתנה'; }
+      }
+      await p.query(
+        `INSERT INTO mk_changes (tenant_id, campaign_id, object_type, object_id, object_name, action, title, before, after, status, error, done_by)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb, $10, $11, $12)`,
+        [currentTenant(), ch.campaign_id, ch.object_type, ch.object_id, ch.object_name, ch.action, `ניסיון חוזר: ${ch.title || ch.action}`, JSON.stringify(ch.before), JSON.stringify(ch.after), ok ? 'done' : 'failed', error, who()],
+      );
+      if (ok && ch.status !== 'done') await p.query(`UPDATE mk_changes SET status = 'retried' WHERE id = $1`, [ch.id]);
+      res.json({ success: ok, error: error || undefined });
+    } catch (e: any) { res.json({ success: false, error: e?.message }); }
+  });
+
   app.post('/api/meta-ads/changes/:id/undo', async (req, res) => {
     if (!db()) return res.json({ success: false, error: 'אין מסד נתונים' });
     try {

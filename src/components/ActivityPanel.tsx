@@ -62,6 +62,16 @@ export default function ActivityPanel({ campaignId, currency = '', campaignName 
     if (!d?.success) { window.alert(d?.error || 'הבדיקה נכשלה'); return; }
     setVer(v => ({ ...v, ...Object.fromEntries((d.results || []).map((r: any) => [r.id, r])) }));
   };
+  const reapply = async (c: any) => {
+    if (!window.confirm(`לבצע שוב במטא: "${c.title}" על ${c.object_name || c.object_id}?`)) return;
+    setBusy(`r${c.id}`);
+    const d = await post(`/api/meta-ads/changes/${c.id}/reapply`);
+    setBusy('');
+    window.alert(d?.already ? '✔️ השינוי כבר נמצא במטא - לא היה צריך לבצע שוב' : d?.success ? '✅ בוצע שוב ונבדק במטא - השינוי שם' : `❌ לא הצליח: ${errText(d?.error)}`);
+    setVer(v => { const n = { ...v }; delete n[c.id]; return n; });
+    load();
+  };
+  const canReapply = (c: any) => !['replace_creative', 'create_ad', 'create_campaign', 'delete'].includes(c.action) && !String(c.action).startsWith('undo:') && !c.undone_at;
   const hideChanges = async (ids: number[], ask: string) => {
     if (!window.confirm(ask)) return;
     await post('/api/activity/hide', { keys: ids.map(id => `chg:${id}`) });
@@ -152,14 +162,16 @@ export default function ActivityPanel({ campaignId, currency = '', campaignName 
               {!ok && (
                 <div className="space-y-0.5">
                   {c.error && <div className="text-red-700">למה: {errText(c.error)}</div>}
-                  <div className="text-gray-700 bg-white/70 rounded px-1.5 py-1">ℹ️ {n > 1 ? `${n} הניסיונות האלה` : 'הניסיון הזה'} לא שינ{n > 1 ? 'ו' : 'ה'} שום דבר במטא - אין מה לבטל.{c.action === 'replace_creative' ? ' (תמונות שנוספו לקרוסלה - הסוכן כבר לא מוסיף לקרוסלה, ולכן גם לא ינסה שוב.)' : ' כדי לנסות שוב - הכפתור "🔁 נסה שוב" למעלה, אם הוא שם.'}</div>
+                  <div className="text-gray-700 bg-white/70 rounded px-1.5 py-1">ℹ️ {n > 1 ? `${n} הניסיונות האלה` : 'הניסיון הזה'} לא שינ{n > 1 ? 'ו' : 'ה'} שום דבר במטא - אין מה לבטל.{c.action === 'replace_creative' ? ' החלפת תמונה לא מבצעים שוב מכאן (היא הייתה מוסיפה שוב את אותו כרטיס) - תמונות מצרפים מחדש מסוכן הקריאייטיב.' : ''}</div>
+                  {canReapply(c) && c.status === 'failed' && <button onClick={() => reapply(c)} disabled={!!busy} className="bg-amber-600 hover:bg-amber-700 text-white font-bold rounded-lg px-3 py-1.5 disabled:opacity-50">{busy === `r${c.id}` ? 'מבצע…' : '🔁 נסה שוב'}</button>}
                 </div>
               )}
               {ok && !undone && (() => {
                 const v = ver[c.id];
                 if (!v || v.state === 'skip') return null;
                 return v.state === 'ok' ? <div className="text-green-800 font-bold">✔️ נבדק במטא עכשיו - השינוי שם{v.text ? `: ${v.text}` : ''}</div>
-                  : v.state === 'differs' ? <div className="text-amber-800 font-bold">⚠️ במטא עכשיו זה לא מה שנכתב: {v.text}. (אולי שונה ידנית במנהל המודעות, או שמטא שינתה בעצמה)</div>
+                  : v.state === 'differs' ? <div className="space-y-1"><div className="text-amber-800 font-bold">⚠️ במטא עכשיו זה לא מה שנכתב: {v.text}. (אולי שונה ידנית במנהל המודעות, או שמטא שינתה בעצמה)</div>
+                      {canReapply(c) && <button onClick={() => reapply(c)} disabled={!!busy} className="bg-amber-600 hover:bg-amber-700 text-white font-bold rounded-lg px-3 py-1.5 disabled:opacity-50">{busy === `r${c.id}` ? 'מבצע…' : '🔁 בצע שוב'}</button>}</div>
                   : <div className="text-red-700">לא הצלחתי לבדוק: {v.text}</div>;
               })()}
               <div className="flex flex-wrap items-center gap-2 text-gray-500">
