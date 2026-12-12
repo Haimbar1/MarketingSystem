@@ -307,7 +307,10 @@ export default function AnalystView({ onBack, onOpenCampaign, onOpenDraft, initi
                   )}
                   <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                     <span className={highs ? 'text-red-700 font-bold' : 'text-gray-500'}>{highs ? `⚠️ ${highs} התראות דחופות` : (c.alerts || []).length ? `${c.alerts.length} הערות` : 'אין התראות'}</span>
-                    <button onClick={() => openDetails(c.id)} className="text-blue-700 hover:underline">כל הפרטים ←</button>
+                    <span className="flex gap-3">
+                      <button onClick={() => openCampaign({ id: c.id, name: c.name })} className="text-blue-700 font-bold hover:underline">🧩 סטים ומודעות</button>
+                      <button onClick={() => openDetails(c.id)} className="text-blue-700 hover:underline">כל הפרטים ←</button>
+                    </span>
                   </div>
                 </div>
               );

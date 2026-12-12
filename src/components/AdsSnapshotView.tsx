@@ -263,7 +263,7 @@ export default function AdsSnapshotView() {
           </div>
           <div className="flex flex-wrap items-center justify-end gap-1">
             <button onClick={() => setApproversOpen(o => !o)} className="bg-green-600 hover:bg-green-700 text-white text-xs font-bold rounded-lg px-3 py-2 whitespace-nowrap">📲 מורשים בוואטסאפ</button>
-            <button onClick={() => setAnalyst({})} className="bg-[#075E54] hover:bg-[#064d45] text-white text-xs font-bold rounded-lg px-3 py-2 whitespace-nowrap">🧠 האנליסט · כל הקמפיינים</button>
+            <button onClick={() => setAnalyst({})} className="bg-[#075E54] hover:bg-[#064d45] text-white text-xs font-bold rounded-lg px-3 py-2 whitespace-nowrap">🧠 האנליסט · ניתוח, הצעות ושינויים</button>
             <button onClick={() => setBuilding(true)} className="bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold rounded-lg px-3 py-2 whitespace-nowrap">✨ קמפיין חדש מהוראה</button>
             <button onClick={load} disabled={loading} title="קרא שוב" className="p-2 rounded-lg hover:bg-gray-100 text-gray-600 disabled:opacity-50">
               {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <RefreshCw className="w-4 h-4" />}
@@ -320,15 +320,11 @@ export default function AdsSnapshotView() {
                         </div>
                       </div>
                     </button>
-                    <div className="px-3 pb-2 -mt-1">
-                      <button onClick={() => setAnalyst({ tab: 'campaign', focus: { id: String(c.id), name: c.name } })}
-                        className="text-xs font-bold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg px-3 py-1.5">
-                        🧠 פתח את הקמפיין
-                      </button>
-                      {ownCampaigns.includes(String(c.id)) && (
-                        <button onClick={() => deleteCampaign(c)} className="mr-1 text-xs text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 rounded-lg px-3 py-1.5">🗑️ מחק</button>
-                      )}
-                    </div>
+                    {ownCampaigns.includes(String(c.id)) && (
+                      <div className="px-3 pb-2 -mt-1">
+                        <button onClick={() => deleteCampaign(c)} className="text-xs text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 rounded-lg px-3 py-1.5">🗑️ מחק</button>
+                      </div>
+                    )}
                     {isOpen && (
                       <div className="px-3 pb-3 space-y-2">
                         {sets.map(s => {
