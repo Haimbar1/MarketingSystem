@@ -64,7 +64,7 @@ export type Media = { type: 'video'; id: string; thumb: string } | { type: 'imag
 //  - single ad (one picture / video): replaces it (a picture ad can become a video ad and back);
 //  - flexible ad: { kind: 'feed', action: 'add' | 'replace', replaceId } - next to / instead of one asset;
 //  - carousel: { kind: 'card', action: 'replace' | 'add' | 'remove', index, name?, description? }.
-export type Target = { kind?: 'feed' | 'card' | 'single'; action?: 'add' | 'replace' | 'remove'; replaceId?: string; index?: number; name?: string; description?: string };
+export type Target = { kind?: 'feed' | 'card' | 'single'; action?: 'add' | 'replace' | 'remove'; replaceId?: string; index?: number; name?: string; description?: string; dropRules?: boolean };
 const MAX_CARDS = 10;
 
 const clone = (x: any) => (x == null ? x : JSON.parse(JSON.stringify(x)));
@@ -87,6 +87,8 @@ export function creativeWithMedia(c: any, media: Media | null, target: Target = 
     const list: any[] = Array.isArray(afs[key]) ? afs[key] : [];
     const entry = media.type === 'video' ? { video_id: media.id, thumbnail_url: media.thumb } : { hash: media.hash };
     const idOf = (x: any) => String(media.type === 'video' ? x.video_id : x.hash);
+    // a NEW ad copied from an ad with placement rules may leave the rules out - then it's an ordinary flexible ad and Meta picks per placement
+    if (target.dropRules && afs.asset_customization_rules) { delete afs.asset_customization_rules; if (afs.optimization_type === 'PLACEMENT') delete afs.optimization_type; }
     // per-placement customisation (each placement rule gets exactly one asset of a kind): only a same-kind replace keeps it valid
     if (Array.isArray(afs.asset_customization_rules) && afs.asset_customization_rules.length) {
       const sameKind = target.action === 'replace' && target.replaceId && list.some(x => idOf(x) === String(target.replaceId));

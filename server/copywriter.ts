@@ -144,6 +144,8 @@ export async function startCopywriter(b: any) {
   const reportId = Number(b.reportId) || null;
   const report = reportId ? (await p.query(`SELECT * FROM mk_analyst_reports WHERE id = $1 AND tenant_id = $2`, [reportId, currentTenant()])).rows[0] : null;
   const rec = report && b.recId ? (report.recommendations || []).find((r: any) => r.id === String(b.recId)) : null;
+  const again = await reuseJob('copywriter', reportId, rec?.id || null, b.adIds?.length ? null : String(b.instruction || '').slice(0, 1000) || null, !!b.fresh);
+  if (again) return again;
   const campaignId = String(rec?.campaignId || b.campaignId || '').replace(/\D/g, '');
   if (!campaignId) throw new Error('לא נבחר קמפיין');
   const camp = report?.data?.campaigns?.find((c: any) => c.id === campaignId) || null;
@@ -184,6 +186,24 @@ export async function startCopywriter(b: any) {
   return jobOut((await p.query(`SELECT * FROM mk_agent_jobs WHERE id = $1`, [r.rows[0].id])).rows[0]);
 }
 
+// Opening the same recommendation / instruction again shows the plan already made (Haim, 2026-12-12 — "I
+// planned 5 minutes ago, don't plan again unless I press 'plan again'"): the latest job of this agent for
+// that recommendation (or the same free instruction in the last 12h) that wasn't discarded. With `fresh`
+// (the screen's "🔄 מחדש") the earlier drafts are discarded and a new job is made.
+export async function reuseJob(agent: string, reportId: number | null, recId: string | null, instruction: string | null | undefined, fresh: boolean) {
+  const p = await ensureJobs();
+  const where = recId && reportId
+    ? { sql: `report_id = $3 AND rec_id = $4`, args: [reportId, recId] }
+    : instruction ? { sql: `rec_id IS NULL AND input->>'instruction' = $3 AND created_at > now() - interval '12 hours'`, args: [instruction] } : null;
+  if (!where) return null;
+  if (fresh) {
+    await p.query(`UPDATE mk_agent_jobs SET status = 'discarded' WHERE tenant_id = $1 AND agent = $2 AND status = 'draft' AND ${where.sql}`, [currentTenant(), agent, ...where.args]);
+    return null;
+  }
+  const r = await p.query(`SELECT * FROM mk_agent_jobs WHERE tenant_id = $1 AND agent = $2 AND status <> 'discarded' AND ${where.sql} ORDER BY id DESC LIMIT 1`, [currentTenant(), agent, ...where.args]);
+  return r.rows[0] ? { ...jobOut(r.rows[0]), reused: true } : null;
+}
+
 export function jobOut(r: any) {
   if (!r) return null;
   return {
@@ -192,7 +212,7 @@ export function jobOut(r: any) {
     appliedAt: r.applied_at, appliedBy: r.applied_by, result: r.result,
     analyst: r.input?.analyst || null, instruction: r.input?.instruction || null,
     current: r.input?.current || [], output: r.output,
-    input: { currency: r.input?.currency || null, ilsPerCurrencyUnit: r.input?.ilsPerCurrencyUnit ?? null, weekReview: r.input?.weekReview || null },
+    input: { currency: r.input?.currency || null, ilsPerCurrencyUnit: r.input?.ilsPerCurrencyUnit ?? null, weekReview: r.input?.weekReview || null, ads: (r.input?.ads || []).map((a: any) => ({ adId: a.adId, name: a.name, kind: a.kind })) },
   };
 }
 

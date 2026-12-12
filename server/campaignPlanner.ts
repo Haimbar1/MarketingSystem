@@ -24,7 +24,7 @@ import { editAdsetsTargeting } from './adEdits.js';
 import { ensureTables } from './db.js';
 import { adsCredsForCurrentBusiness } from './metaAdsSnapshot.js';
 import { createDraft, listBases, KIND_HE, searchPlaces, type Place } from './campaignBuilder.js';
-import { ensureJobs, jobOut, markRec } from './copywriter.js';
+import { ensureJobs, jobOut, markRec, reuseJob } from './copywriter.js';
 import { aiJson } from './ai.js';
 import { brandForAi } from './brand.js';
 
@@ -45,7 +45,7 @@ const SYSTEM = `אתה מתכנן קמפיינים ממומנים בכיר (פי
 - baseCampaignId חייב להיות אחד מ-bases - הקמפיין שההגדרות שלו הכי קרובות למה שאתה רוצה ושמביא תורים.
 - instruction = הוראה בעברית לבונה, ברורה ומלאה: שם, מקומות + רדיוס, גיל, מגדר, תקציב יומי בש"ח, ההצעה והזווית של הטקסטים, ואם וואטסאפ - "קמפיין וואטסאפ". לא לבקש דברים שהבונה לא יודע לעשות (קהל דומה חדש, שינוי מטרת אופטימיזציה, מיקומים חדשים) - אלה הולכים ל-changes כהערה.
 - שינויים בקמפיינים הקיימים - בכל רמה: קמפיין, סט ומודעה - ב-changes, כל שינוי עם action מהרשימה (בעל העסק מאשר כל אחד והוא מבוצע מיד):
-  pause_campaign / activate_campaign (targetId = הקמפיין), pause_adset / activate_adset, set_adset_daily_budget { dailyBudget } / set_campaign_daily_budget { dailyBudget } - במטבע החשבון (currency), עד ±50% מהקיים בבת אחת, set_adset_age { ageMin, ageMax } (18-65; עם Advantage+ מינימום עד 25), apply_value_rule_set { valueRuleSetId } (מ-valueRuleSetsInAccount), set_adset_places { places: [{ name: "שם יישוב בעברית", radiusKm }] } (מחליף את המקומות של הסט), set_adset_genders { genders: "all" | "female" | "male" }, pause_ad / activate_ad (targetId = המודעה; לא לעצור את המודעה הפעילה האחרונה בסט),
+  pause_campaign / activate_campaign (targetId = הקמפיין), pause_adset / activate_adset, set_adset_daily_budget { dailyBudget } / set_campaign_daily_budget { dailyBudget } - במטבע החשבון (currency), עד ±50% מהקיים בבת אחת, set_adset_age { ageMin, ageMax } (18-65; עם Advantage+ מינימום עד 25), apply_value_rule_set { valueRuleSetId } (מ-valueRuleSetsInAccount), set_adset_places { places: [{ name: "שם יישוב בעברית", radiusKm }] } (מחליף את המקומות של הסט), set_adset_genders { genders: "all" | "female" | "male" }, set_adset_advantage_audience { enabled: false | true } (הרחבת קהל Advantage+: false = לנעול על הגיל / הקהל שהוגדרו; true דורש גיל מינימום עד 25), remove_audience_network (להוריד את מיקומי Audience Network מהסט), pause_ad / activate_ad (targetId = המודעה; לא לעצור את המודעה הפעילה האחרונה בסט),
   ad_texts { instruction } - טקסטים חדשים למודעות (targetIds = המודעות) - עובר לקופירייטר, ad_media { instruction } - תמונות / מידות חדשות למודעות - עובר לסוכן הקריאייטיב,
   manual - כל דבר אחר (קהל דומה, שינוי מטרה, מיקומי מודעה) - הסבר בלבד.
   targetId / targetIds = מזהים אמיתיים מהנתונים בלבד.
@@ -73,7 +73,8 @@ const SYSTEM = `אתה מתכנן קמפיינים ממומנים בכיר (פי
 const num = (v: any) => (Number.isFinite(Number(v)) ? Number(v) : null);
 const str = (v: any, n: number) => String(v ?? '').trim().slice(0, n);
 
-export const DIRECT = [...EXEC_ACTIONS, 'set_adset_places', 'set_adset_genders'] as string[];
+export const TARGETING_ACTIONS = ['set_adset_places', 'set_adset_genders', 'set_adset_advantage_audience', 'remove_audience_network'];
+export const DIRECT = [...EXEC_ACTIONS, ...TARGETING_ACTIONS] as string[];
 export const HANDOFF = ['ad_texts', 'ad_media'];
 const digits = (v: any) => String(v ?? '').replace(/\D/g, '');
 
@@ -89,6 +90,7 @@ export function cleanChange(c: any, i: number) {
   if (action === 'apply_value_rule_set') params.valueRuleSetId = digits(p.valueRuleSetId);
   if (action === 'set_adset_places') params.places = (Array.isArray(p.places) ? p.places : []).slice(0, 15).map((x: any) => ({ name: str(x?.name ?? x, 80), radiusKm: num(x?.radiusKm) })).filter((x: any) => x.name);
   if (action === 'set_adset_genders') params.genders = ['all', 'female', 'male'].includes(p.genders) ? p.genders : null;
+  if (action === 'set_adset_advantage_audience') params.enabled = p.enabled === true || p.enabled === 'true';
   if (HANDOFF.includes(action)) params.instruction = str(p.instruction || c?.what, 1000);
   // what can't be carried out as given becomes advice
   const bad = (action !== 'manual' && !targetId)
@@ -112,7 +114,7 @@ export async function executeChange(ch: any, override: any, title: string): Prom
   try {
     const params = { ...ch.params, ...(override && typeof override === 'object' ? override : {}) };
     const campaignId = ch.campaignId || '';
-    if (ch.action === 'set_adset_places' || ch.action === 'set_adset_genders') {
+    if (TARGETING_ACTIONS.includes(ch.action)) {
       const creds = await adsCredsForCurrentBusiness();
       if (!creds) throw new Error('חסר טוקן פרסום של פייסבוק בפורטל');
       let places: Place[] | null = null; const missing: string[] = [];
@@ -128,7 +130,9 @@ export async function executeChange(ch: any, override: any, title: string): Prom
         if (!places.length) throw new Error('אין מקומות - לא בוצע שינוי');
       }
       const ids = ch.targetIds?.length ? ch.targetIds : [ch.targetId];
-      const rs = await editAdsetsTargeting(await ensureTables(), creds, campaignId, ids, places, ch.action === 'set_adset_genders' ? params.genders : null);
+      const rs = await editAdsetsTargeting(await ensureTables(), creds, campaignId, ids, places, ch.action === 'set_adset_genders' ? params.genders : null, {
+        advantageAudience: ch.action === 'set_adset_advantage_audience' ? !!params.enabled : undefined, dropAudienceNetwork: ch.action === 'remove_audience_network',
+      });
       return { success: rs.some((r: any) => r.ok), results: rs, error: rs.filter((r: any) => !r.ok).map((r: any) => `${r.name}: ${r.error}`).join(' · ') || undefined };
     }
     return await manualChange(campaignId, { action: ch.action, targetId: ch.targetId, params, title }) as any;
@@ -213,6 +217,8 @@ export async function startPlanner(b: any) {
   if (!report) throw new Error('צריך קודם ניתוח של האנליסט ("נתח עכשיו")');
   const rec = b.recId ? (report.recommendations || []).find((r: any) => r.id === String(b.recId)) : null;
   const instruction = str(b.instruction, 1500) || undefined;
+  const again = await reuseJob('campaign_planner', Number(report.id), rec?.id || null, instruction, !!b.fresh);
+  if (again) return again;
   if (!rec && !instruction) throw new Error('צריך הוראה לסוכן התכנון');
   const bl = await listBases();
   if (!bl?.success) throw new Error(bl?.error || 'לא הצלחנו לקרוא את הקמפיינים בחשבון');

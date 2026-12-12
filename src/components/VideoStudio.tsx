@@ -1,0 +1,197 @@
+// 🎬 The video studio for one video idea of the creative agent (Haim, 2026-12-12 — "we create it together:
+// plan the script and the words, with Nimrod and Michal from ElevenLabs"). Steps on one card: 1. the script
+// (every scene's narration, caption, what is shown, picture / clip, seconds — edit or "✨ שנה לפי הוראה"),
+// 2. the voice (נמרוד / מיכל first), 3. per scene "🔊 הקרא" + "🖼️ / 🎬 צור", 4. "🎞️ חבר לסרטון" in the browser
+// → watch → "⬆️ העלה לספריית מטא" → ready to add to the ad. Server: server/videoStudio.ts.
+import React, { useEffect, useRef, useState } from 'react';
+import { Loader2 } from 'lucide-react';
+import { composeVideo, loadAsset } from '../utils/videoCompose';
+import { uploadMedia } from '../utils/mediaUpload';
+
+const post = (url: string, body?: any, method = 'POST') => fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) }).then(r => r.json()).catch(() => ({ success: false, error: 'שגיאת רשת' }));
+
+function AssetMedia({ id, kind, className }: { id: string; kind: 'audio' | 'image' | 'video'; className?: string }) {
+  const [url, setUrl] = useState('');
+  useEffect(() => { let u = ''; loadAsset(id).then(b => { u = URL.createObjectURL(b); setUrl(u); }).catch(() => {}); return () => { if (u) URL.revokeObjectURL(u); }; }, [id]);
+  if (!url) return <span className="text-gray-400">טוען…</span>;
+  if (kind === 'audio') return <audio src={url} controls className={className || 'h-8 w-48'} />;
+  if (kind === 'video') return <video src={url} muted loop autoPlay playsInline className={className || 'h-32 rounded'} />;
+  return <img src={url} alt="" className={className || 'h-32 rounded'} />;
+}
+
+export default function VideoStudio({ jobId, idea, disabled, onOutput }: { jobId: number; idea: any; disabled: boolean; onOutput: (out: any) => void }) {
+  const base = `/api/agents/jobs/${jobId}/videos/${idea.id}`;
+  const [scenes, setScenes] = useState<any[]>(idea.scenes || []);
+  const [dirty, setDirty] = useState(false);
+  const [voices, setVoices] = useState<any[] | null>(null);
+  const [voiceErr, setVoiceErr] = useState('');
+  const [instruction, setInstruction] = useState('');
+  const [busy, setBusy] = useState('');
+  const [err, setErr] = useState('');
+  const [film, setFilm] = useState<{ blob: Blob; url: string } | null>(null);
+  const [pct, setPct] = useState(0);
+  const polling = useRef(false);
+
+  useEffect(() => { if (!dirty) setScenes(idea.scenes || []); }, [idea]);
+  useEffect(() => { fetch('/api/video-studio/voices').then(r => r.json()).then(d => d?.success ? setVoices(d.voices) : setVoiceErr(d?.error || 'שגיאה')).catch(() => setVoiceErr('שגיאת רשת')); }, []);
+
+  const apply = (d: any) => { if (d?.success) { onOutput(d.output); setDirty(false); } else setErr(d?.error || 'שגיאה'); return d; };
+  const run = async (label: string, fn: () => Promise<any>) => { setBusy(label); setErr(''); try { await fn(); } finally { setBusy(''); } };
+  const save = async () => { if (dirty) apply(await post(base, { scenes }, 'PUT')); };
+
+  const write = () => run(scenes.length ? 'משנה את התסריט…' : 'כותב תסריט…', async () => { apply(await post(`${base}/script`, { instruction, scenes: dirty ? scenes : undefined })); setInstruction(''); });
+  const setVoice = (v: any) => run('בוחר קול…', async () => { await save(); apply(await post(base, { voice: v }, 'PUT')); });
+  const voiceAll = () => run('מקריא…', async () => {
+    await save();
+    for (const s of scenes) if (s.line && !s.audio) { const d = apply(await post(`${base}/scenes/${s.id}/voice`)); if (!d?.success) break; }
+  });
+  const voiceOne = (sid: string) => run('מקריא…', async () => { await save(); apply(await post(`${base}/scenes/${sid}/voice`)); });
+  const visualOne = (s: any) => run(s.kind === 'video' ? 'מתחיל קליפ (1-3 דקות)…' : 'יוצר תמונה…', async () => { await save(); apply(await post(`${base}/scenes/${s.id}/visual`)); });
+
+  // clips in the making → poll every 10s
+  const generating = (idea.scenes || []).filter((s: any) => s.clip?.state === 'generating');
+  useEffect(() => {
+    if (!generating.length) return;
+    const t = setInterval(async () => {
+      if (polling.current) return; polling.current = true;
+      try { for (const s of generating) { const d = await post(`${base}/scenes/${s.id}/poll`); if (d?.success) onOutput(d.output); } } finally { polling.current = false; }
+    }, 10000);
+    return () => clearInterval(t);
+  }, [generating.map((s: any) => s.id).join()]);
+  // the uploaded video being processed by Meta
+  useEffect(() => {
+    if (idea.video?.state !== 'processing') return;
+    const t = setInterval(async () => { const d = await post(`${base}/poll`); if (d?.success) onOutput(d.output); }, 8000);
+    return () => clearInterval(t);
+  }, [idea.video?.state]);
+
+  const edit = (i: number, patch: any) => { setScenes(sc => sc.map((s, k) => (k === i ? { ...s, ...patch } : s))); setDirty(true); };
+  const move = (i: number, d: number) => { setScenes(sc => { const n = [...sc]; const j = i + d; if (j < 0 || j >= n.length) return sc; [n[i], n[j]] = [n[j], n[i]]; return n; }); setDirty(true); };
+  const ready = scenes.length > 0 && !dirty && scenes.every(s => s.audio && s.visualAsset);
+  const totalSec = scenes.reduce((a, s) => a + (Number(s.seconds) || 0), 0);
+
+  const join = () => run('מחבר את הסרטון - השאירו את הלשונית פתוחה וגלויה…', async () => {
+    setPct(0);
+    try {
+      const list = await Promise.all(scenes.map(async s => ({
+        kind: s.visualAsset.kind, visual: await loadAsset(s.visualAsset.assetId), audio: await loadAsset(s.audio.assetId),
+        seconds: Number(s.seconds) || 4, caption: idea.captions === false ? '' : s.caption,
+      })));
+      const blob = await composeVideo(list, idea.aspect === '16:9' ? '16:9' : '9:16', setPct);
+      if (film) URL.revokeObjectURL(film.url);
+      setFilm({ blob, url: URL.createObjectURL(blob) });
+    } catch (e: any) { setErr(e?.message || 'החיבור נכשל'); }
+  });
+  const upload = () => run('מעלה לספריית הסרטונים של מטא…', async () => {
+    if (!film) return;
+    const ext = film.blob.type.includes('mp4') ? 'mp4' : 'webm';
+    try {
+      const m = await uploadMedia(new File([film.blob], `${idea.title || 'video'}.${ext}`, { type: film.blob.type }), (p, st) => setBusy(st === 'processing' ? 'מטא מעבדת את הסרטון…' : `מעלה… ${p}%`));
+      if (m.type !== 'video') throw new Error('ההעלאה נכשלה');
+      apply(await post(`${base}/uploaded`, { videoId: m.id }));
+    } catch (e: any) { setErr(e?.message || 'ההעלאה נכשלה'); }
+  });
+
+  return (
+    <div className="border border-purple-200 bg-purple-50/40 rounded-lg p-3 space-y-3 text-xs">
+      <div>
+        <b className="text-sm">🎬 {idea.title}</b> <span className="bg-gray-100 rounded px-1.5">{idea.aspect}</span> <span className="text-gray-500">→ {idea.adName}</span>
+        {idea.hook && <p className="text-gray-600 mt-1"><b>שנייה ראשונה:</b> {idea.hook}</p>}
+        {idea.script && <p className="text-gray-600 whitespace-pre-wrap">{idea.script}</p>}
+      </div>
+
+      {/* the voice */}
+      <div className="space-y-1">
+        <b>🎙️ הקול</b>
+        {voiceErr && <p className="text-red-700">{voiceErr}</p>}
+        {!voices && !voiceErr && <p className="text-gray-500">טוען קולות מ-ElevenLabs…</p>}
+        {voices && (
+          <div className="flex flex-wrap gap-1.5 items-center">
+            {voices.filter(v => v.suggested).map(v => (
+              <button key={v.id} disabled={disabled || !!busy} onClick={() => setVoice(v)} className={`rounded-full px-3 py-1 border ${idea.voice?.name === v.name ? 'bg-purple-600 text-white border-purple-600' : 'bg-white border-gray-300'}`}>{v.name}{v.own ? '' : ' (מהספרייה)'}</button>
+            ))}
+            <select disabled={disabled || !!busy} value="" onChange={e => { const v = voices.find(x => x.id === e.target.value); if (v) setVoice(v); }} className="border border-gray-300 rounded px-1 py-0.5">
+              <option value="">קול אחר…</option>
+              {voices.filter(v => !v.suggested).map(v => <option key={v.id} value={v.id}>{v.name}</option>)}
+            </select>
+            {voices.some(v => v.suggested) ? null : <span className="text-amber-700">נמרוד ומיכל לא נמצאו בחשבון ElevenLabs - אפשר לבחור קול אחר</span>}
+            {voices.filter(v => v.suggested && v.preview).map(v => <span key={`p${v.id}`} className="flex items-center gap-1">{v.name}: <audio src={v.preview} controls className="h-6 w-32" /></span>)}
+          </div>
+        )}
+        {idea.voice && <p className="text-gray-600">נבחר: <b>{idea.voice.name}</b></p>}
+      </div>
+
+      {/* the script */}
+      <div className="space-y-2">
+        <div className="flex items-center justify-between"><b>📝 התסריט {scenes.length ? `(${scenes.length} סצנות, ~${totalSec} שניות)` : ''}</b>
+          <label className="flex items-center gap-1"><input type="checkbox" checked={idea.captions !== false} disabled={disabled || !!busy} onChange={async e => apply(await post(base, { captions: e.target.checked }, 'PUT'))} /> כתוביות על המסך</label>
+        </div>
+        {idea.notes && <p className="text-gray-600">💭 {idea.notes}</p>}
+        {scenes.map((s, i) => (
+          <div key={s.id} className="bg-white border border-gray-200 rounded p-2 space-y-1">
+            <div className="flex items-center gap-2">
+              <b>סצנה {i + 1}</b>
+              <select value={s.kind} disabled={disabled} onChange={e => edit(i, { kind: e.target.value })} className="border border-gray-300 rounded px-1">
+                <option value="image">🖼️ תמונת AI (זול)</option><option value="video">🎬 קליפ AI (כמה דולרים)</option>
+              </select>
+              <input type="number" min={2} max={8} value={s.seconds} disabled={disabled} onChange={e => edit(i, { seconds: Number(e.target.value) })} className="w-12 border border-gray-300 rounded px-1" /> שניות
+              <span className="mr-auto flex gap-1">
+                <button disabled={disabled} onClick={() => move(i, -1)}>▲</button><button disabled={disabled} onClick={() => move(i, 1)}>▼</button>
+                <button disabled={disabled} onClick={() => { setScenes(sc => sc.filter((_, k) => k !== i)); setDirty(true); }} className="text-red-600">🗑️</button>
+              </span>
+            </div>
+            <label className="block">🗣️ מה אומרים
+              <textarea value={s.line} disabled={disabled} onChange={e => edit(i, { line: e.target.value })} rows={2} className="w-full border border-gray-300 rounded p-1" />
+            </label>
+            <label className="block">💬 כתובית
+              <input value={s.caption || ''} disabled={disabled} onChange={e => edit(i, { caption: e.target.value })} className="w-full border border-gray-300 rounded p-1" />
+            </label>
+            <label className="block">👁️ מה רואים (באנגלית, להוראת ה-AI)
+              <textarea value={s.visual} disabled={disabled} onChange={e => edit(i, { visual: e.target.value })} rows={2} dir="ltr" className="w-full border border-gray-300 rounded p-1" />
+            </label>
+            {!dirty && (
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                {s.audio ? <AssetMedia id={s.audio.assetId} kind="audio" /> : null}
+                <button disabled={disabled || !!busy || !idea.voice} onClick={() => voiceOne(s.id)} className="bg-white border border-purple-300 rounded px-2 py-1">🔊 {s.audio ? 'הקרא שוב' : 'הקרא'}</button>
+                {s.visualAsset ? <AssetMedia id={s.visualAsset.assetId} kind={s.visualAsset.kind} /> : null}
+                {s.clip?.state === 'generating'
+                  ? <span className="flex items-center gap-1 text-purple-700"><Loader2 className="w-3 h-3 animate-spin" /> הקליפ בהכנה…</span>
+                  : <button disabled={disabled || !!busy} onClick={() => visualOne(s)} className="bg-white border border-purple-300 rounded px-2 py-1">{s.kind === 'video' ? '🎬' : '🖼️'} {s.visualAsset ? 'צור שוב' : 'צור'}</button>}
+                {s.clip?.state === 'failed' && <span className="text-red-700">{s.clip.error}</span>}
+              </div>
+            )}
+          </div>
+        ))}
+        {dirty && <button onClick={() => run('שומר…', save)} disabled={!!busy} className="bg-purple-600 text-white rounded px-3 py-1.5 font-bold">💾 שמור את השינויים</button>}
+        {!disabled && (
+          <div className="flex gap-2">
+            <input value={instruction} onChange={e => setInstruction(e.target.value)} placeholder={scenes.length ? 'מה לשנות? למשל "פתיחה עם שאלה", "קצר יותר", "להדגיש את המחיר"' : 'הנחיה לתסריט (לא חובה)'} className="flex-1 border border-gray-300 rounded p-1.5" />
+            <button onClick={write} disabled={!!busy} className="bg-purple-600 hover:bg-purple-700 text-white rounded px-3 py-1.5 font-bold">{scenes.length ? '✨ שנה לפי הוראה' : '✨ כתוב תסריט'}</button>
+          </div>
+        )}
+        {scenes.length > 0 && !dirty && idea.voice && scenes.some(s => s.line && !s.audio) && !disabled && <button onClick={voiceAll} disabled={!!busy} className="bg-white border border-purple-300 rounded px-3 py-1.5">🔊 הקרא את כל הסצנות</button>}
+      </div>
+
+      {busy && <p className="flex items-center gap-2 text-purple-800"><Loader2 className="w-4 h-4 animate-spin" /> {busy}{busy.startsWith('מחבר') ? ` ${pct}%` : ''}</p>}
+      {err && <p className="text-red-700 bg-red-50 rounded p-2">{err}</p>}
+
+      {/* join, watch, upload */}
+      {scenes.length > 0 && !disabled && (
+        <div className="border-t border-purple-200 pt-2 space-y-2">
+          {!ready && <p className="text-gray-500">כדי לחבר: לשמור, לבחור קול, להקריא כל סצנה וליצור לה תמונה / קליפ.</p>}
+          {ready && <button onClick={join} disabled={!!busy} className="bg-purple-700 hover:bg-purple-800 text-white rounded-lg px-4 py-2 font-bold">🎞️ {film ? 'חבר שוב' : 'חבר לסרטון'}</button>}
+          {film && (
+            <div className="space-y-2">
+              <video src={film.url} controls playsInline className="max-h-96 rounded border" />
+              {idea.video?.state === 'processing' ? <p className="text-purple-800">⏳ מטא מעבדת את הסרטון…</p>
+                : idea.video?.state === 'ready' ? null
+                : <button onClick={upload} disabled={!!busy} className="bg-[#075E54] text-white rounded-lg px-4 py-2 font-bold">⬆️ מאשר - העלה לספריית מטא</button>}
+            </div>
+          )}
+        </div>
+      )}
+      {idea.video?.state === 'ready' && <p className="text-green-800 bg-green-50 rounded p-2">✅ הסרטון בספריית מטא. סמנו אותו למטה ("להשתמש") כדי להוסיף אותו למודעה.</p>}
+      {idea.video?.state === 'failed' && <p className="text-red-700">{idea.video.error}</p>}
+    </div>
+  );
+}

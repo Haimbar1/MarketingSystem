@@ -2,6 +2,7 @@
 // existing campaigns, test plan) and up to 3 new campaigns — each with its base campaign and the
 // instruction for the builder (editable), "📝 בנה טיוטה" = the builder's draft, opened in the builder for
 // review and "אשר והעלה" (uploaded PAUSED). Server: server/campaignPlanner.ts.
+import ReusedBar from './ReusedBar';
 import React, { useEffect, useState } from 'react';
 import { Loader2 } from 'lucide-react';
 
@@ -39,6 +40,14 @@ export default function PlannerPanel({ start, onBack, onOpenCampaign, onOpenDraf
     })();
   }, []);
 
+  const fresh = async () => {
+    setBusy(start.weekReview ? 'קורא שוב ממטא את השבוע…' : 'מתכנן מחדש…'); setError('');
+    const d = start.weekReview ? await post('/api/analyst/week-review', { ...start.weekReview, fresh: true }) : await post('/api/agents/planner/start', { ...start, fresh: true });
+    if (!d?.success) { setError(d?.error || 'שגיאה'); setBusy(''); return; }
+    setJob(d.job); setBusy('');
+    if (d.job?.input?.weekReview && !d.job.output) await thinkWeek(d.job.id);
+  };
+
   const replan = async () => {
     const t = window.prompt('מה לשנות בתוכנית?');
     if (!t?.trim()) return;
@@ -75,6 +84,7 @@ export default function PlannerPanel({ start, onBack, onOpenCampaign, onOpenDraf
       <div className="p-4 space-y-4">
         {busy && <p className="text-sm text-gray-600 bg-gray-50 rounded-lg p-3 flex items-center gap-2"><Loader2 className="w-4 h-4 animate-spin" /> {busy}</p>}
         {error && <p className="text-sm text-red-700 bg-red-50 rounded-lg p-3">{error}</p>}
+        <ReusedBar job={job} what="התוכנית הוכנה" again="תכנן מחדש" onFresh={fresh} busy={!!busy} />
         {!busy && job?.input?.weekReview && !job.output && <button onClick={() => thinkWeek(job.id)} className="w-full bg-sky-600 hover:bg-sky-700 text-white font-bold rounded-lg py-2 text-sm">↻ לנסות שוב את הניתוח</button>}
         {job?.analyst && (
           <div className="text-xs bg-sky-50 border border-sky-200 rounded-lg p-2 space-y-1">
@@ -163,10 +173,10 @@ export default function PlannerPanel({ start, onBack, onOpenCampaign, onOpenDraf
 const ACTION_HE: Record<string, string> = {
   pause_campaign: '⏸️ עצירת קמפיין', activate_campaign: '▶️ הפעלת קמפיין', pause_adset: '⏸️ עצירת סט', activate_adset: '▶️ הפעלת סט',
   set_adset_daily_budget: '💰 תקציב סט', set_campaign_daily_budget: '💰 תקציב קמפיין', set_adset_age: '🎂 גיל', apply_value_rule_set: '⚖️ כללי ערך',
-  set_adset_places: '📍 מקומות', set_adset_genders: '🚻 מגדר', pause_ad: '⏸️ עצירת מודעה', activate_ad: '▶️ הפעלת מודעה',
+  set_adset_places: '📍 מקומות', set_adset_genders: '🚻 מגדר', set_adset_advantage_audience: '🎯 הרחבת קהל Advantage+', remove_audience_network: '🚫 הסרת Audience Network', pause_ad: '⏸️ עצירת מודעה', activate_ad: '▶️ הפעלת מודעה',
   ad_texts: '✍️ טקסטים למודעה', ad_media: '🎨 תמונות למודעה', manual: '💡 המלצה',
 };
-const DIRECT = ['pause_campaign', 'activate_campaign', 'pause_adset', 'activate_adset', 'set_adset_daily_budget', 'set_campaign_daily_budget', 'set_adset_age', 'apply_value_rule_set', 'set_adset_places', 'set_adset_genders', 'pause_ad', 'activate_ad'];
+const DIRECT = ['pause_campaign', 'activate_campaign', 'pause_adset', 'activate_adset', 'set_adset_daily_budget', 'set_campaign_daily_budget', 'set_adset_age', 'apply_value_rule_set', 'set_adset_places', 'set_adset_genders', 'set_adset_advantage_audience', 'remove_audience_network', 'pause_ad', 'activate_ad'];
 const GENDER_HE: Record<string, string> = { all: 'כולם', female: 'נשים', male: 'גברים' };
 
 function ChangeRow({ c, job, cur, rate, setJob, onOpenCampaign, onAgent }: any) {
@@ -177,7 +187,8 @@ function ChangeRow({ c, job, cur, rate, setJob, onOpenCampaign, onAgent }: any) 
   const detail = isBudget ? null
     : c.action === 'set_adset_age' ? `${c.params.ageMin}–${c.params.ageMax}`
     : c.action === 'set_adset_places' ? (c.params.places || []).map((p: any) => `${p.name}${p.radiusKm ? ` +${p.radiusKm} ק"מ` : ''}`).join(', ')
-    : c.action === 'set_adset_genders' ? GENDER_HE[c.params.genders] : c.params?.instruction || null;
+    : c.action === 'set_adset_genders' ? GENDER_HE[c.params.genders]
+    : c.action === 'set_adset_advantage_audience' ? (c.params.enabled ? 'להפעיל' : 'לבטל - רק הקהל שהוגדר') : c.params?.instruction || null;
 
   const exec = async () => {
     const msg = `לבצע עכשיו במטא: ${ACTION_HE[c.action]} — ${c.targetName || c.targetId}${isBudget ? ` ל-${budget} ${curHe} ליום` : detail ? ` (${detail})` : ''}?`;

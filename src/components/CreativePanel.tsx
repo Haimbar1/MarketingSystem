@@ -2,8 +2,145 @@
 // why), "🎨 צור תמונה" per concept (one AI picture at a time, straight into the ad account's library),
 // tick the pictures to use → added to the existing ad (default; Meta picks) or new PAUSED ads next to the old ones. Video ideas are a
 // written brief for shooting. Server: server/creativeAgent.ts.
+import ReusedBar from './ReusedBar';
 import React, { useEffect, useState } from 'react';
 import { Loader2 } from 'lucide-react';
+import VideoStudio from './VideoStudio';
+import { renderFormat } from '../utils/organicImage';
+import { uploadMedia } from '../utils/mediaUpload';
+
+const perfText = (p: any) => (p?.spendIls ? `₪${p.spendIls.toLocaleString('he-IL')} · ${p.leads} לידים${p.cplIls ? ` · ₪${p.cplIls} לליד` : ''}${p.active ? ` · פעילה ב-${p.active} מודעות` : ''}` : 'עוד לא רצה');
+const SRC: Record<string, string> = { ai: 'נוצרה ב-AI', resize: 'התאמת מידה', meta: 'רצה במודעות', upload: 'הועלתה' };
+
+// 🖼️ pictures from the gallery: the agent's picks (by fit and past results) + "בחר מהגלריה"
+function GalleryPicks({ job, picked, setPicked, disabled, onOutput }: { job: any; picked: Record<string, boolean>; setPicked: (f: (p: Record<string, boolean>) => Record<string, boolean>) => void; disabled: boolean; onOutput: (o: any) => void }) {
+  const [open, setOpen] = useState(false);
+  const [items, setItems] = useState<any[] | null>(null);
+  const [aspect, setAspect] = useState('');
+  const [adId, setAdId] = useState(job.input?.ads?.[0]?.adId || '');
+  const [err, setErr] = useState('');
+  const picks = job.output?.galleryPicks || [];
+  const ads = job.input?.ads || [];
+  const openPicker = async () => {
+    setOpen(true); setErr('');
+    if (!items) { const d = await fetch('/api/gallery').then(r => r.json()).catch(() => null); d?.success ? setItems(d.items) : setErr(d?.error || 'שגיאה'); }
+  };
+  const choose = async (hash: string) => {
+    const d = await post(`/api/agents/jobs/${job.id}/gallery-pick`, { hash, adId });
+    if (d?.success) { onOutput(d.output); setPicked(p => ({ ...p, [`gal:${hash}:${adId}`]: true })); } else setErr(d?.error || 'שגיאה');
+  };
+  if (!picks.length && disabled) return null;
+  return (
+    <div className="border border-amber-200 bg-amber-50/50 rounded-lg p-3 space-y-2 text-xs">
+      <div className="flex items-center justify-between">
+        <b className="text-sm">🖼️ מהגלריה</b>
+        {!disabled && <button onClick={() => (open ? setOpen(false) : openPicker())} className="bg-white border border-amber-300 rounded px-2 py-1">{open ? 'סגור' : '🖼️ בחר מהגלריה'}</button>}
+      </div>
+      {picks.length === 0 && <p className="text-gray-600">הסוכן לא מצא בגלריה תמונה שמתאימה לבקשה הזו - אפשר לבחור בעצמכם.</p>}
+      <div className="flex flex-wrap gap-2">
+        {picks.map((g: any) => {
+          const k = `gal:${g.hash}:${g.adId}`;
+          return (
+            <label key={k} className={`border-2 rounded-lg p-1 w-44 cursor-pointer bg-white ${picked[k] ? 'border-green-600' : 'border-transparent'}`}>
+              {g.url ? <img src={g.url} alt="" className="h-32 rounded mx-auto" /> : <div className="h-32 bg-gray-100 rounded" />}
+              <div className="mt-1 space-y-0.5">
+                <div><span className="bg-gray-100 rounded px-1">{g.aspect}</span> → {g.adName}</div>
+                <div className="text-gray-700">📊 {perfText(g.perf)}</div>
+                {g.why && <div className="text-gray-600">💭 {g.why}</div>}
+                <div className="flex items-center gap-1"><input type="checkbox" checked={!!picked[k]} disabled={disabled} onChange={e => setPicked(p => ({ ...p, [k]: e.target.checked }))} /> להשתמש</div>
+              </div>
+            </label>
+          );
+        })}
+      </div>
+      {open && (
+        <div className="bg-white border border-amber-200 rounded p-2 space-y-2">
+          <div className="flex flex-wrap gap-2 items-center">
+            <span>למודעה:</span>
+            <select value={adId} onChange={e => setAdId(e.target.value)} className="border border-gray-300 rounded px-1">{ads.map((a: any) => <option key={a.adId} value={a.adId}>{a.name}</option>)}</select>
+            <span>מידה:</span>
+            {['', '4:5', '9:16', '1:1', '1.91:1'].map(a => <button key={a} onClick={() => setAspect(a)} className={`rounded-full px-2 py-0.5 border ${aspect === a ? 'bg-amber-500 text-white border-amber-500' : 'border-gray-300'}`}>{a || 'הכל'}</button>)}
+          </div>
+          {!items && !err && <p className="text-gray-500 flex items-center gap-1"><Loader2 className="w-3 h-3 animate-spin" /> טוען את הגלריה והתוצאות…</p>}
+          {items && (
+            <div className="grid grid-cols-3 sm:grid-cols-4 gap-2 max-h-96 overflow-y-auto">
+              {items.filter(g => !aspect || g.aspect === aspect).map(g => (
+                <button key={g.hash} onClick={() => choose(g.hash)} className="border border-gray-200 rounded p-1 text-right hover:border-amber-500">
+                  {g.url ? <img src={g.url} alt="" className="h-24 w-full object-contain rounded" /> : <div className="h-24 bg-gray-100 rounded" />}
+                  <div className="truncate">{g.aspect} · {SRC[g.source] || g.source}</div>
+                  <div className="text-gray-600">{perfText(g.perf)}</div>
+                </button>
+              ))}
+              {items.length === 0 && <p className="text-gray-500 col-span-3">הגלריה ריקה עדיין - כל תמונה שתיווצר כאן תישמר בה.</p>}
+            </div>
+          )}
+          <p className="text-gray-500">לחיצה על תמונה מוסיפה אותה לרשימה למעלה, מסומנת לשימוש במודעה שנבחרה.</p>
+        </div>
+      )}
+      {err && <p className="text-red-700">{err}</p>}
+    </div>
+  );
+}
+
+// the page's own fetch carries the session; an <img src> wouldn't
+function SourceThumb({ hash }: { hash: string }) {
+  const [url, setUrl] = useState('');
+  useEffect(() => { let u = ''; fetch(`/api/agents/source-image/${hash}`).then(r => (r.ok ? r.blob() : null)).then(b => { if (b) { u = URL.createObjectURL(b); setUrl(u); } }).catch(() => {}); return () => { if (u) URL.revokeObjectURL(u); }; }, [hash]);
+  return url ? <img src={url} alt="" className="h-12 rounded border" /> : <span className="h-12 w-9 bg-gray-100 rounded inline-block" />;
+}
+
+// 📐 the sizes an ad lacks, made from its own pictures (no new picture needed)
+const SIZE: Record<string, [number, number]> = { '4:5': [1080, 1350], '9:16': [1080, 1920], '1:1': [1080, 1080] };
+function ResizeBox({ jobId, onOutput }: { jobId: number; onOutput: (o: any) => void }) {
+  const [ads, setAds] = useState<any[] | null>(null);
+  const [err, setErr] = useState('');
+  const [busy, setBusy] = useState('');
+  const load = () => fetch(`/api/agents/jobs/${jobId}/resize-sources`).then(r => r.json()).then(d => d?.success ? setAds(d.ads) : setErr(d?.error || 'שגיאה')).catch(() => setErr('שגיאת רשת'));
+  useEffect(() => { load(); }, [jobId]);
+  const make = async (ad: any, hash: string, aspect: string) => {
+    setBusy(`${ad.adId}:${aspect}`); setErr('');
+    try {
+      const blob = await fetch(`/api/agents/source-image/${hash}`).then(r => { if (!r.ok) throw new Error('לא הצלחתי לקרוא את התמונה הקיימת'); return r.blob(); });
+      const img = await createImageBitmap(blob);
+      const c = document.createElement('canvas'); c.width = img.width; c.height = img.height; c.getContext('2d')!.drawImage(img, 0, 0);
+      const el = new Image(); el.src = c.toDataURL('image/jpeg', 0.95); await el.decode();
+      const [w, h] = SIZE[aspect];
+      const out = await renderFormat(el, w, h, null);
+      const m = await uploadMedia(new File([out], `resize-${aspect.replace(':', 'x')}-${hash.slice(0, 6)}.jpg`, { type: 'image/jpeg' }), () => {});
+      if (m.type !== 'image') throw new Error('ההעלאה נכשלה');
+      const d = await post(`/api/agents/jobs/${jobId}/resized`, { adId: ad.adId, aspect, hash: m.hash, url: m.thumb.startsWith('blob:') ? null : m.thumb, fromHash: hash });
+      if (!d?.success) throw new Error(d?.error || 'שגיאה');
+      onOutput(d.output); load();
+    } catch (e: any) { setErr(e?.message || 'שגיאה'); }
+    setBusy('');
+  };
+  if (!ads) return err ? <p className="text-xs text-red-700">{err}</p> : null;
+  const need = ads.filter(a => a.missing.length && a.images.length);
+  if (!need.length) return null;
+  return (
+    <div className="border border-sky-200 bg-sky-50 rounded-lg p-3 space-y-2 text-xs">
+      <b className="text-sm">📐 מידות חסרות - התאמה מהתמונות הקיימות</b>
+      <p className="text-gray-600">לא צריך תמונה חדשה בשביל מידה: התמונה שכבר רצה נכנסת שלמה למידה החסרה (על רקע מטושטש שלה). אחר כך מסמנים אותה למטה ומוסיפים למודעה - מטא תציג אותה במיקום המתאים.</p>
+      {need.map(a => (
+        <div key={a.adId} className="bg-white rounded p-2 space-y-1">
+          <b>{a.adName}</b> <span className="text-gray-500">יש: {[...new Set(a.images.map((i: any) => i.aspect))].join(', ') || '—'} · חסר: {a.missing.join(', ')}</span>
+          {a.images.slice(0, 4).map((i: any) => (
+            <div key={i.hash} className="flex flex-wrap items-center gap-1.5">
+              <SourceThumb hash={i.hash} />
+              <span className="text-gray-500">{i.aspect}</span>
+              {a.missing.map((asp: string) => (
+                <button key={asp} disabled={!!busy} onClick={() => make(a, i.hash, asp)} className="bg-sky-600 hover:bg-sky-700 text-white rounded px-2 py-1 disabled:opacity-50 flex items-center gap-1">
+                  {busy === `${a.adId}:${asp}` && <Loader2 className="w-3 h-3 animate-spin" />}📐 {asp}
+                </button>
+              ))}
+            </div>
+          ))}
+        </div>
+      ))}
+      {err && <p className="text-red-700">{err}</p>}
+    </div>
+  );
+}
 
 const post = (url: string, body?: any) => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) }).then(r => r.json()).catch(() => ({ success: false, error: 'שגיאת רשת' }));
 
@@ -26,6 +163,13 @@ export default function CreativePanel({ start, onBack, onOpenCampaign }: { start
     })();
   }, []);
 
+  const fresh = async () => {
+    setBusy('מתכנן מחדש…'); setError(''); setPicked({}); setResult(null);
+    const d = await post('/api/agents/creative/start', { ...start, fresh: true });
+    if (d?.success) setJob(d.job); else setError(d?.error || 'שגיאה');
+    setBusy('');
+  };
+
   const generate = async (cid: string) => {
     setGenFor(cid); setError('');
     const c = job.output.concepts.find((x: any) => x.id === cid);
@@ -34,13 +178,17 @@ export default function CreativePanel({ start, onBack, onOpenCampaign }: { start
     setGenFor('');
   };
 
-  const items = () => (job?.output?.concepts || []).flatMap((c: any) => (c.images || []).filter((i: any) => picked[`${c.id}:${i.hash}`]).map((i: any) => ({ conceptId: c.id, hash: i.hash, adId: c.adId })));
+  const items = () => [
+    ...(job?.output?.concepts || []).flatMap((c: any) => (c.images || []).filter((i: any) => picked[`${c.id}:${i.hash}`]).map((i: any) => ({ conceptId: c.id, hash: i.hash, adId: c.adId }))),
+    ...(job?.output?.galleryPicks || []).filter((g: any) => picked[`gal:${g.hash}:${g.adId}`]).map((g: any) => ({ galleryHash: g.hash, adId: g.adId })),
+    ...(job?.output?.videoIdeas || []).filter((v: any) => v.video?.state === 'ready' && picked[`video:${v.id}`]).map((v: any) => ({ videoIdeaId: v.id, adId: v.adId })),
+  ];
 
   const apply = async () => {
     const list = items();
     if (!list.length) return;
     if (!window.confirm(mode === 'in_ad'
-      ? `${list.length} תמונות יתווספו למודעות הקיימות, ומטא תבחר מה להציג לכל אחד. המודעה חוזרת לבדיקה של מטא לזמן קצר. (במודעה שאי אפשר להוסיף לה - תיווצר מודעה חדשה מושהית.) להמשיך?`
+      ? `${list.length} תמונות / סרטונים יתווספו למודעות הקיימות, ומטא תבחר מה להציג לכל אחד. המודעה חוזרת לבדיקה של מטא לזמן קצר. (במודעה שאי אפשר להוסיף לה - תיווצר מודעה חדשה מושהית.) להמשיך?`
       : `ייווצרו ${list.length} מודעות חדשות, מושהות, לצד המודעות הקיימות. להמשיך?`)) return;
     setBusy('מעלה למטא…'); setError('');
     const d = await post(`/api/agents/jobs/${job.id}/apply-creative`, { items: list, mode });
@@ -65,6 +213,7 @@ export default function CreativePanel({ start, onBack, onOpenCampaign }: { start
       <div className="p-4 space-y-3">
         {busy && <p className="text-sm text-gray-600 bg-gray-50 rounded-lg p-3 flex items-center gap-2"><Loader2 className="w-4 h-4 animate-spin" /> {busy}</p>}
         {error && <p className="text-sm text-red-700 bg-red-50 rounded-lg p-3">{error}</p>}
+        <ReusedBar job={job} what="התכנון נעשה" again="תכנן מחדש" onFresh={fresh} busy={!!busy} />
         {job?.analyst && (
           <div className="text-xs bg-pink-50 border border-pink-200 rounded-lg p-2 space-y-1">
             <b>ההנחיה מהאנליסט: {job.analyst.title}</b>
@@ -73,13 +222,17 @@ export default function CreativePanel({ start, onBack, onOpenCampaign }: { start
         )}
         {out?.summary && <p className="text-sm text-gray-800">{out.summary}</p>}
 
+        {job && <GalleryPicks job={job} picked={picked} setPicked={setPicked} disabled={!!result || job.status !== 'draft'} onOutput={o => setJob((j: any) => ({ ...j, output: o }))} />}
+
+        {job?.status === 'draft' && !result && <ResizeBox jobId={job.id} onOutput={o => setJob((j: any) => ({ ...j, output: o }))} />}
+
         {(out?.concepts || []).map((c: any) => (
           <div key={c.id} className="border border-gray-200 rounded-lg p-3 space-y-2 text-xs">
             <div className="flex items-start justify-between gap-2">
               <div><b className="text-sm">{c.title}</b> <span className="bg-gray-100 rounded px-1.5">{c.aspect}</span> <span className="text-gray-500">→ {c.adName}</span></div>
             </div>
             {c.why && <p className="text-gray-600">💭 {c.why}</p>}
-            <textarea value={prompts[c.id] ?? c.prompt} onChange={e => setPrompts(p => ({ ...p, [c.id]: e.target.value }))} rows={3} dir="ltr" className="w-full border border-gray-300 rounded p-1.5 text-xs" disabled={!!result} />
+            {!c.resized && <textarea value={prompts[c.id] ?? c.prompt} onChange={e => setPrompts(p => ({ ...p, [c.id]: e.target.value }))} rows={3} dir="ltr" className="w-full border border-gray-300 rounded p-1.5 text-xs" disabled={!!result} />}
             <div className="flex flex-wrap gap-2 items-start">
               {(c.images || []).map((i: any) => {
                 const k = `${c.id}:${i.hash}`;
@@ -90,7 +243,7 @@ export default function CreativePanel({ start, onBack, onOpenCampaign }: { start
                   </label>
                 );
               })}
-              {!result && job.status === 'draft' && (c.images || []).length < 3 && (
+              {!result && job.status === 'draft' && !c.resized && (c.images || []).length < 3 && (
                 <button onClick={() => generate(c.id)} disabled={!!genFor} className="bg-pink-600 hover:bg-pink-700 text-white font-bold rounded-lg px-3 py-2 disabled:opacity-50 flex items-center gap-1">
                   {genFor === c.id ? <Loader2 className="w-4 h-4 animate-spin" /> : null}🎨 {(c.images || []).length ? 'עוד אפשרות' : 'צור תמונה'}
                 </button>
@@ -100,16 +253,19 @@ export default function CreativePanel({ start, onBack, onOpenCampaign }: { start
         ))}
 
         {out?.videoIdeas?.length > 0 && (
-          <div className="border border-gray-200 rounded-lg p-3 space-y-2 text-xs">
-            <b className="text-sm">🎬 רעיונות לסרטון (לצילום)</b>
-            {out.videoIdeas.map((v: any, i: number) => (
-              <div key={i} className="bg-gray-50 rounded p-2">
-                <b>{v.title}</b> · {v.aspect}{v.lengthSec ? ` · ${v.lengthSec} שניות` : ''}
-                <p><b>שנייה ראשונה:</b> {v.hook}</p>
-                <p className="whitespace-pre-wrap">{v.script}</p>
+          <div className="space-y-2">
+            <b className="text-sm">🎬 סרטונים - בונים יחד: תסריט, קריינות ותמונות</b>
+            {out.videoIdeas.map((v: any) => (
+              <div key={v.id} className="space-y-1">
+                <VideoStudio jobId={job.id} idea={v} disabled={!!result || job.status !== 'draft'} onOutput={o => setJob((j: any) => ({ ...j, output: o }))} />
+                {v.video?.state === 'ready' && !result && (
+                  <label className={`flex items-center gap-2 text-xs border-2 rounded-lg p-1.5 w-fit cursor-pointer ${picked[`video:${v.id}`] ? 'border-green-600' : 'border-transparent'}`}>
+                    {v.video.thumb && <img src={v.video.thumb} alt="" className="h-16 rounded" />}
+                    <input type="checkbox" checked={!!picked[`video:${v.id}`]} onChange={e => setPicked(p => ({ ...p, [`video:${v.id}`]: e.target.checked }))} /> להשתמש בסרטון במודעה "{v.adName}"
+                  </label>
+                )}
               </div>
             ))}
-            <p className="text-gray-500">סרטון מוכן מעלים למודעה דרך "🖼️ מדיה" בקמפיין.</p>
           </div>
         )}
 
@@ -130,7 +286,7 @@ export default function CreativePanel({ start, onBack, onOpenCampaign }: { start
             <b className="text-sm">תוצאה</b>
             {(result.results || []).map((r: any, i: number) => (
               <div key={i} className={`rounded p-2 ${r.ok ? 'bg-green-50' : 'bg-red-50'}`}>
-                {r.ok ? '✅' : '❌'} {r.name}: {r.ok ? (r.inAd ? 'התמונה נוספה למודעה (חוזרת לבדיקה קצרה של מטא)' : 'נוצרה מודעה חדשה מושהית') : r.error}
+                {r.ok ? '✅' : '❌'} {r.name}{r.conceptId?.startsWith?.('g:') ? ' (מהגלריה)' : r.videoIdeaId ? ' (סרטון)' : ''}: {r.ok ? (r.inAd ? 'התמונה נוספה למודעה (חוזרת לבדיקה קצרה של מטא)' : 'נוצרה מודעה חדשה מושהית') : r.error}
                 {r.note && <div className="text-amber-700">{r.note}</div>}
                 {r.ok && r.newAdId && <button onClick={() => activate(r.newAdId)} className="mr-2 bg-green-600 text-white rounded px-2 py-0.5">▶️ להפעיל</button>}
               </div>

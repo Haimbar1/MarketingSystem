@@ -16,6 +16,8 @@ const OPTIONS: Opt[] = [
   { id: 'set_adset_age', label: '🎂 טווח גיל', level: 'adset' },
   { id: 'set_adset_genders', label: '🚻 מגדר', level: 'adset' },
   { id: 'set_adset_places', label: '📍 מיקומים ורדיוס', level: 'adset' },
+  { id: 'set_adset_advantage_audience', label: '🎯 לבטל / להפעיל הרחבת קהל Advantage+', level: 'adset' },
+  { id: 'remove_audience_network', label: '🚫 להוריד את Audience Network', level: 'adset' },
   { id: 'apply_value_rule_set', label: '⚖️ כללי ערך למיקומי מודעה', level: 'adset' },
   { id: 'pause_adset', label: '⏸️ לעצור סט', level: 'adset' },
   { id: 'activate_adset', label: '▶️ להפעיל סט', level: 'adset' },
@@ -48,6 +50,7 @@ export default function ManualChangePanel({ rep, onChanged, onAgent }: {
   const [ageMin, setAgeMin] = useState('');
   const [ageMax, setAgeMax] = useState('');
   const [genders, setGenders] = useState('all');
+  const [advOn, setAdvOn] = useState(false);
   const [places, setPlaces] = useState('');
   const [rule, setRule] = useState('');
   const [instruction, setInstruction] = useState('');
@@ -85,10 +88,11 @@ export default function ManualChangePanel({ rep, onChanged, onAgent }: {
     if (action === 'set_adset_genders') params.genders = genders;
     if (action === 'set_adset_places') params.places = places.split('\n').map(l => l.trim()).filter(Boolean).map(l => { const [name, r] = l.split(/[,،]/); return { name: name.trim(), radiusKm: r && Number(r.trim()) ? Number(r.trim()) : null }; });
     if (action === 'apply_value_rule_set') params.valueRuleSetId = rule;
+    if (action === 'set_adset_advantage_audience') params.enabled = advOn;
     return { action, campaignId: campId, targetId, targetIds: [targetId], targetName: target?.name || '', params, what: ACTION_HE[action] };
-  }, [action, campId, targetId, budget, ageMin, ageMax, genders, places, rule, target]);
+  }, [action, campId, targetId, budget, ageMin, ageMax, genders, places, rule, target, advOn]);
   // any edit means the opinion was about something else
-  useEffect(() => { setOpinion(null); }, [budget, ageMin, ageMax, genders, places, rule, note]);
+  useEffect(() => { setOpinion(null); }, [budget, ageMin, ageMax, genders, places, rule, note, advOn]);
 
   const incomplete = !targetId
     || (/daily_budget/.test(action) && !(Number(budget) > 0))
@@ -164,6 +168,20 @@ export default function ManualChangePanel({ rep, onChanged, onAgent }: {
         {action === 'set_adset_genders' && (
           <div className="text-xs text-gray-600">מגדר
             <div className="flex gap-3 mt-1 text-sm">{[['all', 'כולם'], ['female', 'נשים'], ['male', 'גברים']].map(([v, l]) => <label key={v} className="flex items-center gap-1"><input type="radio" checked={genders === v} onChange={() => setGenders(v)} /> {l}</label>)}</div>
+          </div>
+        )}
+        {action === 'set_adset_advantage_audience' && (
+          <div className="text-xs text-gray-600">הרחבת קהל Advantage+ (מטא מראה את המודעה גם מחוץ לגיל / לקהל שהגדרתם)
+            <div className="flex gap-3 mt-1 text-sm">
+              <label className="flex items-center gap-1"><input type="radio" checked={!advOn} onChange={() => setAdvOn(false)} /> לבטל - רק הקהל שהוגדר</label>
+              <label className="flex items-center gap-1"><input type="radio" checked={advOn} onChange={() => setAdvOn(true)} /> להפעיל</label>
+            </div>
+            {tg ? <span className="text-gray-500">היום: {tg.advantageAudience === 1 ? 'מופעלת' : tg.advantageAudience === 0 ? 'כבויה' : 'לא ידוע'}</span> : null}
+          </div>
+        )}
+        {action === 'remove_audience_network' && (
+          <div className="text-xs text-gray-600">המודעות לא יוצגו יותר באפליקציות ובאתרים של Audience Network (פייסבוק, אינסטגרם ומסנג'ר נשארים).
+            {tg?.placements ? <div className="text-gray-500">היום: {tg.placements === 'advantage+' ? 'מיקומים אוטומטיים (כולל Audience Network)' : (tg.placements.platforms || []).join(', ')}</div> : null}
           </div>
         )}
         {action === 'set_adset_places' && (

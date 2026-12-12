@@ -21,6 +21,8 @@ import { registerSwitcherRoutes } from './server/switcher.js';
 import { registerAnalystCron, registerAnalystRoutes } from './server/analyst.js';
 import { registerCopywriterRoutes } from './server/copywriter.js';
 import { registerCreativeRoutes } from './server/creativeAgent.js';
+import { registerVideoStudioRoutes } from './server/videoStudio.js';
+import { registerGalleryRoutes } from './server/gallery.js';
 import { registerPlannerRoutes } from './server/campaignPlanner.js';
 import { registerWeekReviewRoutes } from './server/weekReview.js';
 
@@ -84,6 +86,8 @@ export async function createApp({ serveFrontend }: { serveFrontend: boolean }) {
   registerCopywriterRoutes(app);
   // 🎨 the creative agent: picture concepts → AI pictures in the right sizes → new paused ads
   registerCreativeRoutes(app);
+  registerVideoStudioRoutes(app);
+  registerGalleryRoutes(app);
   registerPlannerRoutes(app);
   registerWeekReviewRoutes(app);
   // The business's brand - shared by the organic posts and the paid campaigns.

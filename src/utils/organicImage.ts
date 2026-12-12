@@ -53,7 +53,7 @@ export const FORMATS = [
 const loadImg = (src: string) => new Promise<HTMLImageElement>((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = () => rej(new Error('לא הצלחתי לקרוא את התמונה')); i.src = src; });
 
 // The whole picture, centred on a blurred copy of itself at the format's shape, the logo in the corner.
-async function renderFormat(src: HTMLImageElement, w: number, h: number, logo: HTMLImageElement | null): Promise<Blob> {
+export async function renderFormat(src: HTMLImageElement, w: number, h: number, logo: HTMLImageElement | null): Promise<Blob> {
   const c = document.createElement('canvas'); c.width = w; c.height = h;
   const ctx = c.getContext('2d')!;
   const cover = Math.max(w / src.width, h / src.height);

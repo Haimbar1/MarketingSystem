@@ -87,7 +87,7 @@ const aspect = (w: number, h: number) => {
   return Math.abs(best[1] - r) < 0.04 ? best[0] : `${round(r, 2)}:1`;
 };
 
-function creativeParts(c: any) {
+export function creativeParts(c: any) {
   const afs = c?.asset_feed_spec, oss = c?.object_story_spec || {};
   const ld = oss.link_data || {}, vd = oss.video_data || {};
   const texts = (arr: any[] | undefined) => (arr || []).map((x: any) => String(x?.text || '')).filter(Boolean);
@@ -292,7 +292,7 @@ const SYSTEM_BASE = `אתה האנליסט הבכיר של הקמפיינים ה
 - להציע 8-14 הצעות כשיש נתונים - מגוונות, לא רק טקסטים ותמונות. הצעה עמוקה = מה בדיוק, על מה, באיזה ערך, ולמה לפי המספרים.
 - לכל הצעה לדרג: impact = חשיבות 1-5 (5 = ישפיע הכי הרבה על עלות לתור / מספר התורים), risk = הסיכון: "low" (קל לבטל, לא נוגע במה שעובד), "medium", "high" (נוגע בסט / מודעה שמביאים תורים, מאפס למידה, שינוי גדול בתקציב), riskWhy = משפט אחד למה, expected = מה צפוי לקרות ובאיזה טווח זמן.
 - הצעה שאפשר לבצע ישירות - להוסיף change עם action מהרשימה, ומזהים אמיתיים מהנתונים בלבד (התקציב במטבע החשבון, עד ±50% מהקיים):
-  pause_campaign / activate_campaign, pause_adset / activate_adset, pause_ad / activate_ad (targetId), set_adset_daily_budget { dailyBudget } / set_campaign_daily_budget { dailyBudget }, set_adset_age { ageMin, ageMax } (18-65; עם Advantage+ מינימום עד 25), set_adset_genders { genders: "all" | "female" | "male" }, set_adset_places { places: [{ name: "יישוב בעברית", radiusKm }] } (מחליף את המקומות של הסט), apply_value_rule_set { valueRuleSetId }.
+  pause_campaign / activate_campaign, pause_adset / activate_adset, pause_ad / activate_ad (targetId), set_adset_daily_budget { dailyBudget } / set_campaign_daily_budget { dailyBudget }, set_adset_age { ageMin, ageMax } (18-65; עם Advantage+ מינימום עד 25), set_adset_genders { genders: "all" | "female" | "male" }, set_adset_advantage_audience { enabled: false | true } (הרחבת קהל Advantage+: false = לנעול על הגיל / הקהל שהוגדרו; true דורש גיל מינימום עד 25), remove_audience_network (להוריד את מיקומי Audience Network מהסט), set_adset_places { places: [{ name: "יישוב בעברית", radiusKm }] } (מחליף את המקומות של הסט), apply_value_rule_set { valueRuleSetId }.
   הצעה של טקסטים / מדיה / קמפיין חדש - בלי change (היא עוברת לסוכן).
 - **שינוי ולא חדש - בכל מקום**: גיל, מגדר, מקומות / רדיוס, תקציב, כללי ערך, עצירה / הפעלה - תמיד שינוי בסט / במודעה הקיימים, עם change על הסט עצמו (למשל להרחיב את הגיל = set_adset_age על הסט הקיים). לא להציע לשכפל סט, "סט מקביל" או סט / קמפיין חדש בשביל שינוי כזה. קמפיין חדש רק כשאי אפשר בשום שינוי בקיים (למשל סוג אחר: וואטסאפ במקום טופס לידים), וגם אז לכתוב במפורש "קמפיין חדש".
 - brief קצר ומעשי (עד 4 משפטים), why עם המספרים (עד 2 משפטים).
@@ -484,6 +484,8 @@ function currentOf(camp: any, setup: any, ch: any) {
     case 'set_adset_daily_budget': return { dailyBudget: set?.dailyBudget ?? null, adset: set?.name };
     case 'set_adset_age': return { age: tg?.age, advantageAudience: tg?.advantageAudience, adset: set?.name };
     case 'set_adset_genders': return { genders: tg?.genders, adset: set?.name };
+    case 'set_adset_advantage_audience': return { advantageAudience: tg?.advantageAudience, age: tg?.age, adset: set?.name };
+    case 'remove_audience_network': return { placements: tg?.placements ?? tg?.publisherPlatforms ?? null, adset: set?.name };
     case 'set_adset_places': return { places: tg?.places, adset: set?.name };
     case 'apply_value_rule_set': return { valueRuleSet: set?.valueRuleSet ?? null, adset: set?.name };
     default: return { status: (set || ad || camp)?.status, name: (set || ad || camp)?.name };

@@ -45,7 +45,7 @@ const SYSTEM = `אתה מנהל קמפיינים בכיר של Meta (פייסב�
 2. sinceThen: מה השתנה מאז, לפי activityLog ולפי ההשוואה (מודעות שנעצרו / נמחקו / חדשות, שינויי תקציב, קהל, מיקומים) - עם תאריכים.
 3. why: הסיבות הסבירות לשבוע הטוב, מהחזקה לחלשה, ומה הביטחון שלך בכל אחת. לומר בכנות כשזה כנראה עונה / חג / מבצע / קהל שעוד לא התעייף - דברים שחזרה להגדרות לא תחזיר.
 4. changes: מה לשנות כדי לחזור להגדרות של אז, כל שינוי עם action מהרשימה ומזהים אמיתיים בלבד:
-   activate_ad / pause_ad, activate_adset / pause_adset, activate_campaign / pause_campaign (targetId), set_adset_daily_budget { dailyBudget } / set_campaign_daily_budget { dailyBudget } - במטבע החשבון, עד ±50% מהקיים בבת אחת (אם הפער גדול - לחזור בשלבים ולומר), set_adset_age { ageMin, ageMax }, set_adset_genders { genders: "all" | "female" | "male" }, set_adset_places { places: [{ name: "יישוב בעברית", radiusKm }] }, apply_value_rule_set { valueRuleSetId },
+   activate_ad / pause_ad, activate_adset / pause_adset, activate_campaign / pause_campaign (targetId), set_adset_daily_budget { dailyBudget } / set_campaign_daily_budget { dailyBudget } - במטבע החשבון, עד ±50% מהקיים בבת אחת (אם הפער גדול - לחזור בשלבים ולומר), set_adset_age { ageMin, ageMax }, set_adset_genders { genders: "all" | "female" | "male" }, set_adset_advantage_audience { enabled: false | true } (הרחבת קהל Advantage+: false = לנעול על הגיל / הקהל שהוגדרו; true דורש גיל מינימום עד 25), remove_audience_network (להוריד את מיקומי Audience Network מהסט), set_adset_places { places: [{ name: "יישוב בעברית", radiusKm }] }, apply_value_rule_set { valueRuleSetId },
    ad_texts { instruction } / ad_media { instruction } - כשהמודעה של אז לא קיימת יותר ורוצים טקסט / תמונה כמו שלה (targetIds = מודעות קיימות לשנות),
    manual - כל דבר אחר (מיקומי מודעה, מטרת אופטימיזציה, קהל מותאם) - הסבר איך לעשות.
    מודעה שנמחקה / הועברה לארכיון אי אפשר להפעיל שוב - אז ad_texts / ad_media או קמפיין חדש.
@@ -92,6 +92,17 @@ export async function startWeekReview(b: any) {
   const creds = await adsCredsForCurrentBusiness();
   if (!creds) throw new Error('חסר טוקן פרסום של פייסבוק בפורטל');
   const campaignId = digits(b?.campaignId) || null;
+  // the same week checked in the last 12h → that check (Haim: don't plan again unless asked)
+  {
+    const p0 = await ensureJobs();
+    const cond = `tenant_id = $1 AND agent = 'campaign_planner' AND input->'weekReview'->>'since' = $2 AND input->'weekReview'->>'until' = $3 AND COALESCE(input->'weekReview'->>'campaignId', '') = $4 AND created_at > now() - interval '12 hours'`;
+    const args = [currentTenant(), since, until, campaignId || ''];
+    if (b?.fresh) await p0.query(`UPDATE mk_agent_jobs SET status = 'discarded' WHERE status = 'draft' AND ${cond}`, args);
+    else {
+      const old = (await p0.query(`SELECT * FROM mk_agent_jobs WHERE status <> 'discarded' AND ${cond} ORDER BY id DESC LIMIT 1`, args)).rows[0];
+      if (old) return { ...jobOut(old), reused: true };
+    }
+  }
   const today = israelToday();
   const now = { since: shiftDay(today, -13), until: today };
   const week = { since, until };

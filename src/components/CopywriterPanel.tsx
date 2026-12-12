@@ -1,6 +1,7 @@
 // ✍️ The copywriter agent's screen (Haim, 2026-12-11): what it wrote per ad next to what the ad says now,
 // everything editable, "✍️ כתוב שוב" with an instruction, then "✅ אשר והעלה" - as new PAUSED ads next to
 // the old ones (an A/B test, recommended) or swapped into the ads. Server: server/copywriter.ts.
+import ReusedBar from './ReusedBar';
 import React, { useEffect, useState } from 'react';
 import { Loader2 } from 'lucide-react';
 
@@ -51,6 +52,13 @@ export default function CopywriterPanel({ start, onBack, onOpenCampaign }: { sta
     })();
   }, []);
 
+  const fresh = async () => {
+    setBusy('כותב מחדש…'); setError('');
+    const d = await post('/api/agents/copywriter/start', { ...start, fresh: true });
+    if (d?.success) take(d.job); else setError(d?.error || 'שגיאה');
+    setBusy('');
+  };
+
   const rewrite = async () => {
     setBusy('כותב שוב…'); setError('');
     const d = await post(`/api/agents/jobs/${job.id}/rewrite`, { instruction: again });
@@ -88,6 +96,7 @@ export default function CopywriterPanel({ start, onBack, onOpenCampaign }: { sta
       <div className="p-4 space-y-3">
         {busy && <p className="text-sm text-gray-600 bg-gray-50 rounded-lg p-3 flex items-center gap-2"><Loader2 className="w-4 h-4 animate-spin" /> {busy}</p>}
         {error && <p className="text-sm text-red-700 bg-red-50 rounded-lg p-3">{error}</p>}
+        <ReusedBar job={job} what="הטקסטים נכתבו" again="כתוב מחדש" onFresh={fresh} busy={!!busy} />
 
         {job?.analyst && (
           <div className="text-xs bg-purple-50 border border-purple-200 rounded-lg p-2 space-y-1">

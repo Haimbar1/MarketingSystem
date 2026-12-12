@@ -156,7 +156,7 @@ export function registerAdEditRoutes(app: express.Express) {
 
 // one or more ad sets' places / gender written in place (logged `set_targeting`, undoable) — shared by
 // "📍 מיקום ומגדר" and the campaign planner agent
-export async function editAdsetsTargeting(p: any, creds: { token: string; accountId: string }, campaignId: string, ids: string[], places: Place[] | null, genders: 'all' | 'female' | 'male' | null) {
+export async function editAdsetsTargeting(p: any, creds: { token: string; accountId: string }, campaignId: string, ids: string[], places: Place[] | null, genders: 'all' | 'female' | 'male' | null, opts: { advantageAudience?: boolean; dropAudienceNetwork?: boolean } = {}) {
       const results: any[] = [];
       for (const id of ids) {
         const st = await gget(id, creds.token, { fields: 'id,name,campaign_id,account_id,targeting' });
@@ -176,9 +176,24 @@ export async function editAdsetsTargeting(p: any, creds: { token: string; accoun
           delete t.excluded_geo_locations;
         }
         if (genders === 'female') t.genders = [2]; else if (genders === 'male') t.genders = [1]; else if (genders === 'all') delete t.genders;
+        // Advantage+ audience (Haim, 2026-12-12 — "cancel the expansion" was advice only): off = Meta keeps to the
+        // set's age / audience; Meta refuses age_range (its suggested age) without it. On needs a minimum age ≤ 25.
+        if (opts.advantageAudience === false) { t.targeting_automation = { ...(t.targeting_automation || {}), advantage_audience: 0 }; delete t.age_range; }
+        if (opts.advantageAudience === true) {
+          if ((Number(t.age_min) || 18) > 25) { results.push({ id, name, ok: false, error: `עם הרחבת Advantage+ גיל המינימום חייב להיות עד 25 (עכשיו ${t.age_min})` }); continue; }
+          t.targeting_automation = { ...(t.targeting_automation || {}), advantage_audience: 1 };
+        }
+        // remove Audience Network: automatic placements (no list) become every platform but it
+        if (opts.dropAudienceNetwork) {
+          const plats: string[] = Array.isArray(t.publisher_platforms) ? t.publisher_platforms : ['facebook', 'instagram', 'messenger', 'audience_network'];
+          if (!plats.includes('audience_network')) { results.push({ id, name, ok: true, note: 'Audience Network כבר לא במיקומים' }); continue; }
+          t.publisher_platforms = plats.filter(x => x !== 'audience_network');
+          delete t.audience_network_positions;
+          if (!t.publisher_platforms.length) { results.push({ id, name, ok: false, error: 'לא יישאר אף מיקום' }); continue; }
+        }
         const w = await gpost(id, creds.token, { targeting: JSON.stringify(t) });
         const ok = w.ok && w.data?.success !== false;
-        const what = [places ? 'מיקום' : '', genders ? 'מגדר' : ''].filter(Boolean).join(' ו');
+        const what = [places ? 'מיקום' : '', genders ? 'מגדר' : '', opts.advantageAudience === false ? 'ביטול הרחבת Advantage+' : opts.advantageAudience ? 'הפעלת הרחבת Advantage+' : '', opts.dropAudienceNetwork ? 'הסרת Audience Network' : ''].filter(Boolean).join(' ו');
         await log(p, campaignId, 'adset', id, name, 'set_targeting', `שינוי ${what} בסט`, { targeting: before }, { targeting: t }, ok, ok ? null : metaErr(w.data));
         results.push({ id, name, ok, error: ok ? undefined : metaErr(w.data) });
       }
