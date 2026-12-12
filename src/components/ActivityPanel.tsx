@@ -48,8 +48,15 @@ export default function ActivityPanel({ campaignId, currency = '', campaignName 
     setMsg(m => ({ ...m, [f.key]: d?.success ? '✅ בוצע' : `❌ ${errText(d?.error)}` }));
     load();
   };
+  const hide = async (f: any) => {
+    if (!window.confirm('להוריד מהרשימה? (לא ינסה שוב, ושום דבר לא משתנה במטא)')) return;
+    await post('/api/activity/hide', { key: f.key });
+    load();
+  };
   const undo = async (c: any) => {
-    if (!window.confirm(`לבטל את השינוי "${c.title}"? הערך הקודם ייכתב חזרה במטא.`)) return;
+    // a swap of an ad's creative: undoing it also undoes the swaps of that ad after it (back to how it was before)
+    const later = c.action === 'replace_creative' ? (data?.changes || []).filter(x => x.action === 'replace_creative' && x.object_id === c.object_id && x.status === 'done' && !x.undone_at && !x.undo_of && x.done_at >= c.done_at).length : 1;
+    if (!window.confirm(later > 1 ? `להחזיר את המודעה "${c.object_name}" למה שהייתה לפני השינוי הזה? זה מבטל ${later} החלפות שנעשו בה מאז (התמונות / הכרטיסים שנוספו יוסרו). המודעה חוזרת לבדיקה קצרה של מטא.` : `לבטל את השינוי "${c.title}"? הערך הקודם ייכתב חזרה במטא.`)) return;
     setBusy(`u${c.id}`);
     const d = await post(`/api/meta-ads/changes/${c.id}/undo`);
     setBusy('');
@@ -80,9 +87,12 @@ export default function ActivityPanel({ campaignId, currency = '', campaignName 
               {f.what && <div className="text-gray-600">{f.what}</div>}
               <div className="text-red-700">סיבה: {errText(f.error)}</div>
               {msg[f.key] && <div className={msg[f.key].startsWith('✅') ? 'text-green-700 font-bold' : 'text-red-700 font-bold'}>{msg[f.key]}</div>}
-              <button onClick={() => retry(f)} disabled={!!busy} className="bg-amber-600 hover:bg-amber-700 text-white font-bold rounded-lg px-3 py-1.5 disabled:opacity-50 flex items-center gap-1">
-                {busy === f.key && <Loader2 className="w-3.5 h-3.5 animate-spin" />}🔁 נסה שוב
-              </button>
+              <div className="flex flex-wrap gap-2">
+                <button onClick={() => retry(f)} disabled={!!busy} className="bg-amber-600 hover:bg-amber-700 text-white font-bold rounded-lg px-3 py-1.5 disabled:opacity-50 flex items-center gap-1">
+                  {busy === f.key && <Loader2 className="w-3.5 h-3.5 animate-spin" />}🔁 נסה שוב
+                </button>
+                <button onClick={() => hide(f)} disabled={!!busy} className="border border-gray-300 bg-white text-gray-700 rounded-lg px-3 py-1.5 hover:bg-gray-50">✖️ לא לנסות שוב</button>
+              </div>
             </div>
           ))}
         </div>
@@ -110,7 +120,7 @@ export default function ActivityPanel({ campaignId, currency = '', campaignName 
               <div className="flex flex-wrap items-center gap-2 text-gray-500">
                 <span>{when(c.done_at)} · {c.done_by}</span>
                 {c.undone_at && <span>· בוטל {when(c.undone_at)}</span>}
-                {canUndo && <button onClick={() => undo(c)} disabled={!!busy} className="text-blue-700 hover:underline disabled:opacity-50">{busy === `u${c.id}` ? 'מבטל…' : '↩️ בטל'}</button>}
+                {canUndo && <button onClick={() => undo(c)} disabled={!!busy} className="text-blue-700 font-bold hover:underline disabled:opacity-50">{busy === `u${c.id}` ? 'מבטל…' : c.action === 'replace_creative' ? '↩️ החזר את המודעה למה שהייתה לפני זה' : '↩️ בטל'}</button>}
               </div>
             </div>
           );

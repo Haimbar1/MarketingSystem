@@ -233,6 +233,8 @@ async function resizeSources(jobId: number) {
   const out: any[] = [];
   for (const ad of (row.input?.ads || []).slice(0, 6)) {
     const r = await gget(ad.adId, creds.token, { fields: 'creative{object_story_spec,asset_feed_spec}' });
+    // a carousel isn't resized into: its pictures are cards, a new size would become another card
+    if (r.data?.creative?.object_story_spec?.link_data?.child_attachments?.length || ad.kind === 'carousel') { out.push({ adId: ad.adId, adName: ad.name, kind: 'carousel', images: [], missing: [] }); continue; }
     const parts = creativeParts(r.data?.creative || {});
     const hashes = [...parts.imageHashes].slice(0, 10);
     let images: any[] = [];
@@ -410,7 +412,8 @@ async function runApply(claim: any, rawItems: any[], wantInAd: boolean): Promise
       const vad0 = ads.get(String(it?.adId || vIdea?.adId));
       const vad = vad0 ? await liveOf(vad0) : vad0;
       if (!vIdea || vIdea.video?.state !== 'ready' || !vad) { results.push({ ok: false, error: 'הסרטון לא מוכן או מודעה לא מוכרת', videoIdeaId: it.videoIdeaId, item: it }); continue; }
-      const canAdd = !vad.placementRules && (vad.kind === 'flexible' || vad.kind === 'carousel');
+      if (vad.kind === 'carousel') { results.push({ ok: false, skipped: true, name: vad.name, videoIdeaId: vIdea.id, adId: vad.adId, item: it, error: 'מודעת קרוסלה - הסוכן לא מוסיף אליה כרטיסים' }); continue; }
+      const canAdd = !vad.placementRules && vad.kind === 'flexible';
       const inAd = wantInAd && canAdd;
       const target = vad.kind === 'carousel' ? { kind: 'card', action: 'add' } : vad.kind === 'flexible' && !vad.placementRules ? { kind: 'feed', action: 'add' } : {};
       const note = wantInAd && !canAdd ? (vad.placementRules ? 'במודעה יש התאמה לפי מיקום - נוצרה מודעה חדשה מושהית (בלי ההתאמה, מטא בוחרת מה להציג)' : 'מודעה של תמונה / סרטון יחיד - אי אפשר להוסיף לה סרטון, לכן נוצרה מודעה חדשה') : undefined;
@@ -423,6 +426,9 @@ async function runApply(claim: any, rawItems: any[], wantInAd: boolean): Promise
     const ad0 = ads.get(String(it?.adId || concept?.adId));
     const ad = ad0 ? await liveOf(ad0) : ad0;
     if (!concept || !image || !ad) { results.push({ ok: false, error: 'תמונה או מודעה לא מוכרות', conceptId: it?.conceptId, item: it }); continue; }
+    // a carousel is never changed by the creative agent (Haim, 2026-12-12 — the resized pictures went in as
+    // new cards until it had 10): a card is added only by hand in "🖼️ מדיה"
+    if (ad.kind === 'carousel') { results.push({ ok: false, skipped: true, name: ad.name, conceptId: concept.id, adId: ad.adId, item: it, error: 'מודעת קרוסלה - הסוכן לא מוסיף אליה כרטיסים. כרטיס מוסיפים ידנית ב"🖼️ מדיה" של המודעה' }); continue; }
     let target: any = targetFor(ad);
     if (target === null) target = { kind: 'feed', action: 'add', dropRules: true };
     const canAdd = target?.action === 'add' && (ad.kind === 'flexible' || ad.kind === 'carousel');

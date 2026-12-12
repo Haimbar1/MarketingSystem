@@ -704,6 +704,27 @@ export function registerOptimizerRoutes(app: express.Express) {
       if (!ch) return res.status(404).json({ success: false, error: 'השינוי לא נמצא' });
       if (ch.status !== 'done' || ch.undone_at || ch.undo_of) return res.json({ success: false, error: 'אי אפשר לבטל את השינוי הזה' });
       if (ch.action === 'delete') return res.json({ success: false, error: 'מחיקה במטא היא סופית - אי אפשר לבטל אותה' });
+      // several swaps of the same ad's creative one after another (pictures added one by one): undoing one
+      // takes the ad back to how it was before it, undoing the later ones with it (Haim, 2026-12-12)
+      if (ch.action === 'replace_creative') {
+        const chain = (await p.query(
+          `SELECT * FROM mk_changes WHERE tenant_id = $1 AND object_id = $2 AND action = 'replace_creative' AND status = 'done' AND undone_at IS NULL AND undo_of IS NULL AND done_at >= $3 ORDER BY done_at, id`,
+          [currentTenant(), ch.object_id, ch.done_at])).rows;
+        const last = chain[chain.length - 1] || ch;
+        const nowAd = await readTarget(creds.token, ch.object_type, ch.object_id);
+        if (!nowAd.ok) return res.json({ success: false, error: metaErr(nowAd.data) });
+        if (!stillAsBefore(nowAd.data, last.after)) return res.json({ success: false, error: 'המודעה שונתה שוב במטא מאז (לא דרך המערכת) - לא בוטל' });
+        const w = await writeTarget(creds.token, ch.object_type, ch.object_id, nowAd.data, ch.before);
+        const ok = w.ok && w.data?.success !== false;
+        await p.query(
+          `INSERT INTO mk_changes (tenant_id, campaign_id, object_type, object_id, object_name, action, title, before, after, status, error, done_by, undo_of)
+           VALUES ($1, $2, $3, $4, $5, 'undo:replace_creative', $6, $7::jsonb, $8::jsonb, $9, $10, $11, $12)`,
+          [currentTenant(), ch.campaign_id, ch.object_type, ch.object_id, ch.object_name, chain.length > 1 ? `ביטול ${chain.length} החלפות - המודעה חזרה למה שהיה` : `ביטול: ${ch.title || ch.action}`,
+            JSON.stringify(last.after), JSON.stringify(ch.before), ok ? 'done' : 'failed', ok ? null : metaErr(w.data), who(), ch.id],
+        );
+        if (ok) await p.query(`UPDATE mk_changes SET undone_at = now(), undone_by = $2 WHERE id = ANY($1::bigint[])`, [chain.map(x => x.id).concat([ch.id]), who()]);
+        return res.json({ success: ok, undone: chain.length, error: ok ? undefined : metaErr(w.data) });
+      }
       const now = await readTarget(creds.token, ch.object_type, ch.object_id);
       if (!now.ok) return res.json({ success: false, error: metaErr(now.data) });
       // a new ad is undone by archiving it whatever its status became (someone may have turned it on)

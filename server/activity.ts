@@ -6,7 +6,7 @@
 //              a creative / copywriter job's items
 import express from 'express';
 import { db, ensureTables } from './db.js';
-import { currentTenant } from './tenant.js';
+import { currentTenant, currentUser } from './tenant.js';
 import { ensureJobs } from './copywriter.js';
 import { ensureAnalystTables } from './analyst.js';
 
@@ -49,15 +49,29 @@ export async function activity(campaignId: string | null, days: number) {
         if (c.status === 'failed') failures.push({ kind: 'planner', key: `planner:${j.id}:${c.id}`, jobId: Number(j.id), cid: c.id, campaignId: c.campaignId || j.campaign_id, title: `${j.input?.weekReview ? '🔍 שבוע טוב' : AGENT_HE.campaign_planner}: ${c.what || c.action}`, what: c.targetName || '', error: c.result?.error, at: c.result?.at, params: c.params || null, action: c.action });
       }
     } else if (j.status === 'applied') {
-      const bad = (j.result?.results || []).filter((r: any) => !r.ok);
+      const bad = (j.result?.results || []).filter((r: any) => !r.ok && !r.skipped && !/בקרוסלה יש כבר/.test(String(r.error || '')));
       if (bad.length) failures.push({ kind: j.agent, key: `job:${j.id}`, jobId: Number(j.id), campaignId: j.campaign_id, title: `${AGENT_HE[j.agent] || j.agent}: ${bad.length} מתוך ${(j.result?.results || []).length} לא עלו`, what: [...new Set(bad.map((b: any) => b.name).filter(Boolean))].join(', '), error: bad[0]?.error, at: j.applied_at });
     }
   }
-  failures.sort((a, b) => String(b.at || '').localeCompare(String(a.at || '')));
-  return { changes, failures };
+  await p.query(`CREATE TABLE IF NOT EXISTS mk_activity_hidden (tenant_id TEXT NOT NULL, key TEXT NOT NULL, hidden_by TEXT, hidden_at TIMESTAMPTZ NOT NULL DEFAULT now(), PRIMARY KEY (tenant_id, key))`);
+  const hidden = new Set((await p.query(`SELECT key FROM mk_activity_hidden WHERE tenant_id = $1`, [t])).rows.map((r: any) => r.key));
+  const shown = failures.filter(f => !hidden.has(f.key));
+  shown.sort((a, b) => String(b.at || '').localeCompare(String(a.at || '')));
+  return { changes, failures: shown };
 }
 
 export function registerActivityRoutes(app: express.Express) {
+  // "✖️ לא לנסות שוב" - a failure taken off the list (nothing changes in Meta)
+  app.post('/api/activity/hide', async (req, res) => {
+    if (!db()) return res.json({ success: false, error: 'צריך מסד נתונים' });
+    try {
+      const p = await ensureTables();
+      await p.query(`CREATE TABLE IF NOT EXISTS mk_activity_hidden (tenant_id TEXT NOT NULL, key TEXT NOT NULL, hidden_by TEXT, hidden_at TIMESTAMPTZ NOT NULL DEFAULT now(), PRIMARY KEY (tenant_id, key))`);
+      await p.query(`INSERT INTO mk_activity_hidden (tenant_id, key, hidden_by) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`, [currentTenant(), String(req.body?.key || '').slice(0, 200), currentUser()?.email || null]);
+      res.json({ success: true });
+    } catch (e: any) { res.json({ success: false, error: e?.message || 'שגיאה' }); }
+  });
+
   app.get('/api/activity', async (req, res) => {
     if (!db()) return res.json({ success: true, changes: [], failures: [], noDatabase: true });
     try {
