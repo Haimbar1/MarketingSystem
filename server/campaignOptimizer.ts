@@ -92,7 +92,7 @@ const leadsOf = (row: any) => {
 const num = (v: any) => (v == null || v === '' ? 0 : Number(v) || 0);
 const round = (v: number, d = 2) => Math.round(v * 10 ** d) / 10 ** d;
 
-function metrics(row: any) {
+export function metrics(row: any) {
   if (!row) return null;
   const spend = num(row.spend);
   const leads = leadsOf(row);

@@ -232,6 +232,7 @@ export function registerPlannerRoutes(app: express.Express) {
       const p = await ensureJobs();
       const r = (await p.query(`SELECT * FROM mk_agent_jobs WHERE id = $1 AND tenant_id = $2 AND agent = 'campaign_planner'`, [Number(req.params.id), currentTenant()])).rows[0];
       if (!r) return res.json({ success: false, error: 'לא נמצא' });
+      if (r.input?.weekReview) return res.json({ success: false, error: 'זו בדיקת שבוע - לבדיקה חדשה בוחרים שוב את השבוע בגרף' });
       if (r.status !== 'draft' || (r.output?.newCampaigns || []).some((n: any) => n.draftId) || (r.output?.changes || []).some((c: any) => c.status === 'done')) return res.json({ success: false, error: 'כבר נבנתה טיוטה מהתוכנית - פתחו תוכנית חדשה' });
       const output = await plan(r.input, r.input.bases || [], str(req.body?.instruction, 1000));
       await p.query(`UPDATE mk_agent_jobs SET output = $2::jsonb WHERE id = $1`, [r.id, JSON.stringify(output)]);

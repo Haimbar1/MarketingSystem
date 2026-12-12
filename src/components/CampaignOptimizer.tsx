@@ -4,6 +4,8 @@
 import React, { useEffect, useState } from 'react';
 import { ArrowRight, Loader2, RefreshCw, CheckCircle2, AlertTriangle, Undo2, Pause, Play, Pencil } from 'lucide-react';
 import WeeklyTrend, { Week } from './WeeklyTrend';
+import WeekPick from './WeekPick';
+import PlannerPanel from './PlannerPanel';
 import AudienceView, { Audience } from './AudienceView';
 import AdMediaPanel from './AdMediaPanel';
 import { BulkAdsPanel, BulkAdsetsPanel } from './BulkEdit';
@@ -227,6 +229,7 @@ export default function CampaignOptimizer({ campaign, onBack }: { campaign: { id
   const [changes, setChanges] = useState<Change[]>([]);
   const [undoing, setUndoing] = useState<number | null>(null);
   const [edit, setEdit] = useState<{ kind: 'age' | 'budget' | 'cbudget'; id: string } | null>(null);
+  const [weekRun, setWeekRun] = useState<any>(null);
   const [editVals, setEditVals] = useState<{ min?: string; max?: string; ils?: string }>({});
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
@@ -344,6 +347,7 @@ export default function CampaignOptimizer({ campaign, onBack }: { campaign: { id
   const curToIls = (v: number | null) => (v == null ? null : cur === 'ILS' || !rate ? v : Math.round(v * rate));
   const btn = 'inline-flex items-center gap-1 border border-gray-300 rounded-lg px-2 py-0.5 hover:bg-white disabled:opacity-50';
 
+  if (weekRun) return <PlannerPanel start={{ weekReview: weekRun }} onBack={() => setWeekRun(null)} onOpenCampaign={() => setWeekRun(null)} />;
   return (
     <div dir="rtl" className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -383,7 +387,7 @@ export default function CampaignOptimizer({ campaign, onBack }: { campaign: { id
               {analysis.readErrors?.length ? <p className="text-[11px] text-amber-700">חלק מהנתונים לא נקראו: {analysis.readErrors.join(' · ')}</p> : null}
             </div>
 
-            {analysis.crmWeeks?.length ? <WeeklyTrend weeks={analysis.crmWeeks} /> : null}
+            {analysis.crmWeeks?.length ? <><WeeklyTrend weeks={analysis.crmWeeks} /><WeekPick weeks={analysis.crmWeeks} onPick={w => setWeekRun({ since: w.since, until: w.until, weeks: analysis.crmWeeks })} /></> : null}
             {analysis.audience ? <AudienceView audience={analysis.audience} currency={cur} rate={rate} /> : <p className="text-[11px] text-gray-500">גיל, מגדר ומיקום יופיעו אחרי "רענן ניתוח".</p>}
 
             {/* the suggestions */}

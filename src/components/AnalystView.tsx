@@ -6,6 +6,7 @@
 import React, { useEffect, useState } from 'react';
 import { Loader2, RefreshCw, ChevronDown, ChevronLeft } from 'lucide-react';
 import WeeklyTrend from './WeeklyTrend';
+import WeekPick from './WeekPick';
 import CopywriterPanel from './CopywriterPanel';
 import CreativePanel from './CreativePanel';
 import PlannerPanel from './PlannerPanel';
@@ -384,7 +385,7 @@ export default function AnalystView({ onBack, onOpenCampaign, onOpenDraft }: { o
                           {note.losers?.length > 0 && <p className="text-red-800"><b>מה לא עובד:</b> {note.losers.join(' · ')}</p>}
                         </div>
                       )}
-                      {c.weeks?.length ? <WeeklyTrend weeks={c.weeks} /> : null}
+                      {c.weeks?.length ? <><WeeklyTrend weeks={c.weeks} /><WeekPick weeks={c.weeks} onPick={w => runAgent('campaign_planner', { weekReview: { since: w.since, until: w.until, weeks: c.weeks } })} /></> : null}
                       <div className="space-y-1">
                         <b className="text-xs">המודעות ({c.ads.length}) — טקסטים, מידות ותוצאות 30 יום</b>
                         {[...c.ads].sort((a: any, b: any) => Number(b.status === 'ACTIVE') - Number(a.status === 'ACTIVE') || (b.m30?.leads || 0) - (a.m30?.leads || 0)).map((a: any) => <AdCard key={a.id} a={a} cur={cur} />)}

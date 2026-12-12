@@ -1,0 +1,185 @@
+// 🔍 "What made that week good — and bring it back" (Haim, 2026-12-12: "pick a good week on the chart, find
+// out what caused it and change the campaign to its settings in that week").
+//
+//  POST /api/analyst/week-review { since, until, campaignId?, weeks? }
+//  Reads, for the chosen week and for the last 14 days: Meta's results per ad (which campaign / ad set /
+//  ad got the money and the leads), by age × gender, by placement and by region; the ad account's ACTIVITY
+//  LOG from the start of that week until today (every budget / audience / status / ad change, with the old
+//  and new value — the only record Meta keeps of past settings); the current settings of the campaigns
+//  involved; and the CRM's weekly numbers the chart shows (sent by the screen). The AI explains what ran
+//  then, what changed since, the likely causes, the caveats (season, audience fatigue — going back doesn't
+//  promise the same week), and turns it into changes in the planner's vocabulary (re-activate an ad that
+//  ran then, a budget / age / gender / places back to that week's value, value rules) + at most one new
+//  campaign copied from that week's campaign when what ran is gone. Stored as a campaign-planner job, so
+//  the planner screen shows it and "✅ בצע" carries each change out with the usual checks (re-read,
+//  ±50% budget, never the last active ad / ad set), logged and undoable. Nothing changes without a tap.
+import express from 'express';
+import { db } from './db.js';
+import { currentTenant, currentUser } from './tenant.js';
+import { adsCredsForCurrentBusiness, readEdge } from './metaAdsSnapshot.js';
+import { gget, metrics, targetingSummary, parseJson, israelToday, shiftDay, ilsPerUnit } from './campaignOptimizer.js';
+import { aiJson } from './ai.js';
+import { brandForAi } from './brand.js';
+import { listBases, KIND_HE } from './campaignBuilder.js';
+import { cleanPlan } from './campaignPlanner.js';
+import { ensureJobs, jobOut } from './copywriter.js';
+
+const who = () => currentUser()?.email || 'unknown';
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+const digits = (v: any) => String(v ?? '').replace(/\D/g, '');
+
+const SYSTEM = `אתה מנהל קמפיינים בכיר של Meta (פייסבוק ואינסטגרם) לעסק קטן בישראל. בעל העסק בחר בגרף שבוע שהיה טוב, ורוצה לדעת מה גרם לו ולהחזיר את הקמפיין להגדרות של אותו שבוע.
+המטרה העליונה: תורים ורכישות בעלות נמוכה, לא לידים זולים.
+
+מה קיבלת:
+- week: השבוע שנבחר (since / until). now: 14 הימים האחרונים, להשוואה.
+- crmWeeks: המספרים מה-CRM לכל שבוע (לידים, תורים, רוכשים, הכנסה, הוצאה בש"ח) - כמו בגרף; maturity: early / partial = רכישות עוד מגיעות.
+- metaByAd.week / metaByAd.now: לכל מודעה (עם הקמפיין והסט): הוצאה במטבע החשבון, חשיפות, תדירות, CTR, CPM, לידים, עלות לליד.
+- ageGender / placements / regions: week מול now.
+- activityLog: כל השינויים בחשבון מתחילת אותו שבוע ועד היום (event_time, event_type, האובייקט, extra_data עם old_value / new_value) - זה המקור היחיד להגדרות שהיו אז.
+- current: ההגדרות היום - קמפיינים (סטטוס, תקציב), סטים (סטטוס, תקציב, קהל: גיל, מגדר, מקומות, Advantage+, כללי ערך), מודעות (סטטוס).
+- bases: קמפיינים שאפשר להעתיק מהם הגדרות לקמפיין חדש.
+
+מה לעשות:
+1. then: מה רץ באותו שבוע - איזה קמפיינים / סטים / מודעות קיבלו את הכסף והביאו את הלידים, איזה קהל, מיקומי מודעה, תקציב. עם מספרים.
+2. sinceThen: מה השתנה מאז, לפי activityLog ולפי ההשוואה (מודעות שנעצרו / נמחקו / חדשות, שינויי תקציב, קהל, מיקומים) - עם תאריכים.
+3. why: הסיבות הסבירות לשבוע הטוב, מהחזקה לחלשה, ומה הביטחון שלך בכל אחת. לומר בכנות כשזה כנראה עונה / חג / מבצע / קהל שעוד לא התעייף - דברים שחזרה להגדרות לא תחזיר.
+4. changes: מה לשנות כדי לחזור להגדרות של אז, כל שינוי עם action מהרשימה ומזהים אמיתיים בלבד:
+   activate_ad / pause_ad, activate_adset / pause_adset, activate_campaign / pause_campaign (targetId), set_adset_daily_budget { dailyBudget } / set_campaign_daily_budget { dailyBudget } - במטבע החשבון, עד ±50% מהקיים בבת אחת (אם הפער גדול - לחזור בשלבים ולומר), set_adset_age { ageMin, ageMax }, set_adset_genders { genders: "all" | "female" | "male" }, set_adset_places { places: [{ name: "יישוב בעברית", radiusKm }] }, apply_value_rule_set { valueRuleSetId },
+   ad_texts { instruction } / ad_media { instruction } - כשהמודעה של אז לא קיימת יותר ורוצים טקסט / תמונה כמו שלה (targetIds = מודעות קיימות לשנות),
+   manual - כל דבר אחר (מיקומי מודעה, מטרת אופטימיזציה, קהל מותאם) - הסבר איך לעשות.
+   מודעה שנמחקה / הועברה לארכיון אי אפשר להפעיל שוב - אז ad_texts / ad_media או קמפיין חדש.
+5. newCampaigns: רק אם מה שרץ אז לא קיים יותר - קמפיין אחד לכל היותר, baseCampaignId מ-bases (רצוי הקמפיין של אותו שבוע), instruction מלאה לבונה.
+6. testPlan: כמה זמן לחכות ומה להשוות כדי לדעת אם החזרה עבדה.
+לא לסמוך על מעט נתונים (פחות מ-3 לידים). ₪ בטקסטים.
+
+החזר JSON בלבד, בעברית:
+{
+ "summary": "3-5 משפטים: מה עשה את השבוע הזה טוב ומה מציעים",
+ "then": ["..."], "sinceThen": ["..."], "why": [{ "cause": "...", "confidence": "high" | "medium" | "low" }], "caveats": ["..."],
+ "structure": ["איך הקמפיין ייראה אחרי החזרה"],
+ "budget": { "nowDailyIls": 0, "afterDailyIls": 0, "note": "..." },
+ "newCampaigns": [ { "title": "...", "why": "...", "baseCampaignId": "...", "dailyBudgetIls": 0, "instruction": "...", "successMetric": "...", "testDays": 7 } ],
+ "changes": [ { "action": "...", "campaignId": "...", "targetId": "...", "targetIds": ["..."], "targetName": "...", "params": { }, "what": "מה לשנות, במילים", "why": "למה - מה היה אז ומה היום" } ],
+ "testPlan": "..."
+}`;
+
+const INS = 'campaign_id,campaign_name,adset_id,adset_name,ad_id,ad_name,spend,impressions,reach,frequency,clicks,ctr,cpm,actions';
+
+async function insights(path: string, token: string, range: { since: string; until: string }, extra: Record<string, string>) {
+  const r = await readEdge(path, token, (extra.fields || INS).split(','), { time_range: JSON.stringify(range), limit: '200', ...extra, fields: '' });
+  return r.ok ? r.data : [];
+}
+
+function byBreakdown(rows: any[], keys: string[]) {
+  return rows.map(r => ({ ...Object.fromEntries(keys.map(k => [k, r[k]])), ...metrics(r) })).filter(r => r.spend > 0).sort((a: any, b: any) => b.spend - a.spend).slice(0, 25);
+}
+
+function adRows(rows: any[]) {
+  return rows.map(r => ({ campaignId: String(r.campaign_id), campaign: r.campaign_name, adsetId: String(r.adset_id), adset: r.adset_name, adId: String(r.ad_id), ad: r.ad_name, ...metrics(r) }))
+    .filter(r => r.spend > 0).sort((a, b) => b.spend - a.spend).slice(0, 40);
+}
+
+export async function startWeekReview(b: any) {
+  const since = String(b?.since || ''), until = String(b?.until || '');
+  if (!DAY.test(since) || !DAY.test(until) || since > until) throw new Error('שבוע לא תקין');
+  const creds = await adsCredsForCurrentBusiness();
+  if (!creds) throw new Error('חסר טוקן פרסום של פייסבוק בפורטל');
+  const campaignId = digits(b?.campaignId) || null;
+  const today = israelToday();
+  const now = { since: shiftDay(today, -13), until: today };
+  const week = { since, until };
+  const scope = campaignId || creds.accountId;
+  const lvl = campaignId ? 'campaign' : 'account';
+
+  const acct = await gget(creds.accountId, creds.token, { fields: 'currency' });
+  const currency = String(acct.data?.currency || '');
+  const [adW, adN, agW, agN, plW, plN, rgW, rgN, log, bl, ilsRate] = await Promise.all([
+    insights(`${scope}/insights`, creds.token, week, { level: 'ad' }),
+    insights(`${scope}/insights`, creds.token, now, { level: 'ad' }),
+    insights(`${scope}/insights`, creds.token, week, { level: lvl, breakdowns: 'age,gender', fields: 'spend,impressions,clicks,ctr,cpm,frequency,actions' }),
+    insights(`${scope}/insights`, creds.token, now, { level: lvl, breakdowns: 'age,gender', fields: 'spend,impressions,clicks,ctr,cpm,frequency,actions' }),
+    insights(`${scope}/insights`, creds.token, week, { level: lvl, breakdowns: 'publisher_platform,platform_position', fields: 'spend,impressions,clicks,ctr,cpm,actions' }),
+    insights(`${scope}/insights`, creds.token, now, { level: lvl, breakdowns: 'publisher_platform,platform_position', fields: 'spend,impressions,clicks,ctr,cpm,actions' }),
+    insights(`${scope}/insights`, creds.token, week, { level: lvl, breakdowns: 'region', fields: 'spend,impressions,clicks,actions' }),
+    insights(`${scope}/insights`, creds.token, now, { level: lvl, breakdowns: 'region', fields: 'spend,impressions,clicks,actions' }),
+    readEdge(`${creds.accountId}/activities`, creds.token, ['event_time', 'event_type', 'translated_event_type', 'object_id', 'object_name', 'object_type', 'extra_data', 'actor_name'], { since, until: today, limit: '100' }),
+    listBases().catch(() => null),
+    ilsPerUnit(currency),
+  ]);
+  const weekAds = adRows(adW), nowAds = adRows(adN);
+  // the campaigns involved: the chosen one, or those that spent in that week / now (≤6)
+  const camps = campaignId ? [campaignId] : [...new Set([...weekAds, ...nowAds].map(a => a.campaignId))].slice(0, 6);
+  const objectIds = new Set<string>([...camps, ...weekAds.flatMap(a => [a.adsetId, a.adId]), ...nowAds.flatMap(a => [a.adsetId, a.adId])]);
+  const current = await Promise.all(camps.map(async id => {
+    const [c, sets, ads] = await Promise.all([
+      gget(id, creds.token, { fields: 'id,name,effective_status,daily_budget,lifetime_budget,objective' }),
+      gget(`${id}/adsets`, creds.token, { fields: 'id,name,effective_status,daily_budget,optimization_goal,targeting,value_rule_set_id', limit: '50' }),
+      gget(`${id}/ads`, creds.token, { fields: 'id,name,adset_id,effective_status,created_time', limit: '100' }),
+    ]);
+    (sets.data?.data || []).forEach((s: any) => objectIds.add(String(s.id)));
+    (ads.data?.data || []).forEach((a: any) => objectIds.add(String(a.id)));
+    return {
+      id, name: c.data?.name, status: c.data?.effective_status, objective: c.data?.objective,
+      dailyBudget: c.data?.daily_budget ? Number(c.data.daily_budget) / 100 : null,
+      adsets: (sets.data?.data || []).map((s: any) => ({ id: String(s.id), name: s.name, status: s.effective_status, dailyBudget: s.daily_budget ? Number(s.daily_budget) / 100 : null, optimizationGoal: s.optimization_goal, valueRuleSet: s.value_rule_set_id || null, targeting: targetingSummary(s.targeting) })),
+      ads: (ads.data?.data || []).map((a: any) => ({ id: String(a.id), name: a.name, adsetId: String(a.adset_id), status: a.effective_status, created: a.created_time })),
+    };
+  }));
+  const activity = (log.ok ? log.data : [])
+    .filter((e: any) => !campaignId || objectIds.has(String(e.object_id)))
+    .slice(0, 250)
+    .map((e: any) => ({ at: e.event_time, type: e.translated_event_type || e.event_type, object: `${e.object_type || ''} ${e.object_name || ''} (${e.object_id || ''})`.trim(), by: e.actor_name, data: String(e.extra_data || '').slice(0, 400) }));
+
+  const bases = (bl?.success ? bl.campaigns || [] : []).slice(0, 25).map((c: any) => ({ id: c.id, name: c.name, status: c.status, kind: KIND_HE[c.kind as keyof typeof KIND_HE] || c.kind, leads30: c.leads30, spend30: Math.round(c.spend30 || 0) }));
+  const weeksIn = (Array.isArray(b?.weeks) ? b.weeks : []).slice(0, 12).map((w: any) => ({ from: w.since, to: w.until, maturity: w.maturity, spendIls: w.spendIls, leads: w.leads, booked: w.booked, buyers: w.buyers, revenue: w.revenue }));
+  const input = {
+    today, week, now, currency, ilsPerCurrencyUnit: ilsRate, brand: await brandForAi().catch(() => null),
+    crmWeeks: weeksIn,
+    metaByAd: { week: weekAds, now: nowAds },
+    ageGender: { week: byBreakdown(agW, ['age', 'gender']), now: byBreakdown(agN, ['age', 'gender']) },
+    placements: { week: byBreakdown(plW, ['publisher_platform', 'platform_position']), now: byBreakdown(plN, ['publisher_platform', 'platform_position']) },
+    regions: { week: byBreakdown(rgW, ['region']), now: byBreakdown(rgN, ['region']) },
+    activityLog: activity, activityLogError: log.ok ? undefined : log.error,
+    current, bases,
+  };
+  if (!weekAds.length) throw new Error('מטא לא החזירה הוצאה לשבוע הזה (בחשבון "האופטיקה הטובה 2") - אולי הלידים של אותו שבוע הגיעו מקמפיין בחשבון אחר');
+
+  const ai = await aiJson(SYSTEM, JSON.stringify(input), 'שבוע טוב - מה גרם לו', `${since}..${until}`, { maxTokens: 10000, timeoutMs: 38000 });
+  const raw = ai.text ? parseJson(ai.text) : null;
+  if (!raw) throw new Error(ai.text ? 'ה-AI החזיר תשובה לא קריאה' : `ה-AI לא ענה: ${ai.error}`);
+  const known = new Set(camps);
+  const plan = cleanPlan(raw, bases, camps[0] || null);
+  plan.newCampaigns = plan.newCampaigns.slice(0, 1);
+  // a change to a campaign we didn't read is advice only
+  plan.changes = plan.changes.map((c: any) => (c.action !== 'manual' && c.campaignId && !known.has(c.campaignId) ? { ...c, action: 'manual' } : c));
+  const s = (v: any, n: number) => String(v ?? '').trim().slice(0, n);
+  const output = {
+    ...plan,
+    week: {
+      since, until, campaignId,
+      then: (raw.then || []).map((x: any) => s(x, 400)).filter(Boolean).slice(0, 10),
+      sinceThen: (raw.sinceThen || []).map((x: any) => s(x, 400)).filter(Boolean).slice(0, 12),
+      why: (raw.why || []).map((x: any) => ({ cause: s(x?.cause ?? x, 400), confidence: ['high', 'medium', 'low'].includes(x?.confidence) ? x.confidence : 'medium' })).filter((x: any) => x.cause).slice(0, 8),
+      caveats: (raw.caveats || []).map((x: any) => s(x, 400)).filter(Boolean).slice(0, 6),
+      logEvents: activity.length, logError: log.ok ? null : log.error,
+    },
+  };
+  const p = await ensureJobs();
+  const report = (await p.query(`SELECT id FROM mk_analyst_reports WHERE tenant_id = $1 AND status = 'done' ORDER BY created_at DESC LIMIT 1`, [currentTenant()]).catch(() => ({ rows: [] }))).rows[0];
+  const fmt = (d: string) => `${d.slice(8, 10)}.${d.slice(5, 7)}`;
+  const instruction = `השבוע ${fmt(since)}–${fmt(until)} היה טוב: מה גרם לו, ולהחזיר את הקמפיין להגדרות של אותו שבוע`;
+  const r = await p.query(
+    `INSERT INTO mk_agent_jobs (tenant_id, agent, report_id, rec_id, campaign_id, input, output, created_by) VALUES ($1, 'campaign_planner', $2, NULL, $3, $4::jsonb, $5::jsonb, $6) RETURNING id`,
+    [currentTenant(), report ? Number(report.id) : null, campaignId, JSON.stringify({ instruction, weekReview: { since, until, campaignId }, bases, today, currency, ilsPerCurrencyUnit: ilsRate }), JSON.stringify(output), who()],
+  );
+  return jobOut((await p.query(`SELECT * FROM mk_agent_jobs WHERE id = $1`, [r.rows[0].id])).rows[0]);
+}
+
+export function registerWeekReviewRoutes(app: express.Express) {
+  app.post('/api/analyst/week-review', async (req, res) => {
+    if (!db()) return res.json({ success: false, error: 'צריך מסד נתונים' });
+    try { res.json({ success: true, job: await startWeekReview(req.body || {}) }); }
+    catch (e: any) { res.json({ success: false, error: e?.message || 'שגיאה' }); }
+  });
+}
