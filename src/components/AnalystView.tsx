@@ -14,7 +14,6 @@ import CreativePanel from './CreativePanel';
 import PlannerPanel from './PlannerPanel';
 import ManualChangePanel, { RISK_HE } from './ManualChangePanel';
 import AnalystChat from './AnalystChat';
-import MyVideos from './MyVideos';
 
 const AGENTS: Record<string, { label: string; cls: string }> = {
   copywriter: { label: '✍️ קופירייטר', cls: 'bg-purple-50 border-purple-200' },
@@ -288,7 +287,6 @@ export default function AnalystView({ onBack, onOpenCampaign, onOpenDraft, initi
         {/* ---------- 1. status ---------- */}
         {rep?.report && tab === 'status' && (
           <>
-            <MyVideos compact onOpen={(jobId, videoId) => runAgent('creative', { jobId, videoId })} />
             <div className="rounded-xl border border-gray-200 p-3 space-y-2">
               <div className="flex items-center gap-2"><b>המצב היום</b><Health h={rep.report.health} /></div>
               <p className="text-sm text-gray-800 whitespace-pre-wrap leading-relaxed">{rep.report.summary}</p>

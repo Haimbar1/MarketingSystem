@@ -255,23 +255,25 @@ export default function AdsSnapshotView() {
   return (
     <div dir="rtl">
       <div className="bg-white rounded-xl shadow-sm border border-gray-200 w-full flex flex-col">
-        <div className="flex flex-wrap items-start justify-between gap-2 p-4 border-b border-gray-100">
+        <div className="p-3 border-b border-gray-100 space-y-2">
           <div className="min-w-0">
-            <h3 className="font-bold text-gray-800">📣 ממומן — צילום מצב של חשבון המודעות</h3>
-            <p className="text-xs text-gray-500">
+            <h3 className="font-bold text-gray-800 text-sm">📣 ממומן — צילום מצב של חשבון המודעות</h3>
+            <p className="text-[11px] text-gray-500 truncate">
               קריאה בלבד - שום דבר לא משתנה במטא.
               {snap && <> · {snap.account?.data?.name || snap.accountId} · נקרא {new Date(snap.takenAt).toLocaleString('he-IL')}</>}
             </p>
           </div>
-          <div className="flex flex-wrap items-center justify-end gap-1">
-            <button onClick={() => setApproversOpen(o => !o)} className="bg-green-600 hover:bg-green-700 text-white text-xs font-bold rounded-lg px-3 py-2 whitespace-nowrap">📲 מורשים בוואטסאפ</button>
-            <button onClick={() => setVideosOpen(o => !o)} className="bg-purple-600 hover:bg-purple-700 text-white text-xs font-bold rounded-lg px-3 py-2 whitespace-nowrap">🎬 הסרטונים שלי</button>
-            <button onClick={() => setAnalyst({})} className="bg-[#075E54] hover:bg-[#064d45] text-white text-xs font-bold rounded-lg px-3 py-2 whitespace-nowrap">🧠 האנליסט · ניתוח, הצעות ושינויים</button>
-            <button onClick={() => setBuilding(true)} className="bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold rounded-lg px-3 py-2 whitespace-nowrap">✨ קמפיין חדש מהוראה</button>
-            <button onClick={load} disabled={loading} title="קרא שוב" className="p-2 rounded-lg hover:bg-gray-100 text-gray-600 disabled:opacity-50">
+          {/* one row of small buttons (Haim, 2026-12-12 — "smaller, in one row; approvers behind a ⚙️") */}
+          <div className="flex flex-nowrap items-center gap-1 overflow-x-auto">
+            <button onClick={() => setAnalyst({})} className="bg-[#075E54] hover:bg-[#064d45] text-white text-[11px] font-bold rounded-md px-2 py-1 whitespace-nowrap">🧠 האנליסט</button>
+            <button onClick={() => setBuilding(true)} className="bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-bold rounded-md px-2 py-1 whitespace-nowrap">✨ קמפיין חדש</button>
+            <button onClick={() => setVideosOpen(o => !o)} className={`text-[11px] font-bold rounded-md px-2 py-1 whitespace-nowrap ${videosOpen ? 'bg-purple-700 text-white' : 'bg-purple-600 hover:bg-purple-700 text-white'}`}>🎬 סרטונים</button>
+            <span className="flex-1" />
+            <button onClick={() => setApproversOpen(o => !o)} title="הגדרות: מורשים לאשר בוואטסאפ" className={`p-1.5 rounded-md text-base leading-none ${approversOpen ? 'bg-gray-200' : 'hover:bg-gray-100'}`}>⚙️</button>
+            <button onClick={load} disabled={loading} title="קרא שוב" className="p-1.5 rounded-md hover:bg-gray-100 text-gray-600 disabled:opacity-50">
               {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <RefreshCw className="w-4 h-4" />}
             </button>
-            {snap && <button onClick={download} title="הורד את כל הנתונים (JSON)" className="p-2 rounded-lg hover:bg-gray-100 text-gray-600"><Download className="w-4 h-4" /></button>}
+            {snap && <button onClick={download} title="הורד את כל הנתונים (JSON)" className="p-1.5 rounded-md hover:bg-gray-100 text-gray-600"><Download className="w-4 h-4" /></button>}
           </div>
         </div>
 
