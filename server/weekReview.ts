@@ -73,7 +73,13 @@ const SYSTEM_EXPLAIN = SYSTEM.split('\n4. changes')[0] + `
 { "summary": "3-5 משפטים: מה עשה את השבוע הזה טוב", "then": ["..."], "sinceThen": ["..."], "why": [{ "cause": "...", "confidence": "high" | "medium" | "low" }], "caveats": ["..."] }`;
 const SYSTEM_CHANGES = SYSTEM + `
 
-המשימה עכשיו: השלב השני. explanation = ההסבר שכבר כתבת (then / sinceThen / why) - לא לכתוב אותו שוב; לבנות ממנו את changes, newCampaigns, structure, budget, testPlan ו-summary קצר של מה מציעים. החזר את ה-JSON בלי then / sinceThen / why / caveats.`;
+המשימה עכשיו: השלב השני. explanation = ההסבר שכבר כתבת (then / sinceThen / why) - לא לכתוב אותו שוב; לבנות ממנו את changes, newCampaigns, structure, budget, testPlan ו-summary קצר של מה מציעים. החזר את ה-JSON בלי then / sinceThen / why / caveats.
+איך לבנות את changes (Haim: "הבנתי את המסקנות אבל הביצוע היה רק להפעיל קמפיין שמופעל"):
+- לעבור על כל פריט ב-sinceThen ועל כל סיבה ב-why, ולכל אחד שאפשר להחזיר - שינוי ממשי על הקמפיין / הסט / המודעה הקיימים שמחזיר את מה שהיה אז: תקציב יומי חזרה לסכום של אז (settingsChanges נותן old_value), כללי ערך למיקומים חזרה (apply_value_rule_set עם מזהה מ-valueRuleSets), גיל / מגדר / מקומות ורדיוס / הרחבת Advantage+ / Audience Network כמו אז, הפעלה מחדש של מודעה שרצה אז ונעצרה (אם לא נמחקה), עצירה של מה שנוסף מאז ומושך את הכסף בלי תורים.
+- לעולם לא שינוי שמשאיר מצב קיים: לא "לוודא שהקמפיין נשאר כבוי", לא להפעיל משהו שכבר פעיל (current.status = ACTIVE) ולא לעצור משהו שכבר עצור. שינוי סטטוס רק כשהוא באמת משנה.
+- what = "היה אז X → היום Y → לשנות ל-Z". why = הסיבה מ-explanation עם המספרים.
+- מה שאי אפשר להחזיר בשינוי (עונה, חג, עייפות קהל, מודעה שנמחקה בלי תחליף) - לא כשינוי סטטוס; ad_texts / ad_media למודעה דומה, או manual עם הסבר.
+- בדרך כלל 3-8 שינויים. אם באמת אין מה להחזיר - changes ריק ולומר את זה ב-summary.`;
 
 // the data the AI gets, trimmed (an old job's stored input too)
 function trimForAi(ai: any) {
@@ -222,7 +228,13 @@ export async function thinkWeekReview(jobId: number) {
     // the second step in its own request when this one has no room left for it
     if (Date.now() - t0 > 15000) return { ...jobOut({ ...row, input: { ...row.input, explain: ex } }), stage: 'explained' };
   }
+  if (!data.valueRuleSets) {
+    const creds = await adsCredsForCurrentBusiness();
+    const vr = creds ? await within(gget(`${creds.accountId}/value_rule_set`, creds.token, { fields: 'id,name,status' }), 8000, { ok: false, data: {} } as any) : null;
+    data.valueRuleSets = (vr?.data?.data || []).map((x: any) => ({ id: String(x.id), name: x.name, status: x.status }));
+  }
   const forChanges = {
+    valueRuleSets: data.valueRuleSets,
     today: data.today, week: data.week, currency: data.currency, ilsPerCurrencyUnit: data.ilsPerCurrencyUnit, crmWeeks: data.crmWeeks,
     explanation: { then: ex.then, sinceThen: ex.sinceThen, why: ex.why },
     metaByAd: data.metaByAd, current: data.current, bases: data.bases, brand: data.brand,
@@ -238,6 +250,24 @@ export async function thinkWeekReview(jobId: number) {
   plan.newCampaigns = plan.newCampaigns.slice(0, 1);
   // a change to a campaign we didn't read is advice only
   plan.changes = plan.changes.map((c: any) => (c.action !== 'manual' && c.campaignId && !known.has(c.campaignId) ? { ...c, action: 'manual' } : c));
+  // a change that leaves things as they are (activate what is active, pause what is paused, the same budget) isn't shown
+  const state = new Map<string, any>();
+  for (const c of data.current || []) {
+    state.set(String(c.id), { status: c.status, budget: c.dailyBudget });
+    for (const st of c.adsets || []) state.set(String(st.id), { status: st.status, budget: st.dailyBudget, valueRuleSet: st.valueRuleSet });
+    for (const a of c.ads || []) state.set(String(a.id), { status: a.status });
+  }
+  const skipped: string[] = [];
+  plan.changes = plan.changes.filter((c: any) => {
+    const cur = state.get(String(c.targetId));
+    if (!cur) return true;
+    const noop = (/^activate_/.test(c.action) && cur.status === 'ACTIVE')
+      || (/^pause_/.test(c.action) && /PAUSED|ARCHIVED|DELETED/.test(String(cur.status || '')))
+      || (/daily_budget/.test(c.action) && cur.budget != null && Math.abs(Number(c.params?.dailyBudget) - Number(cur.budget)) < 0.01)
+      || (c.action === 'apply_value_rule_set' && cur.valueRuleSet && String(cur.valueRuleSet) === String(c.params?.valueRuleSetId));
+    if (noop) skipped.push(`${c.targetName || c.targetId}: ${c.what || c.action}`);
+    return !noop;
+  }).map((c: any, i: number) => ({ ...c, id: `c${i + 1}` }));
   const s = (v: any, n: number) => String(v ?? '').trim().slice(0, n);
   const output = {
     ...plan,
@@ -247,7 +277,7 @@ export async function thinkWeekReview(jobId: number) {
       sinceThen: (raw.sinceThen || []).map((x: any) => s(x, 400)).filter(Boolean).slice(0, 12),
       why: (raw.why || []).map((x: any) => ({ cause: s(x?.cause ?? x, 400), confidence: ['high', 'medium', 'low'].includes(x?.confidence) ? x.confidence : 'medium' })).filter((x: any) => x.cause).slice(0, 8),
       caveats: (raw.caveats || []).map((x: any) => s(x, 400)).filter(Boolean).slice(0, 6),
-      logEvents: row.input.logEvents || 0, logError: row.input.logError || null,
+      logEvents: row.input.logEvents || 0, logError: row.input.logError || null, skippedNoop: skipped,
     },
   };
   await p.query(`UPDATE mk_agent_jobs SET output = $2::jsonb WHERE id = $1 AND output IS NULL`, [jobId, JSON.stringify(output)]);

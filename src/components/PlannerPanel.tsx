@@ -108,6 +108,7 @@ export default function PlannerPanel({ start, onBack, onOpenCampaign, onOpenDraf
             {out.week.why?.length > 0 && <div><div className="text-xs font-bold text-gray-700">למה הוא היה טוב</div>{out.week.why.map((w: any, i: number) => <p key={i} className="text-xs">• {w.cause} <span className="text-gray-500">({w.confidence === 'high' ? 'ביטחון גבוה' : w.confidence === 'low' ? 'ביטחון נמוך' : 'ביטחון בינוני'})</span></p>)}</div>}
             {out.week.caveats?.length > 0 && <div className="text-xs text-amber-900">⚠️ {out.week.caveats.join(' · ')}</div>}
             <p className="text-[11px] text-gray-500">{out.week.logError ? `יומן הפעילות של מטא לא נקרא (${out.week.logError}) - ההשוואה רק לפי התוצאות.` : `נקראו ${out.week.logEvents} שינויים מיומן הפעילות של החשבון.`} השינויים לחזרה - למטה, כל אחד מבוצע רק בלחיצה.</p>
+            {out.week.skippedNoop?.length > 0 && <p className="text-[11px] text-gray-500">הוסרו {out.week.skippedNoop.length} הצעות שלא משנות כלום (כבר במצב הזה): {out.week.skippedNoop.join(' · ')}</p>}
           </div>
         )}
         {out && (
