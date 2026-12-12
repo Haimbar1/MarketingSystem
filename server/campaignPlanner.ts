@@ -51,11 +51,11 @@ const SYSTEM = `אתה מתכנן קמפיינים ממומנים בכיר (פי
   targetId / targetIds = מזהים אמיתיים מהנתונים בלבד.
 
 כללים:
-- שינוי בקמפיין קיים (גיל, מגדר, מקומות, תקציב, עצירה / הפעלה, כללי ערך, טקסטים, מדיה) נעשה ב-changes על הסט / המודעה הקיימים - אף פעם לא כקמפיין חדש. קמפיין חדש רק כשביקשו קמפיין חדש במפורש, או לבדיקה שאי אפשר לעשות בשינוי הקיים (אזור / קהל נוסף במקביל למה שעובד).
+- **שינוי ולא חדש - בכל מקום**: שינוי בקמפיין קיים (גיל, מגדר, מקומות, תקציב, עצירה / הפעלה, כללי ערך, טקסטים, מדיה) נעשה ב-changes על הסט / המודעה הקיימים - אף פעם לא כקמפיין חדש, לא כשכפול סט ולא כ"סט מקביל". אם ההמלצה / ההוראה מדברת על שכפול סט או סט חדש בשביל שינוי כזה - לתרגם אותה לשינוי על הסט הקיים (למשל "סט מקביל לגילאי 45-65+" = set_adset_age על הסט הקיים). קמפיין חדש רק כשבעל העסק ביקש קמפיין חדש במפורש.
 - כש-mode = "change_only": newCampaigns תמיד ריק - רק changes.
 - לבנות על מה שעובד (קהל / מודעה / הצעה שמביאים תורים זולים) - לצטט את המספרים.
 - לא לפצל תקציב קטן לקמפיינים רבים: כל סט צריך מספיק תקציב לצאת מלמידה (בערך 50 תוצאות בשבוע) - אם אין, עדיף פחות קמפיינים.
-- קמפיין חדש רק כשיש לו סיבה ברורה (קהל / אזור / הצעה / סוג אחר שכדאי לבדוק). אם המבנה הנוכחי נכון - לומר את זה ולא להמציא קמפיינים.
+- אם המבנה הנוכחי נכון - לומר את זה ולא להמציא קמפיינים.
 - תקציבים בש"ח ליום. לא להגדיל את ההוצאה הכוללת ביותר מ-30% בלי לומר זאת במפורש.
 - כל דבר עם המספרים שעליהם הוא נשען (₪).
 - לא לסמוך על פחות מ-3 לידים / הוצאה קטנה.
@@ -185,10 +185,14 @@ function campaignsForAi(report: any) {
 // a new campaign only when asked for one (Haim, 2026-12-12 — "I asked to change the age, why does it build
 // a new campaign? It's a change"): an optimizer recommendation or an instruction without "new campaign"
 // words is change_only — the AI is told so and any new campaign it still writes is dropped here.
-const NEW_RE = /קמפיין חדש|קמפיינים חדשים|קמפיין נוסף|סט חדש|לפתוח קמפיין|לבנות קמפיין|קהל חדש|אזור חדש|לבדוק (?:קהל|אזור)|תוכנית|מבנה/;
+// Haim, 2026-12-12: "a change everywhere, not new" — an AI recommendation counts as new only when it says
+// "new campaign" in so many words (a duplicated / parallel ad set is a change of the existing one); the
+// person's own instruction also when it asks for a plan / structure.
+const NEW_RE = /קמפיין חדש|קמפיינים חדשים|קמפיין נוסף|לפתוח קמפיין|לבנות קמפיין/;
+const USER_NEW_RE = new RegExp(`${NEW_RE.source}|סט חדש|תוכנית|מבנה`);
 export function changeOnly(rec: any, instruction?: string) {
   if (rec) return rec.agent !== 'campaign_planner' || !NEW_RE.test(`${rec.title} ${rec.brief}`);
-  return !NEW_RE.test(instruction || '');
+  return !USER_NEW_RE.test(instruction || '');
 }
 
 async function plan(input: any, bases: any[], extra?: string) {
@@ -196,7 +200,7 @@ async function plan(input: any, bases: any[], extra?: string) {
   const parsed = ai.text ? parseJson(ai.text) : null;
   if (!parsed) throw new Error(ai.text ? 'ה-AI החזיר תשובה לא קריאה - נסו שוב' : `ה-AI לא ענה: ${ai.error}`);
   const out = cleanPlan(parsed, bases, bases[0]?.id || null);
-  if (input.mode === 'change_only' && !(extra && NEW_RE.test(extra))) out.newCampaigns = [];
+  if (input.mode === 'change_only' && !(extra && USER_NEW_RE.test(extra))) out.newCampaigns = [];
   return out;
 }
 
