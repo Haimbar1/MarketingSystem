@@ -693,6 +693,36 @@ export function registerOptimizerRoutes(app: express.Express) {
     }
   });
 
+  // 🔍 is the change really there in Meta now? (Haim, 2026-12-12 — "it doesn't look like it was done; were all
+  // the suggestions really done?") - reads the object from Meta and compares with what we wrote
+  app.post('/api/meta-ads/changes/verify', async (req, res) => {
+    if (!db()) return res.json({ success: false, error: 'אין מסד נתונים' });
+    try {
+      const p = await ensureTables();
+      const creds = await adsCredsForCurrentBusiness();
+      if (!creds) return res.json({ success: false, error: 'חסר טוקן פרסום של פייסבוק בפורטל' });
+      const ids = (Array.isArray(req.body?.ids) ? req.body.ids : []).map(Number).filter(Boolean).slice(0, 30);
+      const rows = (await p.query(`SELECT * FROM mk_changes WHERE tenant_id = $1 AND id = ANY($2::bigint[])`, [currentTenant(), ids])).rows;
+      const out: any[] = [];
+      for (const ch of rows) {
+        if (ch.status !== 'done' || ch.undone_at || !ch.after || ['create_ad', 'create_campaign', 'delete'].includes(ch.action) || String(ch.action).startsWith('undo:')) { out.push({ id: Number(ch.id), state: 'skip' }); continue; }
+        const now = await readTarget(creds.token, ch.object_type, ch.object_id);
+        if (!now.ok) { out.push({ id: Number(ch.id), state: 'error', text: metaErr(now.data) }); continue; }
+        const t = now.data?.targeting || {};
+        const a = ageOf(t);
+        const nowText = [
+          'age_min' in ch.after || 'age_max' in ch.after ? `גיל ${a.min}–${a.max}${t.targeting_automation?.advantage_audience === 1 ? ' (הצעת קהל, Advantage+ דלוק)' : ''}` : '',
+          'daily_budget' in ch.after ? `תקציב ${Math.round(num(now.data?.daily_budget) / 100)} ליום` : '',
+          'status' in ch.after ? `סטטוס ${now.data?.status}` : '',
+          'creative_id' in ch.after ? `קריאייטיב ${now.data?.creative?.id || '?'}` : '',
+          'targeting' in ch.after ? `מגדר ${t.genders ? (t.genders[0] === 1 ? 'גברים' : 'נשים') : 'כולם'}` : '',
+        ].filter(Boolean).join(' · ');
+        out.push({ id: Number(ch.id), state: stillAsBefore(now.data, ch.after) ? 'ok' : 'differs', text: nowText });
+      }
+      res.json({ success: true, results: out });
+    } catch (e: any) { res.json({ success: false, error: e?.message }); }
+  });
+
   app.post('/api/meta-ads/changes/:id/undo', async (req, res) => {
     if (!db()) return res.json({ success: false, error: 'אין מסד נתונים' });
     try {
