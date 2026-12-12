@@ -7,19 +7,23 @@
 //     cities) and the account's campaigns that can be copied (the builder's bases). The AI writes a PLAN:
 //     the structure it suggests (what to keep / stop / where the money goes), up to 3 NEW campaigns, each
 //     an instruction for the campaign builder + the base campaign to copy settings from + a budget, and
-//     changes to existing campaigns as advice (carried out from "🔧 ניתוח והצעות", which checks and
-//     executes with approval). Checked in code: a base must be a real campaign of the account, a budget
+//     changes to existing campaigns at every level (campaign / ad set / ad): executable ones carried out on
+//     a tap through the optimizer's checks (manualChange) or the ad sets' targeting edit; ad texts / pictures
+//     handed to the copywriter / creative agent; anything else advice. Checked in code: a base must be a real campaign of the account, a budget
 //     a number, ≤3 new campaigns. Stored as a job in mk_agent_jobs (agent campaign_planner).
 //  2. DRAFT  POST /api/agents/jobs/:id/plans/:pid/draft { instruction?, baseCampaignId? }
 //     = the builder's own createDraft (the same draft as "✨ קמפיין חדש מהוראה": places matched to Meta,
 //     texts, audience…), kept on the plan item (draftId) and opened in the builder for editing and
 //     "אשר והעלה" — uploaded PAUSED there. Once per plan item. The recommendation is marked done.
-// Nothing is written to Meta by this agent.
+// Nothing is written to Meta without the person's tap on that change.
 import express from 'express';
 import { db } from './db.js';
 import { currentTenant, currentUser } from './tenant.js';
-import { parseJson } from './campaignOptimizer.js';
-import { createDraft, listBases, KIND_HE } from './campaignBuilder.js';
+import { EXEC_ACTIONS, manualChange, parseJson } from './campaignOptimizer.js';
+import { editAdsetsTargeting } from './adEdits.js';
+import { ensureTables } from './db.js';
+import { adsCredsForCurrentBusiness } from './metaAdsSnapshot.js';
+import { createDraft, listBases, KIND_HE, searchPlaces, type Place } from './campaignBuilder.js';
 import { ensureJobs, jobOut, markRec } from './copywriter.js';
 import { aiJson } from './ai.js';
 import { brandForAi } from './brand.js';
@@ -40,7 +44,11 @@ const SYSTEM = `אתה מתכנן קמפיינים ממומנים בכיר (פי
 איך נבנה קמפיין חדש: בונה הקמפיינים מעתיק את ההגדרות של הסט הטוב ביותר של קמפיין בסיס (מטרה, טופס לידים / וואטסאפ, מיקומים, כללי ערך, קהלים מותאמים, תחומי עניין, הצעת מחיר) ואת המודעות החיות שלו, ומשנה רק: מקומות ורדיוס, גיל, מגדר, Advantage+, תקציב יומי, טקסטים, ואפשר להפוך לקמפיין וואטסאפ. לכן:
 - baseCampaignId חייב להיות אחד מ-bases - הקמפיין שההגדרות שלו הכי קרובות למה שאתה רוצה ושמביא תורים.
 - instruction = הוראה בעברית לבונה, ברורה ומלאה: שם, מקומות + רדיוס, גיל, מגדר, תקציב יומי בש"ח, ההצעה והזווית של הטקסטים, ואם וואטסאפ - "קמפיין וואטסאפ". לא לבקש דברים שהבונה לא יודע לעשות (קהל דומה חדש, שינוי מטרת אופטימיזציה, מיקומים חדשים) - אלה הולכים ל-changes כהערה.
-- שינויים בקמפיינים קיימים (עצירה, תקציב, גיל, מיקומים) - ב-changes, כהמלצה; הם מבוצעים ממסך "ניתוח והצעות" באישור.
+- שינויים בקמפיינים הקיימים - בכל רמה: קמפיין, סט ומודעה - ב-changes, כל שינוי עם action מהרשימה (בעל העסק מאשר כל אחד והוא מבוצע מיד):
+  pause_campaign / activate_campaign (targetId = הקמפיין), pause_adset / activate_adset, set_adset_daily_budget { dailyBudget } / set_campaign_daily_budget { dailyBudget } - במטבע החשבון (currency), עד ±50% מהקיים בבת אחת, set_adset_age { ageMin, ageMax } (18-65; עם Advantage+ מינימום עד 25), apply_value_rule_set { valueRuleSetId } (מ-valueRuleSetsInAccount), set_adset_places { places: [{ name: "שם יישוב בעברית", radiusKm }] } (מחליף את המקומות של הסט), set_adset_genders { genders: "all" | "female" | "male" }, pause_ad / activate_ad (targetId = המודעה; לא לעצור את המודעה הפעילה האחרונה בסט),
+  ad_texts { instruction } - טקסטים חדשים למודעות (targetIds = המודעות) - עובר לקופירייטר, ad_media { instruction } - תמונות / מידות חדשות למודעות - עובר לסוכן הקריאייטיב,
+  manual - כל דבר אחר (קהל דומה, שינוי מטרה, מיקומי מודעה) - הסבר בלבד.
+  targetId / targetIds = מזהים אמיתיים מהנתונים בלבד.
 
 כללים:
 - לבנות על מה שעובד (קהל / מודעה / הצעה שמביאים תורים זולים) - לצטט את המספרים.
@@ -56,12 +64,42 @@ const SYSTEM = `אתה מתכנן קמפיינים ממומנים בכיר (פי
  "structure": ["איך החשבון צריך להיראות אחרי התוכנית - שורה לכל קמפיין / סט: מה נשאר, מה נעצר, כמה תקציב"],
  "budget": { "nowDailyIls": 0, "afterDailyIls": 0, "note": "..." },
  "newCampaigns": [ { "title": "קצר", "why": "למה, עם המספרים", "baseCampaignId": "...", "dailyBudgetIls": 0, "instruction": "ההוראה המלאה לבונה", "successMetric": "איך נדע שזה עבד", "testDays": 7 } ] (0-3),
- "changes": [ { "campaignId": "...", "targetName": "שם הקמפיין / הסט / המודעה", "what": "מה לשנות", "why": "למה, עם המספרים" } ],
+ "changes": [ { "action": "...", "campaignId": "...", "targetId": "...", "targetIds": ["..."], "targetName": "שם הקמפיין / הסט / המודעה", "params": { }, "what": "מה לשנות, במילים", "why": "למה, עם המספרים" } ] (0-12, החשובים קודם),
  "testPlan": "איך נבדוק את התוכנית: כמה זמן, מה להשוות, מתי מחליטים"
 }`;
 
 const num = (v: any) => (Number.isFinite(Number(v)) ? Number(v) : null);
 const str = (v: any, n: number) => String(v ?? '').trim().slice(0, n);
+
+export const DIRECT = [...EXEC_ACTIONS, 'set_adset_places', 'set_adset_genders'] as string[];
+export const HANDOFF = ['ad_texts', 'ad_media'];
+const digits = (v: any) => String(v ?? '').replace(/\D/g, '');
+
+export function cleanChange(c: any, i: number) {
+  let action = String(c?.action || 'manual');
+  if (!DIRECT.includes(action) && !HANDOFF.includes(action)) action = 'manual';
+  const p = c?.params && typeof c.params === 'object' ? c.params : {};
+  const targetIds = (Array.isArray(c?.targetIds) ? c.targetIds : []).map(digits).filter(Boolean).slice(0, 6);
+  const targetId = digits(c?.targetId) || targetIds[0] || '';
+  const params: any = {};
+  if (/daily_budget/.test(action)) params.dailyBudget = num(p.dailyBudget);
+  if (action === 'set_adset_age') { params.ageMin = num(p.ageMin); params.ageMax = num(p.ageMax); }
+  if (action === 'apply_value_rule_set') params.valueRuleSetId = digits(p.valueRuleSetId);
+  if (action === 'set_adset_places') params.places = (Array.isArray(p.places) ? p.places : []).slice(0, 15).map((x: any) => ({ name: str(x?.name ?? x, 80), radiusKm: num(x?.radiusKm) })).filter((x: any) => x.name);
+  if (action === 'set_adset_genders') params.genders = ['all', 'female', 'male'].includes(p.genders) ? p.genders : null;
+  if (HANDOFF.includes(action)) params.instruction = str(p.instruction || c?.what, 1000);
+  // what can't be carried out as given becomes advice
+  const bad = (action !== 'manual' && !targetId)
+    || (/daily_budget/.test(action) && !(params.dailyBudget > 0))
+    || (action === 'set_adset_places' && !params.places.length)
+    || (action === 'set_adset_genders' && !params.genders);
+  return {
+    id: `c${i + 1}`, action: bad ? 'manual' : action,
+    campaignId: digits(c?.campaignId) || null, targetId, targetIds: targetIds.length ? targetIds : targetId ? [targetId] : [],
+    targetName: str(c?.targetName, 200), params, what: str(c?.what, 600), why: str(c?.why, 800),
+    status: 'open' as 'open' | 'done' | 'failed' | 'dismissed', result: null as any,
+  };
+}
 
 // keep the AI's plan inside what the builder can do
 export function cleanPlan(raw: any, bases: { id: string; name: string }[], fallbackBase: string | null) {
@@ -85,9 +123,7 @@ export function cleanPlan(raw: any, bases: { id: string; name: string }[], fallb
       draftId: null as number | null,
     };
   }).filter((n: any) => n.instruction && n.baseCampaignId);
-  const changes = (Array.isArray(raw?.changes) ? raw.changes : []).slice(0, 12).map((c: any) => ({
-    campaignId: String(c?.campaignId || '').replace(/\D/g, '') || null, targetName: str(c?.targetName, 200), what: str(c?.what, 600), why: str(c?.why, 800),
-  })).filter((c: any) => c.what);
+  const changes = (Array.isArray(raw?.changes) ? raw.changes : []).slice(0, 12).map((c: any, i: number) => cleanChange(c, i)).filter((c: any) => c.what);
   return {
     summary: str(raw?.summary, 2000),
     structure: (Array.isArray(raw?.structure) ? raw.structure : []).map((s: any) => str(s, 400)).filter(Boolean).slice(0, 12),
@@ -164,11 +200,72 @@ export function registerPlannerRoutes(app: express.Express) {
       const p = await ensureJobs();
       const r = (await p.query(`SELECT * FROM mk_agent_jobs WHERE id = $1 AND tenant_id = $2 AND agent = 'campaign_planner'`, [Number(req.params.id), currentTenant()])).rows[0];
       if (!r) return res.json({ success: false, error: 'לא נמצא' });
-      if (r.status !== 'draft' || (r.output?.newCampaigns || []).some((n: any) => n.draftId)) return res.json({ success: false, error: 'כבר נבנתה טיוטה מהתוכנית - פתחו תוכנית חדשה' });
+      if (r.status !== 'draft' || (r.output?.newCampaigns || []).some((n: any) => n.draftId) || (r.output?.changes || []).some((c: any) => c.status === 'done')) return res.json({ success: false, error: 'כבר נבנתה טיוטה מהתוכנית - פתחו תוכנית חדשה' });
       const output = await plan(r.input, r.input.bases || [], str(req.body?.instruction, 1000));
       await p.query(`UPDATE mk_agent_jobs SET output = $2::jsonb WHERE id = $1`, [r.id, JSON.stringify(output)]);
       res.json({ success: true, job: jobOut({ ...r, output }) });
     } catch (e: any) { res.json({ success: false, error: e?.message || 'שגיאה' }); }
+  });
+
+
+  // carry out one change to an existing campaign / ad set / ad - only on the person's tap, once,
+  // through the same checks as "🔧 ניתוח והצעות" (re-read, ±50% budget, last active ad…), logged in mk_changes
+  app.post('/api/agents/jobs/:id/changes/:cid/execute', async (req, res) => {
+    if (!db()) return res.json({ success: false, error: 'צריך מסד נתונים' });
+    const p = await ensureJobs();
+    const id = Number(req.params.id), cid = String(req.params.cid);
+    const job = (await p.query(`SELECT * FROM mk_agent_jobs WHERE id = $1 AND tenant_id = $2 AND agent = 'campaign_planner'`, [id, currentTenant()])).rows[0];
+    const ch = job?.output?.changes?.find((c: any) => c.id === cid);
+    if (!job || !ch) return res.json({ success: false, error: 'לא נמצא' });
+    if (!DIRECT.includes(ch.action)) return res.json({ success: false, error: 'השינוי הזה לא מבוצע מכאן' });
+    if (job.status === 'discarded') return res.json({ success: false, error: 'התוכנית בוטלה' });
+    // claim
+    const claim = await p.query(
+      `UPDATE mk_agent_jobs SET output = jsonb_set(output, '{changes}', (SELECT jsonb_agg(CASE WHEN x->>'id' = $3 THEN x || '{"status":"running"}'::jsonb ELSE x END) FROM jsonb_array_elements(output->'changes') x))
+       WHERE id = $1 AND tenant_id = $2 AND EXISTS (SELECT 1 FROM jsonb_array_elements(output->'changes') x WHERE x->>'id' = $3 AND x->>'status' IN ('open', 'failed')) RETURNING id`,
+      [id, currentTenant(), cid],
+    );
+    if (!claim.rowCount) return res.json({ success: false, error: 'השינוי כבר בוצע או בביצוע' });
+    let out: any;
+    try {
+      const params = { ...ch.params, ...(req.body?.params && typeof req.body.params === 'object' ? req.body.params : {}) };
+      const campaignId = ch.campaignId || '';
+      if (ch.action === 'set_adset_places' || ch.action === 'set_adset_genders') {
+        const creds = await adsCredsForCurrentBusiness();
+        if (!creds) throw new Error('חסר טוקן פרסום של פייסבוק בפורטל');
+        let places: Place[] | null = null; const missing: string[] = [];
+        if (ch.action === 'set_adset_places') {
+          places = [];
+          for (const pl of params.places || []) {
+            if (pl.key) { places.push(pl); continue; }
+            const hits = await searchPlaces(creds.token, pl.name);
+            const hit = hits.find(h => h.type === 'city') || hits[0];
+            if (hit) places.push({ ...hit, radiusKm: hit.type === 'city' ? (pl.radiusKm ?? null) : null }); else missing.push(pl.name);
+          }
+          if (missing.length) throw new Error(`לא מצאנו במטא: ${missing.join(', ')} - לא בוצע שינוי`);
+        }
+        const rs = await editAdsetsTargeting(await ensureTables(), creds, campaignId, ch.targetIds, places, ch.action === 'set_adset_genders' ? params.genders : null);
+        out = { success: rs.some((r: any) => r.ok), results: rs, error: rs.filter((r: any) => !r.ok).map((r: any) => `${r.name}: ${r.error}`).join(' · ') || undefined };
+      } else {
+        out = await manualChange(campaignId, { action: ch.action, targetId: ch.targetId, params, title: ch.what || 'שינוי מתוכנית הקמפיינים' });
+      }
+    } catch (e: any) { out = { success: false, error: e?.message || 'שגיאה' }; }
+    const cur = (await p.query(`SELECT output FROM mk_agent_jobs WHERE id = $1`, [id])).rows[0].output;
+    for (const c of cur.changes) if (c.id === cid) { c.status = out?.success ? 'done' : 'failed'; c.result = { ok: !!out?.success, error: out?.error || null, note: out?.note || null, by: who(), at: new Date().toISOString() }; }
+    await p.query(`UPDATE mk_agent_jobs SET output = $2::jsonb${out?.success ? `, status = 'applied', applied_by = $3, applied_at = now()` : ''} WHERE id = $1`, out?.success ? [id, JSON.stringify(cur), who()] : [id, JSON.stringify(cur)]);
+    if (out?.success) await markRec(p, job.report_id ? Number(job.report_id) : null, job.rec_id, id);
+    res.json({ success: !!out?.success, error: out?.error, note: out?.note, changes: cur.changes });
+  });
+
+  // "לא רלוונטי" on one change / a handed-off change marked as sent to its agent
+  app.post('/api/agents/jobs/:id/changes/:cid/status', async (req, res) => {
+    const p = await ensureJobs();
+    const st = ['open', 'dismissed', 'handed'].includes(req.body?.status) ? req.body.status : 'open';
+    const r = (await p.query(`SELECT output FROM mk_agent_jobs WHERE id = $1 AND tenant_id = $2 AND agent = 'campaign_planner'`, [Number(req.params.id), currentTenant()])).rows[0];
+    if (!r) return res.json({ success: false, error: 'לא נמצא' });
+    for (const c of r.output.changes || []) if (c.id === req.params.cid && c.status !== 'done' && c.status !== 'running') { c.status = st; if (req.body?.jobId) c.agentJobId = Number(req.body.jobId); }
+    await p.query(`UPDATE mk_agent_jobs SET output = $2::jsonb WHERE id = $1`, [Number(req.params.id), JSON.stringify(r.output)]);
+    res.json({ success: true, changes: r.output.changes });
   });
 
   // build one plan item as a draft in the campaign builder (nothing goes to Meta yet)

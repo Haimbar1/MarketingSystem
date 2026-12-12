@@ -7,11 +7,12 @@ import { Loader2 } from 'lucide-react';
 
 const post = (url: string, body?: any) => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) }).then(r => r.json()).catch(() => ({ success: false, error: 'שגיאת רשת' }));
 
-export default function PlannerPanel({ start, onBack, onOpenCampaign, onOpenDraft }: {
+export default function PlannerPanel({ start, onBack, onOpenCampaign, onOpenDraft, onAgent }: {
   start: { reportId?: number; recId?: string; instruction?: string; jobId?: number };
   onBack: () => void;
   onOpenCampaign?: (c: { id: string; name: string }) => void;
   onOpenDraft?: (id: number) => void;
+  onAgent?: (agent: 'copywriter' | 'creative', start: any) => void;
 }) {
   const [job, setJob] = useState<any>(null);
   const [busy, setBusy] = useState('');
@@ -118,15 +119,10 @@ export default function PlannerPanel({ start, onBack, onOpenCampaign, onOpenDraf
             </div>
 
             {out.changes?.length > 0 && (
-              <div className="space-y-1">
-                <b className="text-sm">🔧 שינויים בקמפיינים הקיימים (מבוצעים באישור מ"ניתוח והצעות")</b>
-                {out.changes.map((c: any, i: number) => (
-                  <div key={i} className="text-xs border border-gray-200 rounded-lg p-2">
-                    <b>{c.targetName}</b>: {c.what}
-                    {c.why && <p className="text-gray-600">{c.why}</p>}
-                    {c.campaignId && onOpenCampaign && <button onClick={() => onOpenCampaign({ id: c.campaignId, name: c.targetName })} className="text-blue-700 hover:underline">🔧 לבצע מ"ניתוח והצעות"</button>}
-                  </div>
-                ))}
+              <div className="space-y-2">
+                <b className="text-sm">🔧 שינויים בקמפיינים הקיימים — קמפיין, סט ומודעה ({out.changes.length})</b>
+                <p className="text-xs text-gray-500">כל שינוי מבוצע רק כשלוחצים עליו, עם אותן בדיקות של "ניתוח והצעות" (נקרא שוב ממטא, תקציב עד ±50%, לא עוצרים מודעה פעילה אחרונה), ונרשם עם אפשרות ביטול.</p>
+                {out.changes.map((c: any) => <ChangeRow key={c.id} c={c} job={job} cur={job.input?.currency} rate={job.input?.ilsPerCurrencyUnit} setJob={setJob} onOpenCampaign={onOpenCampaign} onAgent={onAgent} />)}
               </div>
             )}
 
@@ -138,6 +134,75 @@ export default function PlannerPanel({ start, onBack, onOpenCampaign, onOpenDraf
             </div>
           </>
         )}
+      </div>
+    </div>
+  );
+}
+
+const ACTION_HE: Record<string, string> = {
+  pause_campaign: '⏸️ עצירת קמפיין', activate_campaign: '▶️ הפעלת קמפיין', pause_adset: '⏸️ עצירת סט', activate_adset: '▶️ הפעלת סט',
+  set_adset_daily_budget: '💰 תקציב סט', set_campaign_daily_budget: '💰 תקציב קמפיין', set_adset_age: '🎂 גיל', apply_value_rule_set: '⚖️ כללי ערך',
+  set_adset_places: '📍 מקומות', set_adset_genders: '🚻 מגדר', pause_ad: '⏸️ עצירת מודעה', activate_ad: '▶️ הפעלת מודעה',
+  ad_texts: '✍️ טקסטים למודעה', ad_media: '🎨 תמונות למודעה', manual: '💡 המלצה',
+};
+const DIRECT = ['pause_campaign', 'activate_campaign', 'pause_adset', 'activate_adset', 'set_adset_daily_budget', 'set_campaign_daily_budget', 'set_adset_age', 'apply_value_rule_set', 'set_adset_places', 'set_adset_genders', 'pause_ad', 'activate_ad'];
+const GENDER_HE: Record<string, string> = { all: 'כולם', female: 'נשים', male: 'גברים' };
+
+function ChangeRow({ c, job, cur, rate, setJob, onOpenCampaign, onAgent }: any) {
+  const [budget, setBudget] = useState<string>(c.params?.dailyBudget != null ? String(c.params.dailyBudget) : '');
+  const [busy, setBusy] = useState(false);
+  const isBudget = /daily_budget/.test(c.action);
+  const curHe = ({ USD: '$', EUR: '€', ILS: '₪' } as Record<string, string>)[cur] || cur || '';
+  const detail = isBudget ? null
+    : c.action === 'set_adset_age' ? `${c.params.ageMin}–${c.params.ageMax}`
+    : c.action === 'set_adset_places' ? (c.params.places || []).map((p: any) => `${p.name}${p.radiusKm ? ` +${p.radiusKm} ק"מ` : ''}`).join(', ')
+    : c.action === 'set_adset_genders' ? GENDER_HE[c.params.genders] : c.params?.instruction || null;
+
+  const exec = async () => {
+    const msg = `לבצע עכשיו במטא: ${ACTION_HE[c.action]} — ${c.targetName || c.targetId}${isBudget ? ` ל-${budget} ${curHe} ליום` : detail ? ` (${detail})` : ''}?`;
+    if (!window.confirm(msg)) return;
+    setBusy(true);
+    const d = await post(`/api/agents/jobs/${job.id}/changes/${c.id}/execute`, isBudget ? { params: { dailyBudget: Number(budget) } } : {});
+    setBusy(false);
+    if (d?.changes) setJob((j: any) => ({ ...j, output: { ...j.output, changes: d.changes } }));
+    else if (!d?.success) window.alert(d?.error || 'הביצוע נכשל');
+  };
+  const setStatus = async (status: string, jobId?: number) => {
+    const d = await post(`/api/agents/jobs/${job.id}/changes/${c.id}/status`, { status, jobId });
+    if (d?.changes) setJob((j: any) => ({ ...j, output: { ...j.output, changes: d.changes } }));
+  };
+  const handOff = async () => {
+    await setStatus('handed');
+    onAgent?.(c.action === 'ad_texts' ? 'copywriter' : 'creative', { reportId: job.reportId, campaignId: c.campaignId, adIds: c.targetIds, instruction: c.params?.instruction || c.what });
+  };
+
+  const done = c.status === 'done', dismissed = c.status === 'dismissed';
+  return (
+    <div className={`text-xs border rounded-lg p-2 space-y-1 ${done ? 'bg-green-50 border-green-200' : dismissed ? 'opacity-50 border-gray-200' : 'border-gray-200'}`}>
+      <div className="flex flex-wrap items-center gap-1">
+        <span className="bg-gray-100 rounded px-1.5 font-bold">{ACTION_HE[c.action] || c.action}</span>
+        <b>{c.targetName}</b>
+      </div>
+      <p>{c.what}</p>
+      {detail && c.action !== 'manual' && <p className="text-gray-700">← {detail}</p>}
+      {c.why && <p className="text-gray-600">{c.why}</p>}
+      {isBudget && !done && (
+        <label className="flex items-center gap-1">תקציב יומי חדש:
+          <input value={budget} onChange={e => setBudget(e.target.value.replace(/[^\d.]/g, ''))} className="w-20 border rounded px-1" /> {curHe}
+          {rate && cur !== 'ILS' && Number(budget) > 0 && <span className="text-gray-500">(≈₪{Math.round(Number(budget) * rate)})</span>}
+        </label>
+      )}
+      {c.result && <p className={c.result.ok ? 'text-green-800' : 'text-red-700'}>{c.result.ok ? `✔️ בוצע · ${c.result.by}` : `✖️ ${c.result.error}`}{c.result.note ? ` · ${c.result.note}` : ''}</p>}
+      {c.status === 'handed' && <p className="text-purple-800">עבר לסוכן</p>}
+      <div className="flex flex-wrap gap-2 pt-0.5">
+        {DIRECT.includes(c.action) && !done && !dismissed && (
+          <button onClick={exec} disabled={busy} className="bg-sky-600 hover:bg-sky-700 text-white font-bold rounded px-2 py-1 disabled:opacity-50 flex items-center gap-1">{busy && <Loader2 className="w-3 h-3 animate-spin" />} ✅ בצע</button>
+        )}
+        {(c.action === 'ad_texts' || c.action === 'ad_media') && !dismissed && (
+          <button onClick={handOff} className={`${c.action === 'ad_texts' ? 'bg-purple-600 hover:bg-purple-700' : 'bg-pink-600 hover:bg-pink-700'} text-white font-bold rounded px-2 py-1`}>{c.action === 'ad_texts' ? '✍️ לקופירייטר' : '🎨 לסוכן הקריאייטיב'}</button>
+        )}
+        {c.action === 'manual' && c.campaignId && onOpenCampaign && <button onClick={() => onOpenCampaign({ id: c.campaignId, name: c.targetName })} className="text-blue-700 hover:underline">פתח את הקמפיין</button>}
+        {!done && (dismissed ? <button onClick={() => setStatus('open')} className="text-blue-700 hover:underline">בטל</button> : <button onClick={() => setStatus('dismissed')} className="text-gray-600 hover:underline">לא רלוונטי</button>)}
       </div>
     </div>
   );

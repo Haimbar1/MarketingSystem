@@ -146,6 +146,17 @@ export function registerAdEditRoutes(app: express.Express) {
       const genders = ['all', 'female', 'male'].includes(b.genders) ? b.genders : null;
       if (!ids.length) return res.json({ success: false, error: 'לא נבחרו סטים' });
       if (!places && !genders) return res.json({ success: false, error: 'אין מה לשנות' });
+      const results = await editAdsetsTargeting(p, creds, campaignId, ids, places, genders);
+      res.json({ success: results.some(r => r.ok), results });
+    } catch (e: any) {
+      res.json({ success: false, error: e?.message || 'שגיאה' });
+    }
+  });
+}
+
+// one or more ad sets' places / gender written in place (logged `set_targeting`, undoable) — shared by
+// "📍 מיקום ומגדר" and the campaign planner agent
+export async function editAdsetsTargeting(p: any, creds: { token: string; accountId: string }, campaignId: string, ids: string[], places: Place[] | null, genders: 'all' | 'female' | 'male' | null) {
       const results: any[] = [];
       for (const id of ids) {
         const st = await gget(id, creds.token, { fields: 'id,name,campaign_id,account_id,targeting' });
@@ -171,9 +182,5 @@ export function registerAdEditRoutes(app: express.Express) {
         await log(p, campaignId, 'adset', id, name, 'set_targeting', `שינוי ${what} בסט`, { targeting: before }, { targeting: t }, ok, ok ? null : metaErr(w.data));
         results.push({ id, name, ok, error: ok ? undefined : metaErr(w.data) });
       }
-      res.json({ success: results.some(r => r.ok), results });
-    } catch (e: any) {
-      res.json({ success: false, error: e?.message || 'שגיאה' });
-    }
-  });
+  return results;
 }

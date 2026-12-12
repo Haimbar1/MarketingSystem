@@ -140,9 +140,9 @@ export default function AnalystView({ onBack, onOpenCampaign, onOpenDraft }: { o
   };
 
   const cur = rep?.currency || '';
-  if (agentRun?.agent === 'copywriter') return <CopywriterPanel start={agentRun.start} onBack={() => { setAgentRun(null); load(); }} onOpenCampaign={onOpenCampaign} />;
-  if (agentRun?.agent === 'campaign_planner') return <PlannerPanel start={agentRun.start} onBack={() => { setAgentRun(null); load(); }} onOpenCampaign={onOpenCampaign} onOpenDraft={onOpenDraft} />;
-  if (agentRun?.agent === 'creative') return <CreativePanel start={agentRun.start} onBack={() => { setAgentRun(null); load(); }} onOpenCampaign={onOpenCampaign} />;
+  if (agentRun?.agent === 'copywriter') return <CopywriterPanel start={agentRun.start} onBack={() => { setAgentRun(agentRun.back || null); load(); }} onOpenCampaign={onOpenCampaign} />;
+  if (agentRun?.agent === 'campaign_planner') return <PlannerPanel start={agentRun.start} onBack={() => { setAgentRun(null); load(); }} onOpenCampaign={onOpenCampaign} onOpenDraft={onOpenDraft} onAgent={(agent, start) => setAgentRun({ agent, start, back: agentRun })} />;
+  if (agentRun?.agent === 'creative') return <CreativePanel start={agentRun.start} onBack={() => { setAgentRun(agentRun.back || null); load(); }} onOpenCampaign={onOpenCampaign} />;
   const runAgent = (agent: string, start: any) => setAgentRun({ agent, start });
   const recs = (rep?.recommendations || []).filter((r: any) => showDone || r.status === 'open');
   const byAgent = Object.keys(AGENTS).map(k => [k, recs.filter((r: any) => r.agent === k)] as [string, any[]]).filter(([, l]) => l.length);
