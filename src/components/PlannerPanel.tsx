@@ -198,7 +198,7 @@ function ChangeRow({ c, job, cur, rate, setJob, onOpenCampaign, onAgent }: any) 
     : c.action === 'set_adset_advantage_audience' ? (c.params.enabled ? 'להפעיל' : 'לבטל - רק הקהל שהוגדר') : c.params?.instruction || null;
 
   const exec = async () => {
-    const msg = `לבצע עכשיו במטא: ${ACTION_HE[c.action]} — ${c.targetName || c.targetId}${isBudget ? ` ל-${budget} ${curHe} ליום` : detail ? ` (${detail})` : ''}?`;
+    const msg = `לבצע עכשיו במטא: ${ACTION_HE[c.action] || c.action} — ${c.targetName || c.targetId}${isBudget ? ` ל-${budget} ${curHe} ליום` : detail ? ` (${detail})` : ''}?`;
     if (!window.confirm(msg)) return;
     setBusy(true);
     const d = await post(`/api/agents/jobs/${job.id}/changes/${c.id}/execute`, isBudget ? { params: { dailyBudget: Number(budget) } } : {});
@@ -234,7 +234,7 @@ function ChangeRow({ c, job, cur, rate, setJob, onOpenCampaign, onAgent }: any) 
       {c.result && <p className={c.result.ok ? 'text-green-800' : 'text-red-700'}>{c.result.ok ? `✔️ בוצע · ${c.result.by}` : `✖️ ${c.result.error}`}{c.result.note ? ` · ${c.result.note}` : ''}</p>}
       {c.status === 'handed' && <p className="text-purple-800">עבר לסוכן</p>}
       <div className="flex flex-wrap gap-2 pt-0.5">
-        {DIRECT.includes(c.action) && !done && !dismissed && (
+        {(DIRECT.includes(c.action) || !['manual', 'ad_texts', 'ad_media'].includes(c.action)) && !done && !dismissed && (
           <button onClick={exec} disabled={busy} className="bg-sky-600 hover:bg-sky-700 text-white font-bold rounded px-2 py-1 disabled:opacity-50 flex items-center gap-1">{busy && <Loader2 className="w-3 h-3 animate-spin" />} ✅ בצע</button>
         )}
         {(c.action === 'ad_texts' || c.action === 'ad_media') && !dismissed && (
