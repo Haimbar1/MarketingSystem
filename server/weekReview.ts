@@ -71,7 +71,8 @@ const SYSTEM_EXPLAIN = SYSTEM.split('\n4. changes')[0] + `
 המשימה עכשיו: רק ההסבר (סעיפים 1-3 ו-caveats). שינויים יבואו בשלב הבא.
 החזר JSON בלבד, בעברית:
 אם קיבלת recheck - זו בדיקה חוזרת: בעל העסק כבר ביצע שינויים כדי לחזור לשבוע ההוא (recheck.changesMadeSince, undone = בוטל). להשוות את ההגדרות של אז להגדרות של היום (current), ולומר במפורש מה כבר חזר להיות כמו אז ומה עדיין שונה. השינויים שבוצעו הם החזרה עצמה - לא לייחס להם את הירידה ולא להציע לבטל אותם. התוצאות של "היום" (14 הימים האחרונים) עוד לא משקפות שינוי שנעשה לפני יום-יומיים - לומר את זה.
-{ "summary": "3-5 משפטים: מה עשה את השבוע הזה טוב (בבדיקה חוזרת: מה כבר חזר ומה עדיין שונה)", "then": ["..."], "sinceThen": ["..."], "why": [{ "cause": "...", "confidence": "high" | "medium" | "low" }], "caveats": ["..."] }`;
+{ "summary": "2-3 משפטים קצרים: מה עשה את השבוע הזה טוב (בבדיקה חוזרת: מה כבר חזר ומה עדיין שונה)", "then": ["..."], "sinceThen": ["..."], "why": [{ "cause": "...", "confidence": "high" | "medium" | "low" }], "caveats": ["..."],
+  "compare": [ { "area": "תקציב" | "גיל" | "מגדר" | "מיקום" | "מיקומי מודעה" | "כללי ערך" | "קהל" | "מודעה" | "סטטוס" | "אחר", "item": "על מה (שם הקמפיין / הסט / המודעה, קצר)", "then": "הערך אז, קצר מאוד (למשל 28$ ליום, 45-65, פעילה)", "now": "הערך היום, קצר מאוד", "state": "same" | "different" | "unknown" } ] (4-10: ההגדרות החשובות שהשפיעו על השבוע ההוא, כל אחת אז מול היום לפי current ויומן הפעילות; same = היום כמו אז) }`;
 const SYSTEM_CHANGES = SYSTEM + `
 
 המשימה עכשיו: השלב השני. explanation = ההסבר שכבר כתבת (then / sinceThen / why) - לא לכתוב אותו שוב; לבנות ממנו את changes, newCampaigns, structure, budget, testPlan ו-summary קצר של מה מציעים. החזר את ה-JSON בלי then / sinceThen / why / caveats.
@@ -330,11 +331,24 @@ export async function thinkWeekReview(jobId: number) {
       sinceThen: (raw.sinceThen || []).map((x: any) => s(x, 400)).filter(Boolean).slice(0, 12),
       why: (raw.why || []).map((x: any) => ({ cause: s(x?.cause ?? x, 400), confidence: ['high', 'medium', 'low'].includes(x?.confidence) ? x.confidence : 'medium' })).filter((x: any) => x.cause).slice(0, 8),
       caveats: (raw.caveats || []).map((x: any) => s(x, 400)).filter(Boolean).slice(0, 6),
+      compare: (Array.isArray(ex.compare) ? ex.compare : []).map((x: any) => ({ area: s(x?.area, 30), item: s(x?.item, 120), then: s(x?.then, 80), now: s(x?.now, 80), state: ['same', 'different'].includes(x?.state) ? x.state : 'unknown' })).filter((x: any) => x.item || x.then || x.now).slice(0, 10),
+      numbers: weekNumbers(data.crmWeeks || [], since),
+      recheck: !!row.input.weekReview?.recheck,
       logEvents: row.input.logEvents || 0, logError: row.input.logError || null, skippedNoop: skipped,
     },
   };
   await p.query(`UPDATE mk_agent_jobs SET output = $2::jsonb WHERE id = $1 AND output IS NULL`, [jobId, JSON.stringify(output)]);
   return jobOut((await p.query(`SELECT * FROM mk_agent_jobs WHERE id = $1`, [jobId])).rows[0]);
+}
+
+// the good week's numbers next to the latest week, from the CRM weeks the chart shows (computed, not the AI's)
+export function weekNumbers(weeks: any[], since: string) {
+  const row = (w: any) => w && ({ from: w.from || w.since, to: w.to || w.until, leads: w.leads ?? null, booked: w.booked ?? null, spendIls: w.spendIls ?? null,
+    cplIls: w.leads ? Math.round(w.spendIls / w.leads) : null, cpbIls: w.booked ? Math.round(w.spendIls / w.booked) : null, maturity: w.maturity });
+  const then = weeks.find((w: any) => (w.from || w.since) === since);
+  const last = weeks[weeks.length - 1];
+  if (!then || !last || last === then) return null;
+  return { then: row(then), now: row(last) };
 }
 
 export function registerWeekReviewRoutes(app: express.Express) {

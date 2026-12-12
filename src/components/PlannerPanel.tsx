@@ -2,6 +2,7 @@
 // existing campaigns, test plan) and up to 3 new campaigns — each with its base campaign and the
 // instruction for the builder (editable), "📝 בנה טיוטה" = the builder's draft, opened in the builder for
 // review and "אשר והעלה" (uploaded PAUSED). Server: server/campaignPlanner.ts.
+import WeekSummary from './WeekSummary';
 import ReusedBar from './ReusedBar';
 import React, { useEffect, useState } from 'react';
 import { Loader2 } from 'lucide-react';
@@ -116,17 +117,7 @@ export default function PlannerPanel({ start, onBack, onOpenCampaign, onOpenDraf
         )}
         {!job?.analyst && job?.instruction && <p className="text-xs bg-sky-50 border border-sky-200 rounded-lg p-2"><b>ההוראה:</b> {job.instruction}</p>}
 
-        {out?.week && (
-          <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 space-y-2 text-sm">
-            <b>🔍 השבוע <span dir="ltr">{out.week.since.slice(8, 10)}.{out.week.since.slice(5, 7)}–{out.week.until.slice(8, 10)}.{out.week.until.slice(5, 7)}</span></b>
-            {out.week.then?.length > 0 && <div><div className="text-xs font-bold text-gray-700">מה רץ אז</div>{out.week.then.map((t: string, i: number) => <p key={i} className="text-xs">• {t}</p>)}</div>}
-            {out.week.sinceThen?.length > 0 && <div><div className="text-xs font-bold text-gray-700">מה השתנה מאז</div>{out.week.sinceThen.map((t: string, i: number) => <p key={i} className="text-xs">• {t}</p>)}</div>}
-            {out.week.why?.length > 0 && <div><div className="text-xs font-bold text-gray-700">למה הוא היה טוב</div>{out.week.why.map((w: any, i: number) => <p key={i} className="text-xs">• {w.cause} <span className="text-gray-500">({w.confidence === 'high' ? 'ביטחון גבוה' : w.confidence === 'low' ? 'ביטחון נמוך' : 'ביטחון בינוני'})</span></p>)}</div>}
-            {out.week.caveats?.length > 0 && <div className="text-xs text-amber-900">⚠️ {out.week.caveats.join(' · ')}</div>}
-            <p className="text-[11px] text-gray-500">{out.week.logError ? `יומן הפעילות של מטא לא נקרא (${out.week.logError}) - ההשוואה רק לפי התוצאות.` : `נקראו ${out.week.logEvents} שינויים מיומן הפעילות של החשבון.`} השינויים לחזרה - למטה, כל אחד מבוצע רק בלחיצה.</p>
-            {out.week.skippedNoop?.length > 0 && <p className="text-[11px] text-gray-500">הוסרו {out.week.skippedNoop.length} הצעות שלא משנות כלום (כבר במצב הזה): {out.week.skippedNoop.join(' · ')}</p>}
-          </div>
-        )}
+        {out?.week && <WeekSummary week={out.week} changes={out.changes || []} />}
         {out && (
           <>
             <div className="rounded-lg border border-gray-200 p-3 space-y-2">
