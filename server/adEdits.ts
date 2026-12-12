@@ -211,7 +211,7 @@ export async function restoreAdCreative(p: any, creds: { token: string; accountI
   const cr = await gget(creativeId, creds.token, { fields: 'id,account_id,name' });
   if (!cr.ok || (cr.data?.account_id && `act_${cr.data.account_id}` !== creds.accountId)) return { success: false, error: 'הקריאייטיב של אז לא נמצא בחשבון' };
   const before = String(ad.data.creative?.id || '');
-  if (before === creativeId) return { success: true, note: 'המודעה כבר עם הקריאייטיב של אז' };
+  if (before === creativeId) return { success: false, error: 'לא בוצע שינוי: המודעה כבר עם הקריאייטיב הזה - הטקסט והמדיה שלה לא הוחלפו מאז, אין מה לשחזר' };
   const w = await gpost(adId, creds.token, { creative: JSON.stringify({ creative_id: creativeId }) });
   const ok = w.ok && w.data?.success !== false;
   await log(p, String(ad.data.campaign_id), 'ad', adId, String(ad.data.name), 'replace_creative', 'החזרת הקריאייטיב של השבוע הטוב', { creative_id: before }, { creative_id: creativeId }, ok, ok ? null : metaErr(w.data));

@@ -84,6 +84,7 @@ const SYSTEM_CHANGES = SYSTEM + `
   recreate_ad (targetId = המודעה של אז) - כשהמודעה נמחקה / בארכיון: מודעה חדשה באותו סט מהקריאייטיב שלה (מושהית),
   activate_ad - כשהיא רק עצורה.
   אם המודעה נערכה ואין previousCreatives מתאים - manual עם הטקסט / המדיה של אז מיומן הפעילות, כדי להחזיר ידנית.
+  currentCreative.sameAsThen = true → המודעה רצה היום עם אותו קריאייטיב כמו אז: הטקסט והמדיה לא הוחלפו (עריכות ביומן היו בהגדרות אחרות), ואין מה לשחזר בה - לא restore_ad_creative, ולא לייחס את הירידה לעריכת הקריאייטיב. creativeId חייב להיות מ-previousCreatives בלבד, לעולם לא currentCreative.
 - בדרך כלל 3-8 שינויים. אם באמת אין מה להחזיר - changes ריק ולומר את זה ב-summary.`;
 
 // the data the AI gets, trimmed (an old job's stored input too)
@@ -118,7 +119,7 @@ async function weekAdsState(data: any, until: string) {
     for (const id of fromLog) if (id !== String(d.creative?.id) && !prev.has(id)) prev.set(id, { id, from: 'activity log' });
     return {
       adId: a.adId, name: d.name || a.ad, adsetId: a.adsetId, campaignId: a.campaignId, statusToday: d.effective_status || 'לא נמצאה (נמחקה?)',
-      currentCreative: d.creative ? { id: String(d.creative.id), created: d.creative.created_time, editedSinceThen: String(d.creative.created_time || '') > end } : null,
+      currentCreative: d.creative ? { id: String(d.creative.id), created: d.creative.created_time, sameAsThen: String(d.creative.created_time || '') <= end } : null,
       previousCreatives: [...prev.values()].slice(0, 6), weekSpend: a.spend, weekLeads: a.leads,
     };
   }));
@@ -265,6 +266,7 @@ export async function thinkWeekReview(jobId: number) {
     data.valueRuleSets = (vr?.data?.data || []).map((x: any) => ({ id: String(x.id), name: x.name, status: x.status }));
   }
   if (!data.weekAds) data.weekAds = await within(weekAdsState(data, until), 15000, []);
+
   const forChanges = {
     valueRuleSets: data.valueRuleSets, weekAds: data.weekAds,
     today: data.today, week: data.week, currency: data.currency, ilsPerCurrencyUnit: data.ilsPerCurrencyUnit, crmWeeks: data.crmWeeks,
@@ -291,6 +293,12 @@ export async function thinkWeekReview(jobId: number) {
   }
   const skipped: string[] = [];
   plan.changes = plan.changes.filter((c: any) => {
+    if (c.action === 'restore_ad_creative') {
+      const wa = (data.weekAds || []).find((a: any) => a.adId === String(c.targetId));
+      const id = String(c.params?.creativeId || '');
+      if (wa?.currentCreative?.id === id) { skipped.push(`${c.targetName || c.targetId}: כבר עם הקריאייטיב של אז - אין מה לשחזר`); return false; }
+      if (wa && !(wa.previousCreatives || []).some((x: any) => x.id === id)) { c.action = 'manual'; c.what = `${c.what || ''} (לא נמצאה במטא גרסה קודמת כזו - לבדוק ידנית)`.trim(); return true; }
+    }
     const cur = state.get(String(c.targetId));
     if (!cur) return true;
     const noop = (/^activate_/.test(c.action) && cur.status === 'ACTIVE')
