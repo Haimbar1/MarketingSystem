@@ -6,7 +6,7 @@ import { Loader2, RefreshCw } from 'lucide-react';
 
 const post = (url: string, body?: any) => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) }).then(r => r.json()).catch(() => ({ success: false, error: 'שגיאת רשת' }));
 const when = (s: string) => { try { return new Date(s).toLocaleString('he-IL', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Jerusalem' }); } catch { return ''; } };
-const errText = (e: any) => (/#613/.test(String(e)) ? 'מטא מרשה שינוי אחד למודעה כל 30 שניות - חכו חצי דקה ונסו שוב' : String(e || 'שגיאה'));
+const errText = (e: any) => (/#613/.test(String(e)) ? 'מטא מרשה רק שינוי אחד למודעה כל 30 שניות, ולכן סירבה' : String(e || 'שגיאה'));
 const KIND_HE: Record<string, string> = { rec: '🧠 הצעת האנליסט', manual: '✋ שינוי ידני', planner: '🧭 תוכנית', creative: '🎨 קריאייטיב', copywriter: '✍️ קופירייטר' };
 const OBJ_HE: Record<string, string> = { campaign: 'קמפיין', adset: 'סט', ad: 'מודעה' };
 
@@ -55,7 +55,7 @@ export default function ActivityPanel({ campaignId, currency = '', campaignName 
   };
   const undo = async (c: any) => {
     // a swap of an ad's creative: undoing it also undoes the swaps of that ad after it (back to how it was before)
-    const later = c.action === 'replace_creative' ? (data?.changes || []).filter(x => x.action === 'replace_creative' && x.object_id === c.object_id && x.status === 'done' && !x.undone_at && !x.undo_of && x.done_at >= c.done_at).length : 1;
+    const later = c.action === 'replace_creative' ? (data?.changes || []).filter(x => x.action === 'replace_creative' && x.object_id === c.object_id && x.status === 'done' && !x.undone_at && !x.undo_of && new Date(x.done_at).getTime() >= new Date(c.done_at).getTime()).length : 1;
     if (!window.confirm(later > 1 ? `להחזיר את המודעה "${c.object_name}" למה שהייתה לפני השינוי הזה? זה מבטל ${later} החלפות שנעשו בה מאז (התמונות / הכרטיסים שנוספו יוסרו). המודעה חוזרת לבדיקה קצרה של מטא.` : `לבטל את השינוי "${c.title}"? הערך הקודם ייכתב חזרה במטא.`)) return;
     setBusy(`u${c.id}`);
     const d = await post(`/api/meta-ads/changes/${c.id}/undo`);
@@ -66,6 +66,13 @@ export default function ActivityPanel({ campaignId, currency = '', campaignName 
 
   if (!data) return err ? <p className="text-sm text-red-700 bg-red-50 rounded-lg p-3">{err}</p> : <p className="text-sm text-gray-500 flex items-center gap-2"><Loader2 className="w-4 h-4 animate-spin" /> טוען את השינויים…</p>;
   const shown = data.changes.filter(c => filter === 'all' || (filter === 'failed' ? c.status !== 'done' : c.status === 'done'));
+  const groups: { items: any[] }[] = [];
+  for (const c of shown) {
+    const g = groups[groups.length - 1], last = g?.items[g.items.length - 1];
+    const same = last && last.object_id === c.object_id && last.action === c.action && last.status === c.status && !!last.undone_at === !!c.undone_at && !last.undo_of && !c.undo_of
+      && Math.abs(new Date(last.done_at).getTime() - new Date(c.done_at).getTime()) < 20 * 60000;
+    if (same) g.items.push(c); else groups.push({ items: [c] });
+  }
   return (
     <div className="space-y-3 text-xs">
       <div className="flex items-center justify-between gap-2">
@@ -105,23 +112,35 @@ export default function ActivityPanel({ campaignId, currency = '', campaignName 
             <button key={id} onClick={() => setFilter(id)} className={`rounded-full px-2.5 py-0.5 border ${filter === id ? 'bg-gray-800 text-white border-gray-800' : 'bg-white border-gray-300 text-gray-700'}`}>{l}</button>
           ))}
         </div>
-        {!shown.length && <p className="text-gray-500">אין שינויים להצגה.</p>}
-        {shown.map(c => {
+        {!groups.length && <p className="text-gray-500">אין שינויים להצגה.</p>}
+        {groups.map(g => {
+          const c = g.items[0], oldest = g.items[g.items.length - 1];
+          const n = g.items.length;
           const ok = c.status === 'done';
-          const canUndo = ok && !c.undone_at && !c.undo_of && c.action !== 'delete';
+          const undone = !!c.undone_at;
+          const canUndo = ok && !undone && !c.undo_of && c.action !== 'delete';
           return (
-            <div key={c.id} className={`rounded-lg border p-2 space-y-0.5 ${c.undone_at ? 'opacity-60 border-gray-200' : ok ? 'border-green-200 bg-green-50/50' : 'border-red-200 bg-red-50/50'}`}>
+            <div key={c.id} className={`rounded-xl border p-2.5 space-y-1 ${undone ? 'opacity-60 border-gray-200' : ok ? 'border-green-200 bg-green-50/50' : 'border-red-200 bg-red-50/50'}`}>
               <div className="flex flex-wrap items-center gap-1.5">
-                <span className={`font-bold rounded px-1.5 ${c.undone_at ? 'bg-gray-200 text-gray-700' : ok ? 'bg-green-100 text-green-800' : 'bg-red-100 text-red-700'}`}>{c.undone_at ? '↩️ בוטל' : c.undo_of ? '↩️ ביטול' : ok ? '✅ בוצע' : '❌ נכשל'}</span>
+                <span className={`font-bold rounded px-1.5 ${undone ? 'bg-gray-200 text-gray-700' : ok ? 'bg-green-100 text-green-800' : 'bg-red-100 text-red-700'}`}>{undone ? '↩️ בוטל' : c.undo_of ? '↩️ ביטול' : ok ? '✅ בוצע' : '❌ לא בוצע'}{n > 1 ? ` ×${n}` : ''}</span>
                 <span className="font-bold text-gray-800">{c.title}</span>
               </div>
               <div className="text-gray-600">{OBJ_HE[c.object_type] || c.object_type}: {c.object_name || c.object_id}{describe(c, currency) ? ` · ${describe(c, currency)}` : ''}{!campaignId && campaignName && c.campaign_id ? ` · ${campaignName(c.campaign_id)}` : ''}</div>
-              {!ok && c.error && <div className="text-red-700">{errText(c.error)}</div>}
+              {!ok && (
+                <div className="space-y-0.5">
+                  {c.error && <div className="text-red-700">למה: {errText(c.error)}</div>}
+                  <div className="text-gray-700 bg-white/70 rounded px-1.5 py-1">ℹ️ {n > 1 ? `${n} הניסיונות האלה` : 'הניסיון הזה'} לא שינ{n > 1 ? 'ו' : 'ה'} שום דבר במטא - אין מה לבטל.{c.action === 'replace_creative' ? ' (תמונות שנוספו לקרוסלה - הסוכן כבר לא מוסיף לקרוסלה, ולכן גם לא ינסה שוב.)' : ' כדי לנסות שוב - הכפתור "🔁 נסה שוב" למעלה, אם הוא שם.'}</div>
+                </div>
+              )}
               <div className="flex flex-wrap items-center gap-2 text-gray-500">
-                <span>{when(c.done_at)} · {c.done_by}</span>
-                {c.undone_at && <span>· בוטל {when(c.undone_at)}</span>}
-                {canUndo && <button onClick={() => undo(c)} disabled={!!busy} className="text-blue-700 font-bold hover:underline disabled:opacity-50">{busy === `u${c.id}` ? 'מבטל…' : c.action === 'replace_creative' ? '↩️ החזר את המודעה למה שהייתה לפני זה' : '↩️ בטל'}</button>}
+                <span>{n > 1 ? `${when(oldest.done_at)}–${when(c.done_at).slice(-5)}` : when(c.done_at)} · {c.done_by}</span>
+                {undone && <span>· בוטל {when(c.undone_at)}</span>}
               </div>
+              {canUndo && (
+                <button onClick={() => undo(oldest)} disabled={!!busy} className="bg-white border-2 border-blue-600 text-blue-700 font-bold rounded-lg px-3 py-1.5 hover:bg-blue-50 disabled:opacity-50">
+                  {busy === `u${oldest.id}` ? 'מבטל…' : c.action === 'replace_creative' ? `↩️ בטל ${n > 1 ? `את ${n} השינויים` : 'את השינוי'} - המודעה תחזור למה שהייתה` : '↩️ בטל את השינוי'}
+                </button>
+              )}
             </div>
           );
         })}
