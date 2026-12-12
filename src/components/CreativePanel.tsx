@@ -289,7 +289,7 @@ export default function CreativePanel({ start, onBack, onOpenCampaign }: { start
 
         {job && <GalleryPicks job={job} picked={picked} setPicked={setPicked} disabled={!!result || job.status !== 'draft'} onOutput={o => setJob((j: any) => ({ ...j, output: o }))} />}
 
-        {job?.status === 'draft' && !result && <ResizeBox jobId={job.id} onOutput={o => setJob((j: any) => ({ ...j, output: o }))} onMade={keys => setPicked(p => ({ ...p, ...Object.fromEntries(keys.map(k => [k, true])) }))} onAttach={goToAttach} attachCount={items().length} />}
+        {job?.status === 'draft' && !result && out?.media !== 'video' && <ResizeBox jobId={job.id} onOutput={o => setJob((j: any) => ({ ...j, output: o }))} onMade={keys => setPicked(p => ({ ...p, ...Object.fromEntries(keys.map(k => [k, true])) }))} onAttach={goToAttach} attachCount={items().length} />}
 
         {(out?.concepts || []).map((c: any) => (
           <div key={c.id} className="border border-gray-200 rounded-lg p-3 space-y-2 text-xs">

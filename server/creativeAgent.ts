@@ -54,6 +54,13 @@ const SYSTEM = `אתה מנהל קריאייטיב של מודעות ממומנ�
  "videoIdeas": [ { "adId": "...", "title": "...", "hook": "מה רואים בשנייה הראשונה", "script": "מה קורה בסרטון", "lengthSec": 8, "aspect": "9:16" | "16:9" } ] (1-2 כשהבריף מדבר על סרטון, אחרת 0-2)
 }`;
 
+export const VIDEO_RE = /וידאו|וידיאו|סרטון|סרטונים|רילס|ריל\b|reels?\b|video/i;
+export function wantsVideo(b: any, rec: any) {
+  if (b?.media === 'video') return true;
+  if (b?.media === 'image') return false;
+  return VIDEO_RE.test(rec ? `${rec.title || ''} ${rec.brief || ''}` : String(b?.instruction || ''));
+}
+
 // where a new picture goes in each kind of ad (always a new paused ad next to the old one)
 export function targetFor(ad: any): any {
   const kind = ad.kind;
@@ -76,7 +83,9 @@ export async function startCreative(b: any) {
   if (!report) throw new Error('צריך ניתוח של האנליסט (הריצו "נתח עכשיו")');
   const rec = b.recId ? (report.recommendations || []).find((r: any) => r.id === String(b.recId)) : null;
   const again = await reuseJob('creative', reportId, rec?.id || null, b.adIds?.length ? null : String(b.instruction || '').slice(0, 1000) || null, !!b.fresh);
-  if (again) return again;
+  // a picture plan made earlier for a video recommendation (before videos were told apart) is planned again
+  if (again && !(wantsVideo(b, rec) && again.status === 'draft' && again.output?.media !== 'video')) return again;
+  if (again) await reuseJob('creative', reportId, rec?.id || null, b.adIds?.length ? null : String(b.instruction || '').slice(0, 1000) || null, true);
   const campaignId = String(rec?.campaignId || b.campaignId || '').replace(/\D/g, '');
   const camp = report.data?.campaigns?.find((c: any) => c.id === campaignId);
   if (!camp) throw new Error('הקמפיין לא נמצא בניתוח - הריצו "נתח עכשיו"');
@@ -98,6 +107,10 @@ export async function startCreative(b: any) {
     ads: ads.map((a: any) => ({ adId: a.id, name: a.name, adsetId: a.adsetId, kind: a.kind, placementRules: a.placementRules, media: a.media, bodies: (a.bodies || []).map((t: string) => t.slice(0, 300)), titles: a.titles, last30: a.m30, crm30: a.crm30 })),
   };
   if (!input.analyst && !input.instruction) throw new Error('צריך הוראה לסוכן הקריאייטיב');
+  // a recommendation about a video gets a video, not pictures (Haim, 2026-12-12 — a card "a new video version
+  // against ad fatigue" had a "create new pictures" button)
+  const media = wantsVideo(b, rec) ? 'video' : 'image';
+  if (media === 'video') (input as any).mediaWanted = 'video - רק videoIdeas (1-2). בלי concepts ובלי galleryPicks: בעל העסק ביקש סרטון, לא תמונות.';
   const t0 = Date.now();
   const gallery = await Promise.race([galleryList().catch(() => [] as any[]), new Promise<any[]>(r => setTimeout(() => r([]), 15000))]);
   (input as any).gallery = galleryForAi(gallery);
@@ -121,8 +134,9 @@ export async function startCreative(b: any) {
     .map((x: any) => ({ hash: x.g.hash, url: x.g.url, aspect: x.g.aspect, adId: x.ad.id, adName: x.ad.name, why: x.why, perf: x.g.perf, source: x.g.source }));
   const output = {
     summary: String(parsed.summary || ''),
-    concepts,
-    galleryPicks,
+    media,
+    concepts: media === 'video' ? [] : concepts,
+    galleryPicks: media === 'video' ? [] : galleryPicks,
     videoIdeas: (Array.isArray(parsed.videoIdeas) ? parsed.videoIdeas : []).slice(0, 2).map((v: any, i: number) => {
       const ad = known.get(String(v?.adId)) || ads[0];
       return {

@@ -371,7 +371,8 @@ export default function AnalystView({ onBack, onOpenCampaign, onOpenDraft, initi
             <div className="space-y-2">
               <button onClick={() => { const t = window.prompt('מה לבקש? (למשל: "להעביר תקציב לקהל שמביא תורים זולים" או "תוכנית לחודש הבא ב-150 ש\"ח ליום")'); if (t?.trim()) runAgent('campaign_planner', { reportId: rep.id, instruction: t.trim() }); }} className="w-full border-2 border-dashed border-sky-300 text-sky-800 rounded-xl py-2 text-sm font-bold hover:bg-sky-50">➕ לבקש שינוי משלי</button>
               {recs.map((r: any) => {
-                const a = ACTION[r.agent] || ACTION.campaign_planner;
+                const isVideo = r.agent === 'creative' && /וידאו|וידיאו|סרטון|רילס|reels?\b|video/i.test(`${r.title || ''} ${r.brief || ''}`);
+                const a = isVideo ? { ...ACTION.creative, label: '🎬 צור סרטון חדש' } : (ACTION[r.agent] || ACTION.campaign_planner);
                 const done = r.status === 'done', dismissed = r.status === 'dismissed';
                 return (
                   <div key={r.id} className={`rounded-xl border p-3 space-y-2 ${done ? 'bg-green-50 border-green-200' : dismissed ? 'opacity-50 border-gray-200' : r.priority === 1 ? 'border-red-200' : 'border-gray-200'}`}>
