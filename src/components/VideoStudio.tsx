@@ -120,6 +120,14 @@ export default function VideoStudio({ jobId, idea, disabled, onOutput }: { jobId
   const save = async () => { if (dirty) apply(await post(base, { scenes }, 'PUT')); };
 
   const write = () => run(scenes.length ? 'משנה את התסריט…' : 'כותב תסריט…', async () => { apply(await post(`${base}/script`, { instruction, scenes: dirty ? scenes : undefined })); setInstruction(''); });
+  // 🎭 one tone for the whole video (next to the voice); a scene can override it
+  const toneName = (e: string) => (EMOTION_OPTS.find(([v]) => v === e) || EMOTION_OPTS[0])[1];
+  const setVideoTone = (e: string) => run('מעדכן טון…', async () => {
+    if ((idea.emotion || '') === e) return;
+    const affected = scenes.filter(s => s.audio && !s.emotion).length;
+    if (affected && !window.confirm(`לשנות את הטון של הסרטון ל"${toneName(e)}"? ${affected} סצנות שמוקראות בטון של הסרטון יוקראו מחדש ב"🎬 צור את הסרטון" (סצנות עם טון משלהן לא ישתנו).`)) return;
+    await save(); apply(await post(base, { emotion: e }, 'PUT'));
+  });
   const setVoice = (v: any) => run('בוחר קול…', async () => {
     if (v.name === idea.voice?.name) return;
     if (scenes.some(s => s.audio) && !window.confirm(`להחליף לקול ${v.name}? ההקראות הקיימות יימחקו, ו"🎬 צור את הסרטון" יקריא הכל מחדש בקול החדש (התמונות נשארות).`)) return;
@@ -267,6 +275,13 @@ export default function VideoStudio({ jobId, idea, disabled, onOutput }: { jobId
           </div>
         )}
         {idea.voice && <p className="text-gray-600">נבחר: <b>{idea.voice.name}</b></p>}
+        <div className="flex flex-wrap items-center gap-1.5 pt-1">
+          <b>🎭 טון לכל הסרטון:</b>
+          {EMOTION_OPTS.map(([v, l]) => (
+            <button key={v || 'none'} disabled={disabled || !!busy} onClick={() => setVideoTone(v)} className={`rounded-full px-2.5 py-0.5 border ${(idea.emotion || '') === v ? 'bg-purple-600 text-white border-purple-600' : 'bg-white border-purple-300 hover:bg-purple-50'}`}>{l}</button>
+          ))}
+        </div>
+        <p className="text-gray-500">כל הסצנות מוקראות בטון הזה, אלא אם בחרתם לסצנה טון אחר (בתוך הסצנה).</p>
       </div>
 
       {/* the music */}
@@ -314,10 +329,13 @@ export default function VideoStudio({ jobId, idea, disabled, onOutput }: { jobId
               <input value={s.caption || ''} disabled={disabled} onChange={e => edit(i, { caption: e.target.value })} className="w-full border border-gray-300 rounded p-1" />
             </label>
             <div className="flex flex-wrap items-center gap-2">
-              <span>🎭 טון הקריין:</span>
-              <select value={s.emotion || ''} disabled={disabled} onChange={e => edit(i, { emotion: e.target.value })} className="border border-gray-300 rounded px-1">
-                {EMOTION_OPTS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+              <span>🎭 טון:</span>
+              <select value={s.emotion || ''} disabled={disabled} onChange={e => edit(i, { emotion: e.target.value })} className={`border rounded px-1 ${s.emotion ? 'border-purple-500 bg-purple-50 font-bold' : 'border-gray-300'}`}>
+                <option value="">כמו הסרטון ({toneName(idea.emotion || '')})</option>
+                <option value="neutral">😐 רגיל (בלי טון)</option>
+                {EMOTION_OPTS.filter(([v]) => v).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
               </select>
+              {s.emotion && <span className="text-purple-700">טון משלה</span>}
               <label className="flex items-center gap-1"><input type="checkbox" checked={!!s.confetti} disabled={disabled} onChange={e => edit(i, { confetti: e.target.checked })} /> 🎉 קונפטי</label>
             </div>
             {s.kind === 'motion' ? (
@@ -349,6 +367,7 @@ export default function VideoStudio({ jobId, idea, disabled, onOutput }: { jobId
             {!dirty && (
               <div className="flex flex-wrap items-center gap-2 pt-1">
                 {s.audio ? <PlayAudio key={s.audio.assetId} id={s.audio.assetId} /> : null}
+                {s.audio?.model && s.audio.model !== 'eleven_v3' && <span className="text-amber-800" title={s.audio.fallbackWhy || ''}>⚠️ הוקרא במודל הישן של ElevenLabs - בלי טון{s.audio.fallbackWhy ? ` (eleven_v3 ענה: ${s.audio.fallbackWhy})` : ''}</span>}
                 <button disabled={disabled || !!busy || !idea.voice} title={!idea.voice ? 'קודם בוחרים קול למעלה' : busy ? 'מחכה שהפעולה הנוכחית תסתיים' : ''} onClick={() => voiceOne(s.id)} className="bg-white border border-purple-300 hover:bg-purple-50 rounded px-2 py-1 disabled:opacity-40 disabled:cursor-not-allowed">{s.audio ? '🔄 הקרא מחדש' : '🔊 הקרא'}</button>
                 {s.kind === 'motion' ? <span className="text-purple-700">🎨 גרפיקה מונפשת - תופיע בחיבור לסרטון</span> : <>
                 {s.visualAsset ? <AssetMedia id={s.visualAsset.assetId} kind={s.visualAsset.kind} /> : null}

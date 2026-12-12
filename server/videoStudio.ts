@@ -82,23 +82,40 @@ async function ensureOwnVoice(v: { id: string; name: string; publicOwnerId?: str
 // the narration's tone = an eleven_v3 audio tag before the line (Haim, 2026-12-12 — "emotion tags")
 export const EMOTIONS: Record<string, string> = { excited: 'נלהב', happy: 'שמח', surprised: 'מופתע', curious: 'סקרן', warm: 'חם ורגוע', whispers: 'לוחש', laughs: 'צוחק' };
 const TAG = { warm: 'warmly' } as Record<string, string>;
+// Haim, 2026-12-12 — "I set excited and Nimrod was completely flat": one tag at the start with the voice on "Natural"
+// stability barely moved it. Now a toned line goes with Creative stability (0.0 — ElevenLabs' advice for audio tags),
+// the tag is repeated before every sentence, and an excited / happy / surprised line ends with "!".
 export function ttsText(line: string, emotion: string | undefined, model: string) {
   if (model !== 'eleven_v3') return line.replace(/\[[^\]]{1,30}\]/g, ' ').replace(/\s+/g, ' ').trim();
-  return emotion && EMOTIONS[emotion] ? `[${TAG[emotion] || emotion}] ${line}` : line;
+  if (!emotion || !EMOTIONS[emotion]) return line;
+  const tag = `[${TAG[emotion] || emotion}]`;
+  let text = line.trim();
+  if (['excited', 'happy', 'surprised'].includes(emotion)) text = text.replace(/[.,;]?$/, m => (/[!?]$/.test(text) ? m : '!'));
+  // the tag before each sentence (a long line drifts back to flat otherwise)
+  return text.split(/(?<=[.!?])\s+/).map(sn => (sn.startsWith('[') ? sn : `${tag} ${sn}`)).join(' ');
 }
+// the tone a scene is read in: its own, else the video's ("neutral" = no tone even when the video has one)
+export const effectiveEmotion = (scene: any, idea: any) => {
+  const e = scene?.emotion || idea?.emotion || '';
+  return EMOTIONS[e] ? e : '';
+};
 
-async function tts(voiceId: string, line: string, emotion?: string): Promise<Buffer> {
+async function tts(voiceId: string, line: string, emotion?: string): Promise<{ bytes: Buffer; model: string; fallbackWhy?: string }> {
   const key = await elKey();
-  let last = '';
+  let last = '', v3Err = '';
   for (const model of ['eleven_v3', 'eleven_multilingual_v2']) {
     const text = ttsText(line, emotion, model);
+    const voice_settings = model === 'eleven_v3'
+      ? { stability: emotion ? 0.0 : 0.5, similarity_boost: 0.75 }
+      : { stability: 0.4, similarity_boost: 0.75, style: emotion ? 0.6 : 0, use_speaker_boost: true };
     const r = await fetch(`${EL}/v1/text-to-speech/${encodeURIComponent(voiceId)}?output_format=mp3_44100_128`, {
       method: 'POST', headers: { 'xi-api-key': key, 'content-type': 'application/json', accept: 'audio/mpeg' },
-      body: JSON.stringify({ text, model_id: model, voice_settings: { stability: 0.5, similarity_boost: 0.75 } }), signal: AbortSignal.timeout(40000),
+      body: JSON.stringify({ text, model_id: model, voice_settings }), signal: AbortSignal.timeout(40000),
     });
-    if (r.ok) return Buffer.from(await r.arrayBuffer());
+    if (r.ok) return { bytes: Buffer.from(await r.arrayBuffer()), model, fallbackWhy: model === 'eleven_v3' ? undefined : v3Err };
     const d: any = await r.json().catch(() => ({}));
     last = d?.detail?.message || d?.detail?.status || (typeof d?.detail === 'string' ? d.detail : '') || `${r.status}`;
+    if (model === 'eleven_v3') v3Err = last;
   }
   throw new Error(`ההקראה נכשלה ב-ElevenLabs: ${last}`);
 }
@@ -133,7 +150,7 @@ const SCRIPT_SYSTEM = `אתה תסריטאי ובמאי של סרטוני מוד
 - visual: מה רואים - הוראת תמונה / וידאו באנגלית, מפורטת וריאליסטית (מי, איפה, תאורה, זווית / תנועת מצלמה), בלי טקסט, אותיות או לוגו בתוך התמונה.
 - kind: "image" (תמונת AI עם תנועת מצלמה עדינה - זול ומהיר), "motion" (גרפיקה מונפשת בצבעי המותג, בלי תמונה - חינם ומהיר: מחיר שקופץ, תגיות, יומן עם יד שלוחצת על יום, כפתור לפעולה) או "video" (קליפ AI של עד 8 שניות - יקר, כמה דולרים, ולוקח 1-3 דקות). motion מתאים במיוחד למחיר / הצעה, לרשימת יתרונות, לקביעת תור ולסיום. video רק לסצנה שחייבת תנועה אמיתית. לכל היותר 2 סצנות video. כדאי לשלב 1-2 סצנות motion.
 - motion (רק כש-kind הוא "motion"): { "type": "price" | "tags" | "calendar" | "cta", "title": "כותרת קצרה", "items": ["עד 4 תגיות קצרות"], "price": "150", "oldPrice": "300", "button": "טקסט הכפתור" } - price: מחיר חדש (ומחיר ישן אם יש); tags: items; calendar: title ("קובעים תור בקליק"); cta: title + button. ב-motion השדה visual ריק.
-- emotion: הטון של הקריין בסצנה - "excited" | "happy" | "surprised" | "curious" | "warm" | "whispers" | "laughs" | "" (ניטרלי). הוק בדרך כלל excited / surprised / curious, מחיר excited, סיום warm.
+- emotion: הטון של הקריין בסצנה - רק כשהסצנה צריכה טון שונה מהטון של כל הסרטון (videoEmotion, שבעל העסק בחר): "excited" | "happy" | "surprised" | "curious" | "warm" | "whispers" | "laughs" | "neutral" (רגיל, בלי טון); "" = כמו הסרטון. כשבעל העסק בחר טון לסרטון - ברוב הסצנות להשאיר "".
 - confetti: true רק לרגע חגיגי אחד (מחיר / הטבה / סיום), אחרת false.
 - seconds: 2-8, לפי אורך המשפט.
 סצנה ראשונה = הוק שעוצר גלילה (2-3 שניות). אחרונה = קריאה לפעולה ברורה (לקבוע בדיקה / לשלוח וואטסאפ). לבנות על ההצעה והטקסטים שעובדים במודעה (ad), במותג (brand) ובהנחיית האנליסט.
@@ -153,18 +170,18 @@ function cleanMotion(m: any) {
   };
 }
 
-function cleanScenes(raw: any[], old: any[], seq: { n: number }) {
+function cleanScenes(raw: any[], old: any[], seq: { n: number }, videoEmotion = '') {
   return (Array.isArray(raw) ? raw : []).slice(0, MAX_SCENES).map((s: any, i: number) => {
     const line = String(s?.line || '').trim().slice(0, 300);
     const visual = String(s?.visual || '').trim().slice(0, 1200);
     const kind = s?.kind === 'video' ? 'video' : s?.kind === 'motion' ? 'motion' : 'image';
-    const emotion = EMOTIONS[s?.emotion] ? String(s.emotion) : '';
+    const emotion = EMOTIONS[s?.emotion] || s?.emotion === 'neutral' ? String(s.emotion) : '';
     const prev = (s?.id && old.find(o => o.id === s.id)) || old[i];
     const keepId = prev && (prev.id === s?.id || (prev.line === line && prev.visual === visual));
     const sc: any = { id: keepId ? prev.id : `s${++seq.n}`, line, caption: String(s?.caption || '').trim().slice(0, 80), visual, kind, emotion, confetti: !!s?.confetti, seconds: Math.min(8, Math.max(2, Math.round(Number(s?.seconds) || 4))) };
     if (kind === 'motion') sc.motion = cleanMotion(s?.motion);
     // what's already made stays only while the words (and their tone) / picture it was made from stay
-    if (prev?.audio && prev.audio.line === line && (prev.audio.emotion || '') === emotion) sc.audio = prev.audio;
+    if (prev?.audio && prev.audio.line === line && (prev.audio.emotion || '') === effectiveEmotion(sc, { emotion: videoEmotion })) sc.audio = prev.audio;
     if (prev?.visualAsset && prev.visualAsset.prompt === visual && prev.visualAsset.kind === kind) sc.visualAsset = prev.visualAsset;
     if (prev?.clip && prev.clip.state === 'generating' && prev.clip.prompt === visual && kind === 'video') sc.clip = prev.clip;
     return sc;
@@ -196,6 +213,7 @@ async function writeScript(jobId: number, vid: string, instruction: string, curr
     analyst: row.input?.analyst, whatWorks: row.input?.whatWorks, brand: await brandForAi().catch(() => null),
     scenes: scenes.map((s: any) => ({ id: s.id, line: s.line, caption: s.caption, visual: s.visual, kind: s.kind, motion: s.motion, emotion: s.emotion, confetti: s.confetti, seconds: s.seconds })),
     music: idea.musicPrompt || undefined,
+    videoEmotion: idea.emotion || '',
     instruction: instruction || (scenes.length ? 'שפר את התסריט' : 'כתוב תסריט מלא מהרעיון'),
   };
   const ai = await aiJson(SCRIPT_SYSTEM, JSON.stringify(input), 'סטודיו וידאו - תסריט', idea.title, { maxTokens: 6000, timeoutMs: 45000, deadline: Date.now() + 52000 });
@@ -205,8 +223,8 @@ async function writeScript(jobId: number, vid: string, instruction: string, curr
     if (videoLocked(status, it)) return false;
     const seq = { n: it.seq || 0 };
     // the person's unsaved edits are the base (their ids keep what was made)
-    const base = Array.isArray(current) && current.length ? cleanScenes(current, it.scenes || [], seq) : it.scenes || [];
-    it.scenes = cleanScenes(parsed.scenes, base, seq);
+    const base = Array.isArray(current) && current.length ? cleanScenes(current, it.scenes || [], seq, it.emotion) : it.scenes || [];
+    it.scenes = cleanScenes(parsed.scenes, base, seq, it.emotion);
     it.seq = seq.n;
     it.notes = String(parsed.notes || '').slice(0, 500);
     if (parsed.music && !it.music) it.musicPrompt = String(parsed.music).slice(0, 400);
@@ -221,7 +239,10 @@ async function saveScript(jobId: number, vid: string, b: any) {
   if (voice?.publicOwnerId) { voice.id = await ensureOwnVoice(voice); delete voice.publicOwnerId; }
   const r = await editIdea(jobId, vid, (it, status) => {
     if (videoLocked(status, it)) return false;
-    if (Array.isArray(b.scenes)) { const seq = { n: it.seq || 0 }; it.scenes = cleanScenes(b.scenes, it.scenes || [], seq); it.seq = seq.n; }
+    // the video's tone ("🎭 טון לכל הסרטון", next to the voice) — scenes that follow it are read again
+    if (typeof b.emotion === 'string' && (EMOTIONS[b.emotion] || b.emotion === '')) it.emotion = b.emotion;
+    if (Array.isArray(b.scenes)) { const seq = { n: it.seq || 0 }; it.scenes = cleanScenes(b.scenes, it.scenes || [], seq, it.emotion); it.seq = seq.n; }
+    for (const s of it.scenes || []) if (s.audio && (s.audio.emotion || '') !== effectiveEmotion(s, it)) delete s.audio;
     if (voice) {
       // another voice → every line is read again
       if (it.voice?.id !== voice.id) for (const s of it.scenes || []) delete s.audio;
@@ -247,12 +268,14 @@ async function voiceScene(jobId: number, vid: string, sid: string) {
   const { idea, scene } = await sceneOf(jobId, vid, sid);
   if (!idea.voice?.id) throw new Error('בחרו קול (נמרוד / מיכל) קודם');
   if (!scene.line) throw new Error('אין מה להקריא בסצנה');
-  const bytes = await tts(idea.voice.id, scene.line, scene.emotion);
-  const assetId = await saveAsset(bytes, 'audio/mpeg', `voice-${jobId}-${vid}-${sid}`);
+  const emotion = effectiveEmotion(scene, idea);
+  const t = await tts(idea.voice.id, scene.line, emotion);
+  const assetId = await saveAsset(t.bytes, 'audio/mpeg', `voice-${jobId}-${vid}-${sid}`);
   return (await editIdea(jobId, vid, it => {
     const s = it.scenes?.find((x: any) => x.id === sid);
-    if (!s || s.line !== scene.line || (s.emotion || '') !== (scene.emotion || '')) return false; // edited meanwhile
-    s.audio = { assetId, line: scene.line, emotion: scene.emotion || '', voiceId: idea.voice.id };
+    if (!s || s.line !== scene.line || effectiveEmotion(s, it) !== emotion) return false; // edited meanwhile
+    // the model it was really read with: the older one (fallback) ignores tones — the screen says so
+    s.audio = { assetId, line: scene.line, emotion, voiceId: idea.voice.id, model: t.model, fallbackWhy: t.fallbackWhy?.slice(0, 200) };
   })).out;
 }
 
