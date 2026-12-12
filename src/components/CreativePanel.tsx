@@ -53,7 +53,7 @@ export default function CreativePanel({ start, onBack, onOpenCampaign }: { start
 
   const out = job?.output;
   return (
-    <div dir="rtl" className="bg-white rounded-xl shadow-sm border border-gray-200">
+    <div dir="rtl" className="max-w-3xl mx-auto bg-white rounded-xl shadow-sm border border-gray-200">
       <div className="p-4 border-b border-gray-100">
         <button onClick={onBack} className="text-xs text-blue-700 hover:underline">← חזרה לאנליסט</button>
         <h3 className="font-bold text-gray-800">🎨 סוכן הקריאייטיב{job?.campaignName ? ` · ${job.campaignName}` : ''}</h3>

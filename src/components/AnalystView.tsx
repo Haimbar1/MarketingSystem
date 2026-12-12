@@ -107,6 +107,8 @@ export default function AnalystView({ onBack, onOpenCampaign, onOpenDraft }: { o
   const [error, setError] = useState('');
   const [openCamp, setOpenCamp] = useState<Record<string, boolean>>({});
   const [showDone, setShowDone] = useState(false);
+  const [tab, setTab] = useState<'status' | 'recs' | 'details'>('status');
+  const [openBrief, setOpenBrief] = useState<Record<string, boolean>>({});
   const [agentRun, setAgentRun] = useState<any>(null);
 
   const think = async (id: number) => {
@@ -144,28 +146,49 @@ export default function AnalystView({ onBack, onOpenCampaign, onOpenDraft }: { o
   if (agentRun?.agent === 'campaign_planner') return <PlannerPanel start={agentRun.start} onBack={() => { setAgentRun(null); load(); }} onOpenCampaign={onOpenCampaign} onOpenDraft={onOpenDraft} onAgent={(agent, start) => setAgentRun({ agent, start, back: agentRun })} />;
   if (agentRun?.agent === 'creative') return <CreativePanel start={agentRun.start} onBack={() => { setAgentRun(agentRun.back || null); load(); }} onOpenCampaign={onOpenCampaign} />;
   const runAgent = (agent: string, start: any) => setAgentRun({ agent, start });
-  const recs = (rep?.recommendations || []).filter((r: any) => showDone || r.status === 'open');
-  const byAgent = Object.keys(AGENTS).map(k => [k, recs.filter((r: any) => r.agent === k)] as [string, any[]]).filter(([, l]) => l.length);
+  const allRecs = rep?.recommendations || [];
+  const openRecs = allRecs.filter((r: any) => r.status === 'open' || r.status === 'queued');
+  const recs = [...(showDone ? allRecs : openRecs)].sort((a: any, b: any) => (a.priority || 3) - (b.priority || 3));
   const campName = (id: string) => rep?.campaigns?.find((c: any) => c.id === id)?.name || '';
   const allAlerts = (rep?.campaigns || []).flatMap((c: any) => c.alerts || []);
+  // each recommendation has ONE action: the agent that carries it out. Optimizer suggestions (budget,
+  // pause, audience) go through the planner, which turns them into changes executed with a tap.
+  const ACTION: Record<string, { label: string; cls: string; agent: string }> = {
+    copywriter: { label: '✍️ כתוב טקסטים חדשים', cls: 'bg-purple-600 hover:bg-purple-700', agent: 'copywriter' },
+    creative: { label: '🎨 צור תמונות חדשות', cls: 'bg-pink-600 hover:bg-pink-700', agent: 'creative' },
+    campaign_planner: { label: '🧭 הכן תוכנית לביצוע', cls: 'bg-sky-600 hover:bg-sky-700', agent: 'campaign_planner' },
+    optimizer: { label: '🔧 הכן את השינוי לביצוע', cls: 'bg-amber-600 hover:bg-amber-700', agent: 'campaign_planner' },
+  };
+  const k30 = (c: any) => (c.kpis?.crm || []).find((p: any) => p.key === 'last30') || null;
+  const k7 = (c: any) => (c.kpis?.crm || []).find((p: any) => p.key === 'last7') || null;
+  const openDetails = (id: string) => { setOpenCamp(o => ({ ...o, [id]: true })); setTab('details'); };
+
+  const Tab = ({ id, n, label, count }: { id: typeof tab; n: number; label: string; count?: number }) => (
+    <button onClick={() => setTab(id)} className={`flex-1 rounded-lg px-2 py-2 text-sm font-bold border ${tab === id ? 'bg-[#075E54] text-white border-[#075E54]' : 'bg-white text-gray-700 border-gray-200 hover:bg-gray-50'}`}>
+      <span className="opacity-70">{n} · </span>{label}{count != null && count > 0 ? <span className={`mr-1 text-xs rounded-full px-1.5 ${tab === id ? 'bg-white/25' : 'bg-red-100 text-red-700'}`}>{count}</span> : null}
+    </button>
+  );
 
   return (
-    <div dir="rtl" className="bg-white rounded-xl shadow-sm border border-gray-200">
-      <div className="flex flex-wrap items-start justify-between gap-2 p-4 border-b border-gray-100">
-        <div>
-          <button onClick={onBack} className="text-xs text-blue-700 hover:underline">← כל הקמפיינים</button>
-          <h3 className="font-bold text-gray-800">🧠 האנליסט — מעקב ביצועים יומי</h3>
-          <p className="text-xs text-gray-500">
-            כל הקמפיינים שרצים או הוציאו כסף ב-30 יום. רץ לבד כל בוקר. לא משנה כלום במטא.
-            {rep && <> · נכון ל{when(rep.thoughtAt || rep.createdAt)}{rep.trigger === 'daily' ? ' (ריצה יומית)' : ''}</>}
-          </p>
+    <div dir="rtl" className="max-w-3xl mx-auto bg-white rounded-xl shadow-sm border border-gray-200">
+      <div className="p-4 border-b border-gray-100 space-y-3">
+        <div className="flex items-start justify-between gap-2">
+          <div>
+            <button onClick={onBack} className="text-xs text-blue-700 hover:underline">← כל הקמפיינים</button>
+            <h3 className="font-bold text-gray-800 text-lg">🧠 האנליסט</h3>
+            <p className="text-xs text-gray-500">{rep ? <>ניתוח מ{when(rep.thoughtAt || rep.createdAt)}{rep.trigger === 'daily' ? ' (ריצת בוקר)' : ''}</> : 'מעקב יומי על כל הקמפיינים הממומנים'}</p>
+          </div>
+          <button onClick={run} disabled={!!busy} className="bg-[#075E54] hover:bg-[#064d45] text-white text-xs font-bold rounded-lg px-3 py-2 flex items-center gap-1 disabled:opacity-50 whitespace-nowrap">
+            {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <RefreshCw className="w-4 h-4" />} נתח עכשיו
+          </button>
         </div>
-        <div className="flex flex-wrap gap-2">
-        {rep?.report && <button onClick={() => { const t = window.prompt('מה לבקש מסוכן התכנון? (למשל: "תוכנית לחודש הבא בתקציב 150 ש\"ח ליום")'); if (t?.trim()) runAgent('campaign_planner', { reportId: rep.id, instruction: t.trim() }); }} disabled={!!busy} className="bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold rounded-lg px-3 py-2 disabled:opacity-50">🧭 תוכנית קמפיינים</button>}
-        <button onClick={run} disabled={!!busy} className="bg-[#075E54] hover:bg-[#064d45] text-white text-xs font-bold rounded-lg px-3 py-2 flex items-center gap-1 disabled:opacity-50">
-          {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <RefreshCw className="w-4 h-4" />} נתח עכשיו
-        </button>
-        </div>
+        {rep?.report && (
+          <div className="flex gap-2">
+            <Tab id="status" n={1} label="מצב" />
+            <Tab id="recs" n={2} label="הצעות לביצוע" count={openRecs.length} />
+            <Tab id="details" n={3} label="פרטים" />
+          </div>
+        )}
       </div>
 
       <div className="p-4 space-y-4">
@@ -174,107 +197,153 @@ export default function AnalystView({ onBack, onOpenCampaign, onOpenDraft }: { o
         {error && <p className="text-sm text-red-700 bg-red-50 rounded-lg p-3">{error}</p>}
         {!loading && !rep && !busy && <p className="text-sm text-gray-600">עדיין אין ניתוח. לוחצים "נתח עכשיו" (לוקח כדקה), ומחר בבוקר הוא כבר יחכה כאן.</p>}
 
-        {rep?.report && (
-          <div className="rounded-lg border border-gray-200 p-3 space-y-1">
-            <div className="flex items-center gap-2"><b className="text-sm">סיכום</b><Health h={rep.report.health} /></div>
-            <p className="text-sm text-gray-800 whitespace-pre-wrap">{rep.report.summary}</p>
-          </div>
-        )}
-
-        {allAlerts.length > 0 && (
-          <div className="space-y-1">
-            <b className="text-sm">⚠️ התראות ({allAlerts.length})</b>
-            {allAlerts.filter((a: any) => a.level !== 'info').concat(allAlerts.filter((a: any) => a.level === 'info')).map((a: any, i: number) => (
-              <div key={i} className={`text-xs border rounded-lg px-2 py-1 ${LEVEL[a.level]}`}>
-                <b>{a.targetName}</b>: {a.text} <span className="text-gray-500">→ {AGENTS[a.agent]?.label}</span>
-              </div>
-            ))}
-          </div>
-        )}
-
-        {rep?.report && (
-          <div className="space-y-2">
-            <div className="flex items-center justify-between">
-              <b className="text-sm">💡 הצעות לסוכנים</b>
-              <label className="text-xs text-gray-600 flex items-center gap-1"><input type="checkbox" checked={showDone} onChange={e => setShowDone(e.target.checked)} /> להציג גם שטופלו</label>
+        {/* ---------- 1. status ---------- */}
+        {rep?.report && tab === 'status' && (
+          <>
+            <div className="rounded-xl border border-gray-200 p-3 space-y-2">
+              <div className="flex items-center gap-2"><b>המצב היום</b><Health h={rep.report.health} /></div>
+              <p className="text-sm text-gray-800 whitespace-pre-wrap leading-relaxed">{rep.report.summary}</p>
             </div>
-            {!byAgent.length && <p className="text-xs text-gray-500">אין הצעות פתוחות.</p>}
-            {byAgent.map(([agent, list]) => (
-              <div key={agent} className={`rounded-lg border p-2 space-y-2 ${AGENTS[agent].cls}`}>
-                <b className="text-sm">{AGENTS[agent].label}</b>
-                {list.map((r: any) => (
-                  <div key={r.id} className="bg-white rounded-lg border border-gray-200 p-2 text-xs space-y-1">
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="font-bold text-sm">{r.priority === 1 ? '🔴 ' : r.priority === 2 ? '🟠 ' : ''}{r.title}</div>
-                      {r.campaignId && <button onClick={() => onOpenCampaign({ id: r.campaignId, name: campName(r.campaignId) })} className="text-blue-700 hover:underline whitespace-nowrap">{campName(r.campaignId)}</button>}
+            {(rep.campaigns || []).map((c: any) => {
+              const note = rep.report?.campaigns?.find((x: any) => x.campaignId === c.id);
+              const m = k30(c), w = k7(c);
+              const big = (label: string, v: any, sub?: any, strong = false) => (
+                <div className={`rounded-lg p-2 text-center ${strong ? 'bg-green-50' : 'bg-gray-50'}`}>
+                  <div className="text-[11px] text-gray-500">{label}</div>
+                  <div className={`text-lg font-bold ${strong ? 'text-green-800' : 'text-gray-800'}`}>{v}</div>
+                  {sub != null && <div className="text-[10px] text-gray-500">{sub}</div>}
+                </div>
+              );
+              const highs = (c.alerts || []).filter((a: any) => a.level === 'high').length;
+              return (
+                <div key={c.id} className="rounded-xl border border-gray-200 p-3 space-y-2">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="font-bold truncate">{c.name}</div>
+                      {note?.headline && <div className="text-xs text-gray-600">{note.headline}</div>}
                     </div>
-                    <p className="text-gray-700"><b>למה:</b> {r.why}</p>
-                    <p className="text-gray-800 whitespace-pre-wrap bg-gray-50 rounded p-1.5"><b>הנחיה לסוכן:</b> {r.brief}</p>
-                    {r.successMetric && <p className="text-gray-600"><b>מדד הצלחה:</b> {r.successMetric}</p>}
-                    <div className="flex flex-wrap gap-1 pt-1">
-                      {(agent === 'copywriter' || agent === 'creative' || agent === 'campaign_planner') && r.status !== 'dismissed' && (r.status !== 'done' ? (
-                        <button onClick={() => runAgent(agent, { reportId: rep.id, recId: r.id })} className={`${agent === 'copywriter' ? 'bg-purple-600 hover:bg-purple-700' : agent === 'creative' ? 'bg-pink-600 hover:bg-pink-700' : 'bg-sky-600 hover:bg-sky-700'} text-white font-bold rounded px-2 py-1`}>{agent === 'copywriter' ? '✍️ הפעל את הקופירייטר' : agent === 'creative' ? '🎨 הפעל את סוכן הקריאייטיב' : '🧭 הפעל את סוכן התכנון'}</button>
-                      ) : r.jobId ? <button onClick={() => runAgent(agent, { jobId: r.jobId })} className="text-purple-700 hover:underline">מה הסוכן עשה</button> : null)}
-                      {r.status === 'open' ? (
+                    {note && <Health h={note.verdict} />}
+                  </div>
+                  {m ? (
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                      {big('לידים · 30 יום', m.leads, w ? `שבוע: ${w.leads}` : null)}
+                      {big('עלות לליד', ils(m.cplIls), w ? `שבוע: ${ils(w.cplIls)}` : null)}
+                      {big('עלות לתור', ils(m.costPerBookedIls), m.bookRate != null ? `${m.bookRate}% קבעו תור` : null, true)}
+                      {big('רכשו', m.buyers, m.roas != null ? `ROAS ${m.roas}x (מבשיל)` : null)}
+                    </div>
+                  ) : (
+                    <p className="text-xs text-gray-600">מטא, 30 יום: {c.kpis?.last30?.leads ?? 0} לידים · {ils(c.kpis?.last30?.cplIls)} לליד (אין נתוני CRM)</p>
+                  )}
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className={highs ? 'text-red-700 font-bold' : 'text-gray-500'}>{highs ? `⚠️ ${highs} התראות דחופות` : (c.alerts || []).length ? `${c.alerts.length} הערות` : 'אין התראות'}</span>
+                    <button onClick={() => openDetails(c.id)} className="text-blue-700 hover:underline">כל הפרטים ←</button>
+                  </div>
+                </div>
+              );
+            })}
+            {openRecs.length > 0 && (
+              <button onClick={() => setTab('recs')} className="w-full bg-[#075E54] hover:bg-[#064d45] text-white font-bold rounded-xl py-3">
+                💡 {openRecs.length} הצעות מחכות לביצוע ←
+              </button>
+            )}
+          </>
+        )}
+
+        {/* ---------- 2. recommendations ---------- */}
+        {rep?.report && tab === 'recs' && (
+          <>
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-xs text-gray-600">כל הצעה מוכנה לביצוע. הלחיצה מכינה את השינוי, ואתם מאשרים לפני שמשהו משתנה במטא. מודעות חדשות עולות מושהות.</p>
+              <label className="text-xs text-gray-600 flex items-center gap-1 whitespace-nowrap"><input type="checkbox" checked={showDone} onChange={e => setShowDone(e.target.checked)} /> גם שטופלו</label>
+            </div>
+            {!recs.length && <p className="text-sm text-gray-600 bg-green-50 rounded-lg p-3">✅ אין הצעות פתוחות.</p>}
+            <div className="space-y-2">
+              <button onClick={() => { const t = window.prompt('מה לבקש? (למשל: "להעביר תקציב לקהל שמביא תורים זולים" או "תוכנית לחודש הבא ב-150 ש\"ח ליום")'); if (t?.trim()) runAgent('campaign_planner', { reportId: rep.id, instruction: t.trim() }); }} className="w-full border-2 border-dashed border-sky-300 text-sky-800 rounded-xl py-2 text-sm font-bold hover:bg-sky-50">➕ לבקש שינוי משלי</button>
+              {recs.map((r: any) => {
+                const a = ACTION[r.agent] || ACTION.campaign_planner;
+                const done = r.status === 'done', dismissed = r.status === 'dismissed';
+                return (
+                  <div key={r.id} className={`rounded-xl border p-3 space-y-2 ${done ? 'bg-green-50 border-green-200' : dismissed ? 'opacity-50 border-gray-200' : r.priority === 1 ? 'border-red-200' : 'border-gray-200'}`}>
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                      {r.priority === 1 && <span className="bg-red-100 text-red-700 font-bold rounded px-1.5">דחוף</span>}
+                      <span className={`rounded px-1.5 border ${AGENTS[r.agent]?.cls || ''}`}>{AGENTS[r.agent]?.label || r.agent}</span>
+                      {r.campaignId && <span className="text-gray-500 truncate">{campName(r.campaignId)}</span>}
+                    </div>
+                    <div className="font-bold">{r.title}</div>
+                    <p className="text-sm text-gray-700">{r.why}</p>
+                    {r.successMetric && <p className="text-xs text-gray-500">🎯 {r.successMetric}</p>}
+                    <button onClick={() => setOpenBrief(o => ({ ...o, [r.id]: !o[r.id] }))} className="text-xs text-blue-700 hover:underline">{openBrief[r.id] ? 'הסתר' : 'מה בדיוק ייעשה'}</button>
+                    {openBrief[r.id] && <p className="text-xs text-gray-800 whitespace-pre-wrap bg-gray-50 rounded p-2">{r.brief}</p>}
+                    <div className="flex flex-wrap items-center gap-2">
+                      {done ? (
                         <>
-                          <button onClick={() => decide(r.id, 'queued')} className="bg-green-600 hover:bg-green-700 text-white font-bold rounded px-2 py-1">✅ להעביר לסוכן</button>
-                          <button onClick={() => decide(r.id, 'dismissed')} className="bg-gray-100 hover:bg-gray-200 rounded px-2 py-1">לא רלוונטי</button>
-                          {agent === 'optimizer' && r.campaignId && <button onClick={() => onOpenCampaign({ id: r.campaignId, name: campName(r.campaignId) })} className="bg-amber-100 hover:bg-amber-200 rounded px-2 py-1">🔧 לבצע מ"ניתוח והצעות"</button>}
+                          <span className="text-sm text-green-800 font-bold">✔️ בוצע</span>
+                          {r.jobId && <button onClick={() => runAgent(a.agent, { jobId: r.jobId })} className="text-xs text-blue-700 hover:underline">מה נעשה</button>}
                         </>
+                      ) : dismissed ? (
+                        <button onClick={() => decide(r.id, 'open')} className="text-xs text-blue-700 hover:underline">החזר</button>
                       ) : (
                         <>
-                          <span className="text-gray-500">{r.status === 'queued' ? '✅ ממתין לסוכן' : r.status === 'done' ? '✔️ בוצע' : '✖️ לא רלוונטי'}{r.decidedBy ? ` · ${r.decidedBy}` : ''}</span>
-                          {r.status !== 'done' && <button onClick={() => decide(r.id, 'open')} className="text-blue-700 hover:underline">בטל</button>}
+                          <button onClick={() => runAgent(a.agent, { reportId: rep.id, recId: r.id })} className={`${a.cls} text-white font-bold rounded-lg px-3 py-2 text-sm`}>{a.label}</button>
+                          <button onClick={() => decide(r.id, 'dismissed')} className="text-xs text-gray-600 hover:underline">לא רלוונטי</button>
                         </>
                       )}
                     </div>
                   </div>
-                ))}
-              </div>
-            ))}
-          </div>
+                );
+              })}
+            </div>
+          </>
         )}
 
-        {(rep?.campaigns || []).map((c: any) => {
-          const note = rep.report?.campaigns?.find((x: any) => x.campaignId === c.id);
-          const open = !!openCamp[c.id];
-          return (
-            <div key={c.id} className="rounded-lg border border-gray-200">
-              <button onClick={() => setOpenCamp(o => ({ ...o, [c.id]: !o[c.id] }))} className="w-full flex items-center justify-between gap-2 p-3 text-right">
-                <div className="min-w-0">
-                  <div className="font-bold text-sm truncate">{c.name}</div>
-                  {note?.headline && <div className="text-xs text-gray-600">{note.headline}</div>}
-                </div>
-                <div className="flex items-center gap-2">{note && <Health h={note.verdict} />}{open ? <ChevronDown className="w-4 h-4" /> : <ChevronLeft className="w-4 h-4" />}</div>
-              </button>
-              <div className="px-3 pb-3 space-y-3">
-                <KpiTable c={c} cur={cur} />
-                {open && (
-                  <>
-                    {note && (
-                      <div className="text-xs space-y-1">
-                        {note.notes.map((n: string, i: number) => <p key={i}>• {n}</p>)}
-                        {note.winners?.length > 0 && <p className="text-green-800"><b>מה עובד:</b> {note.winners.join(' · ')}</p>}
-                        {note.losers?.length > 0 && <p className="text-red-800"><b>מה לא עובד:</b> {note.losers.join(' · ')}</p>}
-                      </div>
-                    )}
-                    {c.weeks?.length ? <WeeklyTrend weeks={c.weeks} /> : null}
-                    <div className="space-y-1">
-                      <b className="text-xs">המודעות ({c.ads.length}) — טקסטים, מידות ותוצאות 30 יום</b>
-                      {[...c.ads].sort((a: any, b: any) => Number(b.status === 'ACTIVE') - Number(a.status === 'ACTIVE') || (b.m30?.leads || 0) - (a.m30?.leads || 0)).map((a: any) => <AdCard key={a.id} a={a} cur={cur} />)}
-                    </div>
-                    <div className="flex flex-wrap gap-3">
-                      <button onClick={() => onOpenCampaign({ id: c.id, name: c.name })} className="text-xs text-blue-700 hover:underline">🔧 פתח את "ניתוח והצעות לשיפור" של הקמפיין</button>
-                      <button onClick={() => { const t = window.prompt('מה לבקש מהקופירייטר? (למשל: "טקסטים חדשים עם דגש על בדיקת ראייה חינם")'); if (t?.trim()) runAgent('copywriter', { reportId: rep.id, campaignId: c.id, instruction: t.trim() }); }} className="text-xs text-purple-700 hover:underline">✍️ לבקש מהקופירייטר טקסטים לקמפיין</button>
-                      <button onClick={() => { const t = window.prompt('מה לבקש מסוכן הקריאייטיב? (למשל: "תמונות 9:16 לסטוריז")'); if (t?.trim()) runAgent('creative', { reportId: rep.id, campaignId: c.id, instruction: t.trim() }); }} className="text-xs text-pink-700 hover:underline">🎨 לבקש תמונות חדשות לקמפיין</button>
-                    </div>
-                  </>
-                )}
+        {/* ---------- 3. details ---------- */}
+        {rep?.report && tab === 'details' && (
+          <>
+            {allAlerts.length > 0 && (
+              <div className="space-y-1">
+                <b className="text-sm">⚠️ התראות ({allAlerts.length})</b>
+                {allAlerts.filter((a: any) => a.level !== 'info').concat(allAlerts.filter((a: any) => a.level === 'info')).map((a: any, i: number) => (
+                  <div key={i} className={`text-xs border rounded-lg px-2 py-1 ${LEVEL[a.level]}`}><b>{a.targetName}</b>: {a.text}</div>
+                ))}
               </div>
-            </div>
-          );
-        })}
-        {rep?.failed?.length > 0 && <p className="text-xs text-amber-800">לא הצלחנו לקרוא {rep.failed.length} קמפיינים: {rep.failed.map((f: any) => f.error).join(' · ')}</p>}
+            )}
+            {(rep.campaigns || []).map((c: any) => {
+              const note = rep.report?.campaigns?.find((x: any) => x.campaignId === c.id);
+              const open = !!openCamp[c.id];
+              return (
+                <div key={c.id} className="rounded-xl border border-gray-200">
+                  <button onClick={() => setOpenCamp(o => ({ ...o, [c.id]: !o[c.id] }))} className="w-full flex items-center justify-between gap-2 p-3 text-right">
+                    <div className="min-w-0"><div className="font-bold text-sm truncate">{c.name}</div>{note?.headline && <div className="text-xs text-gray-600">{note.headline}</div>}</div>
+                    <div className="flex items-center gap-2">{note && <Health h={note.verdict} />}{open ? <ChevronDown className="w-4 h-4" /> : <ChevronLeft className="w-4 h-4" />}</div>
+                  </button>
+                  {open && (
+                    <div className="px-3 pb-3 space-y-3">
+                      <KpiTable c={c} cur={cur} />
+                      {note && (
+                        <div className="text-xs space-y-1">
+                          {note.notes.map((n: string, i: number) => <p key={i}>• {n}</p>)}
+                          {note.winners?.length > 0 && <p className="text-green-800"><b>מה עובד:</b> {note.winners.join(' · ')}</p>}
+                          {note.losers?.length > 0 && <p className="text-red-800"><b>מה לא עובד:</b> {note.losers.join(' · ')}</p>}
+                        </div>
+                      )}
+                      {c.weeks?.length ? <WeeklyTrend weeks={c.weeks} /> : null}
+                      <div className="space-y-1">
+                        <b className="text-xs">המודעות ({c.ads.length}) — טקסטים, מידות ותוצאות 30 יום</b>
+                        {[...c.ads].sort((a: any, b: any) => Number(b.status === 'ACTIVE') - Number(a.status === 'ACTIVE') || (b.m30?.leads || 0) - (a.m30?.leads || 0)).map((a: any) => <AdCard key={a.id} a={a} cur={cur} />)}
+                      </div>
+                      <div className="flex flex-wrap gap-3 text-xs">
+                        <button onClick={() => onOpenCampaign({ id: c.id, name: c.name })} className="text-blue-700 hover:underline">🔧 מסך הקמפיין (שינוי ידני)</button>
+                        <button onClick={() => { const t = window.prompt('מה לבקש מהקופירייטר?'); if (t?.trim()) runAgent('copywriter', { reportId: rep.id, campaignId: c.id, instruction: t.trim() }); }} className="text-purple-700 hover:underline">✍️ טקסטים לקמפיין</button>
+                        <button onClick={() => { const t = window.prompt('מה לבקש מסוכן הקריאייטיב?'); if (t?.trim()) runAgent('creative', { reportId: rep.id, campaignId: c.id, instruction: t.trim() }); }} className="text-pink-700 hover:underline">🎨 תמונות לקמפיין</button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+            {rep?.failed?.length > 0 && <p className="text-xs text-amber-800">לא הצלחנו לקרוא {rep.failed.length} קמפיינים: {rep.failed.map((f: any) => f.error).join(' · ')}</p>}
+          </>
+        )}
       </div>
     </div>
   );

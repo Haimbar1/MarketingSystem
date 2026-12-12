@@ -56,7 +56,7 @@ export default function PlannerPanel({ start, onBack, onOpenCampaign, onOpenDraf
   const out = job?.output;
   const anyDraft = (out?.newCampaigns || []).some((n: any) => n.draftId);
   return (
-    <div dir="rtl" className="bg-white rounded-xl shadow-sm border border-gray-200">
+    <div dir="rtl" className="max-w-3xl mx-auto bg-white rounded-xl shadow-sm border border-gray-200">
       <div className="p-4 border-b border-gray-100">
         <button onClick={onBack} className="text-xs text-blue-700 hover:underline">← חזרה לאנליסט</button>
         <h3 className="font-bold text-gray-800">🧭 סוכן תכנון הקמפיין</h3>
@@ -89,6 +89,14 @@ export default function PlannerPanel({ start, onBack, onOpenCampaign, onOpenDraf
               )}
             </div>
 
+            {out.changes?.length > 0 && (
+              <div className="space-y-2">
+                <b className="text-sm">🔧 שינויים לביצוע — קמפיין, סט ומודעה ({out.changes.length})</b>
+                <p className="text-xs text-gray-500">כל שינוי מבוצע רק כשלוחצים עליו, עם אותן בדיקות של "ניתוח והצעות" (נקרא שוב ממטא, תקציב עד ±50%, לא עוצרים מודעה פעילה אחרונה), ונרשם עם אפשרות ביטול.</p>
+                {out.changes.map((c: any) => <ChangeRow key={c.id} c={c} job={job} cur={job.input?.currency} rate={job.input?.ilsPerCurrencyUnit} setJob={setJob} onOpenCampaign={onOpenCampaign} onAgent={onAgent} />)}
+              </div>
+            )}
+
             <div className="space-y-2">
               <b className="text-sm">✨ קמפיינים חדשים ({out.newCampaigns?.length || 0})</b>
               {!out.newCampaigns?.length && <p className="text-xs text-gray-500">הסוכן לא מציע קמפיין חדש - המבנה הנוכחי נכון לדעתו.</p>}
@@ -117,14 +125,6 @@ export default function PlannerPanel({ start, onBack, onOpenCampaign, onOpenDraf
                 </div>
               ))}
             </div>
-
-            {out.changes?.length > 0 && (
-              <div className="space-y-2">
-                <b className="text-sm">🔧 שינויים בקמפיינים הקיימים — קמפיין, סט ומודעה ({out.changes.length})</b>
-                <p className="text-xs text-gray-500">כל שינוי מבוצע רק כשלוחצים עליו, עם אותן בדיקות של "ניתוח והצעות" (נקרא שוב ממטא, תקציב עד ±50%, לא עוצרים מודעה פעילה אחרונה), ונרשם עם אפשרות ביטול.</p>
-                {out.changes.map((c: any) => <ChangeRow key={c.id} c={c} job={job} cur={job.input?.currency} rate={job.input?.ilsPerCurrencyUnit} setJob={setJob} onOpenCampaign={onOpenCampaign} onAgent={onAgent} />)}
-              </div>
-            )}
 
             {out.testPlan && <p className="text-xs bg-gray-50 rounded-lg p-2"><b>איך נבדוק:</b> {out.testPlan}</p>}
 
