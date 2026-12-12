@@ -79,10 +79,19 @@ async function ensureOwnVoice(v: { id: string; name: string; publicOwnerId?: str
   return String(d.voice_id || v.id);
 }
 
-async function tts(voiceId: string, text: string): Promise<Buffer> {
+// the narration's tone = an eleven_v3 audio tag before the line (Haim, 2026-12-12 — "emotion tags")
+export const EMOTIONS: Record<string, string> = { excited: 'נלהב', happy: 'שמח', surprised: 'מופתע', curious: 'סקרן', warm: 'חם ורגוע', whispers: 'לוחש', laughs: 'צוחק' };
+const TAG = { warm: 'warmly' } as Record<string, string>;
+export function ttsText(line: string, emotion: string | undefined, model: string) {
+  if (model !== 'eleven_v3') return line.replace(/\[[^\]]{1,30}\]/g, ' ').replace(/\s+/g, ' ').trim();
+  return emotion && EMOTIONS[emotion] ? `[${TAG[emotion] || emotion}] ${line}` : line;
+}
+
+async function tts(voiceId: string, line: string, emotion?: string): Promise<Buffer> {
   const key = await elKey();
   let last = '';
   for (const model of ['eleven_v3', 'eleven_multilingual_v2']) {
+    const text = ttsText(line, emotion, model);
     const r = await fetch(`${EL}/v1/text-to-speech/${encodeURIComponent(voiceId)}?output_format=mp3_44100_128`, {
       method: 'POST', headers: { 'xi-api-key': key, 'content-type': 'application/json', accept: 'audio/mpeg' },
       body: JSON.stringify({ text, model_id: model, voice_settings: { stability: 0.5, similarity_boost: 0.75 } }), signal: AbortSignal.timeout(40000),
@@ -92,6 +101,20 @@ async function tts(voiceId: string, text: string): Promise<Buffer> {
     last = d?.detail?.message || d?.detail?.status || (typeof d?.detail === 'string' ? d.detail : '') || `${r.status}`;
   }
   throw new Error(`ההקראה נכשלה ב-ElevenLabs: ${last}`);
+}
+
+// ---------- music (ElevenLabs Music, instrumental — the narration goes over it) ----------
+async function composeMusic(prompt: string, seconds: number): Promise<Buffer> {
+  const key = await elKey();
+  const r = await fetch(`${EL}/v1/music?output_format=mp3_44100_128`, {
+    method: 'POST', headers: { 'xi-api-key': key, 'content-type': 'application/json', accept: 'audio/mpeg' },
+    body: JSON.stringify({ prompt, music_length_ms: Math.round(Math.max(10, Math.min(120, seconds)) * 1000), model_id: 'music_v1', force_instrumental: true }),
+    signal: AbortSignal.timeout(55000),
+  });
+  if (r.ok) return Buffer.from(await r.arrayBuffer());
+  const d: any = await r.json().catch(() => ({}));
+  const why = d?.detail?.message || d?.detail?.status || (typeof d?.detail === 'string' ? d.detail : '') || `${r.status}`;
+  throw new Error(`יצירת המוזיקה נכשלה ב-ElevenLabs: ${why}${/plan|subscription|upgrade|not allowed|permission/i.test(why) ? ' (ייתכן שהמנוי או המפתח לא כוללים מוזיקה - בהגדרות המפתח צריך הרשאת Music)' : ''}`);
 }
 
 // ---------- assets ----------
@@ -108,27 +131,44 @@ const SCRIPT_SYSTEM = `אתה תסריטאי ובמאי של סרטוני מוד
 - line: מה הקריין אומר, בעברית מדוברת וחמה, משפט אחד קצר (בערך 2.5 מילים לשנייה). מספרים ומחירים במילים ("מאה וחמישים שקלים") - הקריין קורא את זה. בלי מגדר מול הצופה כשאפשר.
 - caption: כתובית קצרה על המסך (אפשר ספרות: "₪150"), או ריק.
 - visual: מה רואים - הוראת תמונה / וידאו באנגלית, מפורטת וריאליסטית (מי, איפה, תאורה, זווית / תנועת מצלמה), בלי טקסט, אותיות או לוגו בתוך התמונה.
-- kind: "image" (תמונת AI עם תנועת מצלמה עדינה - זול ומהיר) או "video" (קליפ AI של עד 8 שניות - יקר יותר, כמה דולרים, ולוקח 1-3 דקות). video רק לסצנה שחייבת תנועה אמיתית, בדרך כלל הפתיחה. לכל היותר 2 סצנות video.
+- kind: "image" (תמונת AI עם תנועת מצלמה עדינה - זול ומהיר), "motion" (גרפיקה מונפשת בצבעי המותג, בלי תמונה - חינם ומהיר: מחיר שקופץ, תגיות, יומן עם יד שלוחצת על יום, כפתור לפעולה) או "video" (קליפ AI של עד 8 שניות - יקר, כמה דולרים, ולוקח 1-3 דקות). motion מתאים במיוחד למחיר / הצעה, לרשימת יתרונות, לקביעת תור ולסיום. video רק לסצנה שחייבת תנועה אמיתית. לכל היותר 2 סצנות video. כדאי לשלב 1-2 סצנות motion.
+- motion (רק כש-kind הוא "motion"): { "type": "price" | "tags" | "calendar" | "cta", "title": "כותרת קצרה", "items": ["עד 4 תגיות קצרות"], "price": "150", "oldPrice": "300", "button": "טקסט הכפתור" } - price: מחיר חדש (ומחיר ישן אם יש); tags: items; calendar: title ("קובעים תור בקליק"); cta: title + button. ב-motion השדה visual ריק.
+- emotion: הטון של הקריין בסצנה - "excited" | "happy" | "surprised" | "curious" | "warm" | "whispers" | "laughs" | "" (ניטרלי). הוק בדרך כלל excited / surprised / curious, מחיר excited, סיום warm.
+- confetti: true רק לרגע חגיגי אחד (מחיר / הטבה / סיום), אחרת false.
 - seconds: 2-8, לפי אורך המשפט.
 סצנה ראשונה = הוק שעוצר גלילה (2-3 שניות). אחרונה = קריאה לפעולה ברורה (לקבוע בדיקה / לשלוח וואטסאפ). לבנות על ההצעה והטקסטים שעובדים במודעה (ad), במותג (brand) ובהנחיית האנליסט.
 מדיניות מטא: לא "לפני ואחרי", לא להצביע על פגם או תכונה אישית של הצופה.
 אם קיבלת scenes קיימות והוראה (instruction) - לשנות רק מה שההוראה מבקשת ולשמור את השאר מילה במילה.
-החזר JSON בלבד: { "scenes": [ { "line": "...", "caption": "...", "visual": "...", "kind": "image" | "video", "seconds": 4 } ], "notes": "משפט-שניים: מה עשית / מה כדאי לשקול" }`;
+וגם music: הוראה קצרה באנגלית למוזיקת רקע אינסטרומנטלית שמתאימה לסרטון (סגנון, קצב, אווירה, כלים), למשל "upbeat warm acoustic pop, light percussion, positive, 110 bpm".
+החזר JSON בלבד: { "scenes": [ { "line": "...", "caption": "...", "visual": "...", "kind": "image" | "motion" | "video", "motion": null, "emotion": "", "confetti": false, "seconds": 4 } ], "music": "...", "notes": "משפט-שניים: מה עשית / מה כדאי לשקול" }`;
+
+const MOTION_TYPES = ['price', 'tags', 'calendar', 'cta'];
+function cleanMotion(m: any) {
+  if (!m || typeof m !== 'object') return { type: 'cta', title: '', items: [], price: '', oldPrice: '', button: '' };
+  const t = (v: any, n: number) => String(v ?? '').trim().slice(0, n);
+  return {
+    type: MOTION_TYPES.includes(m.type) ? m.type : 'cta', title: t(m.title, 60),
+    items: (Array.isArray(m.items) ? m.items : []).map((x: any) => t(x, 30)).filter(Boolean).slice(0, 4),
+    price: t(m.price, 12).replace(/[^\d.,]/g, ''), oldPrice: t(m.oldPrice, 12).replace(/[^\d.,]/g, ''), button: t(m.button, 30),
+  };
+}
 
 function cleanScenes(raw: any[], old: any[], seq: { n: number }) {
   return (Array.isArray(raw) ? raw : []).slice(0, MAX_SCENES).map((s: any, i: number) => {
     const line = String(s?.line || '').trim().slice(0, 300);
     const visual = String(s?.visual || '').trim().slice(0, 1200);
-    const kind = s?.kind === 'video' ? 'video' : 'image';
+    const kind = s?.kind === 'video' ? 'video' : s?.kind === 'motion' ? 'motion' : 'image';
+    const emotion = EMOTIONS[s?.emotion] ? String(s.emotion) : '';
     const prev = (s?.id && old.find(o => o.id === s.id)) || old[i];
     const keepId = prev && (prev.id === s?.id || (prev.line === line && prev.visual === visual));
-    const sc: any = { id: keepId ? prev.id : `s${++seq.n}`, line, caption: String(s?.caption || '').trim().slice(0, 80), visual, kind, seconds: Math.min(8, Math.max(2, Math.round(Number(s?.seconds) || 4))) };
-    // what's already made stays only while the words / picture it was made from stay
-    if (prev?.audio && prev.audio.line === line) sc.audio = prev.audio;
+    const sc: any = { id: keepId ? prev.id : `s${++seq.n}`, line, caption: String(s?.caption || '').trim().slice(0, 80), visual, kind, emotion, confetti: !!s?.confetti, seconds: Math.min(8, Math.max(2, Math.round(Number(s?.seconds) || 4))) };
+    if (kind === 'motion') sc.motion = cleanMotion(s?.motion);
+    // what's already made stays only while the words (and their tone) / picture it was made from stay
+    if (prev?.audio && prev.audio.line === line && (prev.audio.emotion || '') === emotion) sc.audio = prev.audio;
     if (prev?.visualAsset && prev.visualAsset.prompt === visual && prev.visualAsset.kind === kind) sc.visualAsset = prev.visualAsset;
     if (prev?.clip && prev.clip.state === 'generating' && prev.clip.prompt === visual && kind === 'video') sc.clip = prev.clip;
     return sc;
-  }).filter(s => s.line || s.visual);
+  }).filter(s => s.line || s.visual || s.kind === 'motion');
 }
 
 async function jobRow(jobId: number) {
@@ -154,7 +194,8 @@ async function writeScript(jobId: number, vid: string, instruction: string, curr
     idea: { title: idea.title, hook: idea.hook, script: idea.script, aspect: idea.aspect, lengthSec: idea.lengthSec },
     ad: ad ? { name: ad.name, bodies: ad.bodies, titles: ad.titles, last30: ad.last30, crm30: ad.crm30 } : null,
     analyst: row.input?.analyst, whatWorks: row.input?.whatWorks, brand: await brandForAi().catch(() => null),
-    scenes: scenes.map((s: any) => ({ id: s.id, line: s.line, caption: s.caption, visual: s.visual, kind: s.kind, seconds: s.seconds })),
+    scenes: scenes.map((s: any) => ({ id: s.id, line: s.line, caption: s.caption, visual: s.visual, kind: s.kind, motion: s.motion, emotion: s.emotion, confetti: s.confetti, seconds: s.seconds })),
+    music: idea.musicPrompt || undefined,
     instruction: instruction || (scenes.length ? 'שפר את התסריט' : 'כתוב תסריט מלא מהרעיון'),
   };
   const ai = await aiJson(SCRIPT_SYSTEM, JSON.stringify(input), 'סטודיו וידאו - תסריט', idea.title, { maxTokens: 6000, timeoutMs: 45000, deadline: Date.now() + 52000 });
@@ -168,6 +209,7 @@ async function writeScript(jobId: number, vid: string, instruction: string, curr
     it.scenes = cleanScenes(parsed.scenes, base, seq);
     it.seq = seq.n;
     it.notes = String(parsed.notes || '').slice(0, 500);
+    if (parsed.music && !it.music) it.musicPrompt = String(parsed.music).slice(0, 400);
     it.history = [...(it.history || []), { at: new Date().toISOString(), instruction: input.instruction }].slice(-10);
   });
   return r.out;
@@ -186,6 +228,8 @@ async function saveScript(jobId: number, vid: string, b: any) {
       it.voice = voice;
     }
     if (typeof b.captions === 'boolean') it.captions = b.captions;
+    if (typeof b.musicOn === 'boolean') it.musicOn = b.musicOn;
+    if (typeof b.musicPrompt === 'string') it.musicPrompt = b.musicPrompt.slice(0, 400);
   });
   return r.out;
 }
@@ -203,16 +247,32 @@ async function voiceScene(jobId: number, vid: string, sid: string) {
   const { idea, scene } = await sceneOf(jobId, vid, sid);
   if (!idea.voice?.id) throw new Error('בחרו קול (נמרוד / מיכל) קודם');
   if (!scene.line) throw new Error('אין מה להקריא בסצנה');
-  const bytes = await tts(idea.voice.id, scene.line);
+  const bytes = await tts(idea.voice.id, scene.line, scene.emotion);
   const assetId = await saveAsset(bytes, 'audio/mpeg', `voice-${jobId}-${vid}-${sid}`);
   return (await editIdea(jobId, vid, it => {
     const s = it.scenes?.find((x: any) => x.id === sid);
-    if (!s || s.line !== scene.line) return false; // edited meanwhile
-    s.audio = { assetId, line: scene.line, voiceId: idea.voice.id };
+    if (!s || s.line !== scene.line || (s.emotion || '') !== (scene.emotion || '')) return false; // edited meanwhile
+    s.audio = { assetId, line: scene.line, emotion: scene.emotion || '', voiceId: idea.voice.id };
+  })).out;
+}
+
+async function musicFor(jobId: number, vid: string, prompt: string, seconds: number) {
+  const row = await jobRow(jobId);
+  const idea = row.output?.videoIdeas?.find((x: any) => x.id === vid);
+  if (!idea) throw new Error('רעיון הסרטון לא נמצא');
+  if (videoLocked(row.status, idea)) throw new Error(LOCKED);
+  const p = (prompt || idea.musicPrompt || 'upbeat warm modern pop, light percussion, positive and friendly, instrumental').trim().slice(0, 400);
+  const bytes = await composeMusic(p, seconds);
+  const assetId = await saveAsset(bytes, 'audio/mpeg', `music-${jobId}-${vid}`);
+  return (await editIdea(jobId, vid, (it, status) => {
+    if (videoLocked(status, it)) return false;
+    it.music = { assetId, prompt: p, seconds: Math.round(seconds), at: new Date().toISOString() };
+    it.musicPrompt = p; it.musicOn = true;
   })).out;
 }
 
 async function visualScene(jobId: number, vid: string, sid: string) {
+  { const { scene } = await sceneOf(jobId, vid, sid); if (scene.kind === 'motion') throw new Error('סצנת גרפיקה מונפשת לא צריכה תמונה - היא נוצרת בחיבור לסרטון'); }
   const { idea, scene } = await sceneOf(jobId, vid, sid);
   if (!scene.visual) throw new Error('חסר תיאור של מה רואים בסצנה');
   const aspect = idea.aspect === '16:9' ? '16:9' : '9:16';
@@ -283,9 +343,9 @@ export function registerVideoStudioRoutes(app: express.Express) {
         const sc = v.scenes || [];
         return {
           jobId: Number(r.id), videoId: v.id, title: v.title, adName: v.adName, campaignName: r.input?.campaign?.name || null, at: r.created_at, jobStatus: r.status,
-          scenes: sc.length, voiced: sc.filter((x: any) => !x.line || x.audio).length, visuals: sc.filter((x: any) => x.visualAsset).length,
+          scenes: sc.length, voiced: sc.filter((x: any) => !x.line || x.audio).length, visuals: sc.filter((x: any) => x.visualAsset || x.kind === 'motion').length,
           voice: v.voice?.name || null, video: v.video?.state || null, thumb: v.video?.thumb || null,
-          stage: v.video?.state === 'ready' ? 'uploaded' : v.video?.state === 'processing' ? 'processing' : !sc.length ? 'idea' : sc.every((x: any) => (!x.line || x.audio) && x.visualAsset) ? 'ready_to_join' : 'in_progress',
+          stage: v.video?.state === 'ready' ? 'uploaded' : v.video?.state === 'processing' ? 'processing' : !sc.length ? 'idea' : sc.every((x: any) => (!x.line || x.audio) && (x.visualAsset || x.kind === 'motion')) ? 'ready_to_join' : 'in_progress',
         };
       }));
       res.json({ success: true, videos });
@@ -297,6 +357,7 @@ export function registerVideoStudioRoutes(app: express.Express) {
   });
   app.post('/api/agents/jobs/:id/videos/:vid/script', h(req => writeScript(Number(req.params.id), String(req.params.vid), String(req.body?.instruction || '').slice(0, 1000), req.body?.scenes)));
   app.put('/api/agents/jobs/:id/videos/:vid', h(req => saveScript(Number(req.params.id), String(req.params.vid), req.body || {})));
+  app.post('/api/agents/jobs/:id/videos/:vid/music', h(req => musicFor(Number(req.params.id), String(req.params.vid), String(req.body?.prompt || ''), Number(req.body?.seconds) || 30)));
   app.post('/api/agents/jobs/:id/videos/:vid/scenes/:sid/voice', h(req => voiceScene(Number(req.params.id), String(req.params.vid), String(req.params.sid))));
   app.post('/api/agents/jobs/:id/videos/:vid/scenes/:sid/visual', h(req => visualScene(Number(req.params.id), String(req.params.vid), String(req.params.sid))));
   app.post('/api/agents/jobs/:id/videos/:vid/scenes/:sid/poll', h(req => pollScene(Number(req.params.id), String(req.params.vid), String(req.params.sid))));
