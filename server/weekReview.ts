@@ -70,7 +70,8 @@ const SYSTEM = `אתה מנהל קמפיינים בכיר של Meta (פייסב�
 const SYSTEM_EXPLAIN = SYSTEM.split('\n4. changes')[0] + `
 המשימה עכשיו: רק ההסבר (סעיפים 1-3 ו-caveats). שינויים יבואו בשלב הבא.
 החזר JSON בלבד, בעברית:
-{ "summary": "3-5 משפטים: מה עשה את השבוע הזה טוב", "then": ["..."], "sinceThen": ["..."], "why": [{ "cause": "...", "confidence": "high" | "medium" | "low" }], "caveats": ["..."] }`;
+אם קיבלת recheck - זו בדיקה חוזרת: בעל העסק כבר ביצע שינויים כדי לחזור לשבוע ההוא (recheck.changesMadeSince, undone = בוטל). להשוות את ההגדרות של אז להגדרות של היום (current), ולומר במפורש מה כבר חזר להיות כמו אז ומה עדיין שונה. השינויים שבוצעו הם החזרה עצמה - לא לייחס להם את הירידה ולא להציע לבטל אותם. התוצאות של "היום" (14 הימים האחרונים) עוד לא משקפות שינוי שנעשה לפני יום-יומיים - לומר את זה.
+{ "summary": "3-5 משפטים: מה עשה את השבוע הזה טוב (בבדיקה חוזרת: מה כבר חזר ומה עדיין שונה)", "then": ["..."], "sinceThen": ["..."], "why": [{ "cause": "...", "confidence": "high" | "medium" | "low" }], "caveats": ["..."] }`;
 const SYSTEM_CHANGES = SYSTEM + `
 
 המשימה עכשיו: השלב השני. explanation = ההסבר שכבר כתבת (then / sinceThen / why) - לא לכתוב אותו שוב; לבנות ממנו את changes, newCampaigns, structure, budget, testPlan ו-summary קצר של מה מציעים. החזר את ה-JSON בלי then / sinceThen / why / caveats.
@@ -85,6 +86,7 @@ const SYSTEM_CHANGES = SYSTEM + `
   activate_ad - כשהיא רק עצורה.
   אם המודעה נערכה ואין previousCreatives מתאים - manual עם הטקסט / המדיה של אז מיומן הפעילות, כדי להחזיר ידנית.
   currentCreative.sameAsThen = true → המודעה רצה היום עם אותו קריאייטיב כמו אז: הטקסט והמדיה לא הוחלפו (עריכות ביומן היו בהגדרות אחרות), ואין מה לשחזר בה - לא restore_ad_creative, ולא לייחס את הירידה לעריכת הקריאייטיב. creativeId חייב להיות מ-previousCreatives בלבד, לעולם לא currentCreative.
+- בבדיקה חוזרת (recheck): שינויים רק למה שעדיין שונה מאז; מה שכבר חזר - לא להציע שוב. אם הכל כבר חזר - changes ריק, ו-summary אומר שהכל כמו בשבוע ההוא ומתי לבדוק שוב את התוצאות (בדרך כלל אחרי 5-7 ימים).
 - בדרך כלל 3-8 שינויים. אם באמת אין מה להחזיר - changes ריק ולומר את זה ב-summary.`;
 
 // the data the AI gets, trimmed (an old job's stored input too)
@@ -161,7 +163,8 @@ export async function startWeekReview(b: any) {
     const p0 = await ensureJobs();
     const cond = `tenant_id = $1 AND agent = 'campaign_planner' AND input->'weekReview'->>'since' = $2 AND input->'weekReview'->>'until' = $3 AND COALESCE(input->'weekReview'->>'campaignId', '') = $4 AND created_at > now() - interval '12 hours'`;
     const args = [currentTenant(), since, until, campaignId || ''];
-    if (b?.fresh) await p0.query(`UPDATE mk_agent_jobs SET status = 'discarded' WHERE status = 'draft' AND ${cond}`, args);
+    if (b?.recheck) { /* a check after the changes were made — a new job, the old one stays (what was done) */ }
+    else if (b?.fresh) await p0.query(`UPDATE mk_agent_jobs SET status = 'discarded' WHERE status = 'draft' AND ${cond}`, args);
     else {
       const old = (await p0.query(`SELECT * FROM mk_agent_jobs WHERE status <> 'discarded' AND ${cond} ORDER BY id DESC LIMIT 1`, args)).rows[0];
       if (old) return { ...jobOut(old), reused: true };
@@ -213,7 +216,7 @@ export async function startWeekReview(b: any) {
     .map((e: any) => ({ at: e.event_time, type: e.translated_event_type || e.event_type, object: `${e.object_type || ''} ${e.object_name || ''} (${e.object_id || ''})`.trim(), by: e.actor_name, data: String(e.extra_data || '').slice(0, 400) }));
 
   const bases = (bl?.success ? bl.campaigns || [] : []).slice(0, 25).map((c: any) => ({ id: c.id, name: c.name, status: c.status, kind: KIND_HE[c.kind as keyof typeof KIND_HE] || c.kind, leads30: c.leads30, spend30: Math.round(c.spend30 || 0) }));
-  const weeksIn = (Array.isArray(b?.weeks) ? b.weeks : []).slice(0, 12).map((w: any) => ({ from: w.since, to: w.until, maturity: w.maturity, spendIls: w.spendIls, leads: w.leads, booked: w.booked, buyers: w.buyers, revenue: w.revenue }));
+  const weeksIn = (Array.isArray(b?.weeks) ? b.weeks : []).slice(0, 12).map((w: any) => ({ from: w.since || w.from, to: w.until || w.to, maturity: w.maturity, spendIls: w.spendIls, leads: w.leads, booked: w.booked, buyers: w.buyers, revenue: w.revenue }));
   const input = {
     today, week, now, currency, ilsPerCurrencyUnit: ilsRate, brand: await brandForAi().catch(() => null),
     crmWeeks: weeksIn,
@@ -224,6 +227,15 @@ export async function startWeekReview(b: any) {
     activityLog: activity, activityLogError: log.ok ? undefined : log.error,
     current, bases,
   };
+  // a check again after changes were made (Haim, 2026-12-12 — "I made the changes to go back to the good week —
+  // check again"): what the system changed since the previous check, so the AI says what is back and what still differs
+  if (b?.recheck) {
+    const p1 = await ensureJobs();
+    const prev = Number(b.previousJobId) ? (await p1.query(`SELECT created_at FROM mk_agent_jobs WHERE id = $1 AND tenant_id = $2`, [Number(b.previousJobId), currentTenant()])).rows[0] : null;
+    const from = prev?.created_at || new Date(Date.now() - 7 * 86400000);
+    const done = (await p1.query(`SELECT object_type, object_name, action, title, before, after, status, done_at FROM mk_changes WHERE tenant_id = $1 AND done_at >= $2 AND status IN ('done', 'undone') ORDER BY done_at LIMIT 40`, [currentTenant(), from]).catch(() => ({ rows: [] as any[] }))).rows;
+    (input as any).recheck = { previousCheckAt: from, changesMadeSince: done.map((x: any) => ({ at: x.done_at, object: `${x.object_type} ${x.object_name || ''}`.trim(), action: x.action, what: x.title, before: x.before, after: x.after, undone: x.status === 'undone' })) };
+  }
   if (!weekAds.length) throw new Error('מטא לא החזירה הוצאה לשבוע הזה (בחשבון "האופטיקה הטובה 2") - אולי הלידים של אותו שבוע הגיעו מקמפיין בחשבון אחר');
 
   const p = await ensureJobs();
@@ -233,7 +245,7 @@ export async function startWeekReview(b: any) {
   const r = await p.query(
     `INSERT INTO mk_agent_jobs (tenant_id, agent, report_id, rec_id, campaign_id, input, output, created_by) VALUES ($1, 'campaign_planner', $2, NULL, $3, $4::jsonb, NULL, $5) RETURNING id`,
     [currentTenant(), report ? Number(report.id) : null, campaignId, JSON.stringify({
-      instruction, weekReview: { since, until, campaignId, stage: 'collected' }, bases, today, currency, ilsPerCurrencyUnit: ilsRate,
+      instruction, weekReview: { since, until, campaignId, stage: 'collected', recheck: !!b?.recheck, previousJobId: Number(b?.previousJobId) || null }, bases, today, currency, ilsPerCurrencyUnit: ilsRate,
       camps, logEvents: activity.length, logError: log.ok ? null : log.error, ai: input,
     }), who()],
   );
@@ -272,6 +284,7 @@ export async function thinkWeekReview(jobId: number) {
     today: data.today, week: data.week, currency: data.currency, ilsPerCurrencyUnit: data.ilsPerCurrencyUnit, crmWeeks: data.crmWeeks,
     explanation: { then: ex.then, sinceThen: ex.sinceThen, why: ex.why },
     metaByAd: data.metaByAd, current: data.current, bases: data.bases, brand: data.brand,
+    recheck: data.recheck,
     settingsChanges: (data.activityLog || []).filter((e: any) => SETTING_RE.test(`${e.type} ${e.data}`)).slice(0, 80),
   };
   const left = 55000 - (Date.now() - t0);

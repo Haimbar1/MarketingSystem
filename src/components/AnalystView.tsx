@@ -106,14 +106,14 @@ function AdCard({ a, cur }: { a: any; cur: string }) {
   );
 }
 
-export default function AnalystView({ onBack, onOpenCampaign, onOpenDraft, initialTab, focusCampaign, allCampaigns }: { onBack: () => void; onOpenCampaign: (c: { id: string; name: string }) => void; onOpenDraft?: (id: number) => void; initialTab?: 'status' | 'recs' | 'chat' | 'changes' | 'manual' | 'details' | 'campaign'; focusCampaign?: { id: string; name: string } | null; allCampaigns?: { id: string; name: string; status: string }[] }) {
+export default function AnalystView({ onBack, onOpenCampaign, onOpenDraft, initialTab, focusCampaign, allCampaigns }: { onBack: () => void; onOpenCampaign: (c: { id: string; name: string }) => void; onOpenDraft?: (id: number) => void; initialTab?: 'status' | 'recs' | 'changes' | 'manual' | 'details' | 'campaign'; focusCampaign?: { id: string; name: string } | null; allCampaigns?: { id: string; name: string; status: string }[] }) {
   const [rep, setRep] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [openCamp, setOpenCamp] = useState<Record<string, boolean>>({});
   const [showDone, setShowDone] = useState(false);
-  const [tab, setTab] = useState<'status' | 'recs' | 'chat' | 'changes' | 'manual' | 'details' | 'campaign'>(initialTab || 'status');
+  const [tab, setTab] = useState<'status' | 'recs' | 'changes' | 'manual' | 'details' | 'campaign'>(initialTab || 'status');
   const [focus, setFocus] = useState<{ id: string; name: string } | null>(focusCampaign || null);
   const [failCount, setFailCount] = useState(0);
   const [recFilter, setRecFilter] = useState<'all' | 'impact' | 'safe' | 'direct'>('all');
@@ -123,6 +123,8 @@ export default function AnalystView({ onBack, onOpenCampaign, onOpenDraft, initi
   const [agentRun, setAgentRun] = useState<any>(null);
   const [showPaused, setShowPaused] = useState(false);
   const [pending, setPending] = useState<any>(null);
+  const [showWeeks, setShowWeeks] = useState(true);
+  const [chatOpen, setChatOpen] = useState(false);
 
   // the analysis runs in short steps (summary, then each campaign's suggestions), one request each, so none
   // passes Vercel's 60s; the last finished analysis stays on screen until the new one is done
@@ -238,11 +240,10 @@ export default function AnalystView({ onBack, onOpenCampaign, onOpenDraft, initi
           <div className="flex gap-1.5 flex-wrap sm:flex-nowrap">
             {rep?.report && <Tab id="status" n={1} label="מצב" />}
             {rep?.report && <Tab id="recs" n={2} label="הצעות" count={openRecs.length} />}
-            {rep?.report && <Tab id="chat" n={3} label="💬 שאל" />}
-            <Tab id="changes" n={4} label="שינויים" count={failCount} />
-            {focus && <Tab id="campaign" n={5} label="סטים ומודעות" />}
-            {rep?.report && <Tab id="manual" n={focus ? 6 : 5} label="ידני" />}
-            {rep?.report && <Tab id="details" n={focus ? 7 : 6} label="פרטים" />}
+            <Tab id="changes" n={3} label="שינויים" count={failCount} />
+            {focus && <Tab id="campaign" n={4} label="סטים ומודעות" />}
+            {rep?.report && <Tab id="manual" n={focus ? 5 : 4} label="ידני" />}
+            {rep?.report && <Tab id="details" n={focus ? 6 : 5} label="פרטים" />}
           </div>
         )}
       </div>
@@ -254,6 +255,22 @@ export default function AnalystView({ onBack, onOpenCampaign, onOpenDraft, initi
             <button onClick={() => setFocus(null)} className="text-blue-700 hover:underline whitespace-nowrap">הצג את כל הקמפיינים</button>
           </div>
         )}
+        {/* the weeks compared — at the top of the page (Haim, 2026-12-12: "move the weeks comparison to the top") */}
+        {rep?.report && tab !== 'campaign' && (() => {
+          const weeks = (focus ? visible[0] : rep.campaigns?.find((c: any) => c.weeks?.length))?.weeks;
+          return weeks?.length ? (
+            <div className="rounded-xl border border-gray-200 p-3 space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <b>📈 השוואת שבועות - 60 יום{focus ? '' : ' (כל חשבון המודעות)'}</b>
+                <button onClick={() => setShowWeeks(v => !v)} className="text-xs text-blue-700 hover:underline">{showWeeks ? 'הסתר' : 'הצג'}</button>
+              </div>
+              {showWeeks && <>
+                <p className="text-xs text-gray-500">בוחרים שבוע טוב ← האנליסט בודק מה גרם לו ומציע לחזור להגדרות שלו, לביצוע בלחיצה.</p>
+                <TrendWithWeekPick weeks={weeks} onPick={w => runAgent('campaign_planner', { weekReview: { since: w.since, until: w.until, weeks, ...(focus ? { campaignId: focus.id } : {}) } })} />
+              </>}
+            </div>
+          ) : null;
+        })()}
         {pending && !busy && (
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs bg-amber-50 border border-amber-200 rounded-lg p-2">
             <span>יש ניתוח חדש שלא הסתיים{rep ? ' - מוצג הניתוח האחרון שהסתיים' : ''}. ממשיכים רק כשלוחצים.</span>
@@ -277,18 +294,6 @@ export default function AnalystView({ onBack, onOpenCampaign, onOpenDraft, initi
               <div className="flex items-center gap-2"><b>המצב היום</b><Health h={rep.report.health} /></div>
               <p className="text-sm text-gray-800 whitespace-pre-wrap leading-relaxed">{rep.report.summary}</p>
             </div>
-            {/* the weeks compared (the CRM dashboard's bottom line = the whole account) — pick a week to find out
-                what made it good and go back to it (Haim, 2026-12-12: "don't lose the weeks comparison") */}
-            {(() => {
-              const weeks = (focus ? visible[0] : rep.campaigns?.find((c: any) => c.weeks?.length))?.weeks;
-              return weeks?.length ? (
-                <div className="rounded-xl border border-gray-200 p-3 space-y-1">
-                  <b>📈 השוואת שבועות - 60 יום{focus ? '' : ' (כל חשבון המודעות)'}</b>
-                  <p className="text-xs text-gray-500">בוחרים שבוע טוב ← האנליסט בודק מה גרם לו ומציע לחזור להגדרות שלו, לביצוע בלחיצה.</p>
-                  <TrendWithWeekPick weeks={weeks} onPick={w => runAgent('campaign_planner', { weekReview: { since: w.since, until: w.until, weeks, ...(focus ? { campaignId: focus.id } : {}) } })} />
-                </div>
-              ) : null;
-            })()}
             {visible.map((c: any) => {
               const note = rep.report?.campaigns?.find((x: any) => x.campaignId === c.id);
               const m = k30(c), w = k7(c);
@@ -433,7 +438,19 @@ export default function AnalystView({ onBack, onOpenCampaign, onOpenDraft, initi
           </>
         )}
 
-        {rep?.report && tab === 'chat' && <AnalystChat key={`${rep.id}:${focus?.id || ''}`} reportId={rep.id} focus={focus} currency={cur} />}
+        {/* 💬 the chat with the analyst — a floating button on every tab, not a tab (Haim, 2026-12-12) */}
+        {rep?.report && !chatOpen && (
+          <button onClick={() => setChatOpen(true)} title="שאל את האנליסט" className="fixed bottom-5 left-5 z-40 bg-[#075E54] hover:bg-[#064d45] text-white rounded-full shadow-lg px-4 py-3 font-bold text-sm flex items-center gap-1.5">💬 שאל את האנליסט</button>
+        )}
+        {rep?.report && chatOpen && (
+          <div dir="rtl" className="fixed z-50 bottom-0 left-0 right-0 sm:bottom-5 sm:left-5 sm:right-auto sm:w-[420px] h-[85vh] sm:h-[600px] bg-white sm:rounded-2xl rounded-t-2xl shadow-2xl border border-gray-200 flex flex-col">
+            <div className="flex items-center justify-between px-3 py-2 border-b border-gray-100">
+              <b className="text-sm">💬 שאל את האנליסט{focus ? ` · ${focus.name}` : ''}</b>
+              <button onClick={() => setChatOpen(false)} className="text-gray-500 hover:text-gray-800 text-lg leading-none px-1" title="סגור">✕</button>
+            </div>
+            <div className="flex-1 overflow-y-auto p-3"><AnalystChat key={`${rep.id}:${focus?.id || ''}`} reportId={rep.id} focus={focus} currency={cur} /></div>
+          </div>
+        )}
 
         {/* ---------- 3. manual change, with the analyst's opinion first ---------- */}
         {rep?.report && tab === 'manual' && (

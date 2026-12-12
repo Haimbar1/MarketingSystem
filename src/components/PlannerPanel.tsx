@@ -54,6 +54,18 @@ export default function PlannerPanel({ start, onBack, onOpenCampaign, onOpenDraf
     if (d.job?.input?.weekReview && !d.job.output) await thinkWeek(d.job.id);
   };
 
+  // check again against the same week, after the changes were made — a new check; the old one (what was done) stays
+  const recheck = async () => {
+    const wr = job?.input?.weekReview;
+    if (!wr) return;
+    setBusy('קורא שוב ממטא את ההגדרות של היום ומשווה לשבוע ההוא…'); setError('');
+    const weeks = start.weekReview?.weeks || job?.input?.ai?.crmWeeks || [];
+    const d = await post('/api/analyst/week-review', { since: wr.since, until: wr.until, campaignId: wr.campaignId || undefined, weeks, recheck: true, previousJobId: job.id });
+    if (!d?.success) { setError(d?.error || 'שגיאה'); setBusy(''); return; }
+    setJob(d.job); setBusy('');
+    if (d.job?.input?.weekReview && !d.job.output) await thinkWeek(d.job.id);
+  };
+
   const replan = async () => {
     const t = window.prompt('מה לשנות בתוכנית?');
     if (!t?.trim()) return;
@@ -91,6 +103,10 @@ export default function PlannerPanel({ start, onBack, onOpenCampaign, onOpenDraf
         {busy && <p className="text-sm text-gray-600 bg-gray-50 rounded-lg p-3 flex items-center gap-2"><Loader2 className="w-4 h-4 animate-spin" /> {busy}</p>}
         {error && <p className="text-sm text-red-700 bg-red-50 rounded-lg p-3">{error}</p>}
         <ReusedBar job={job} what="התוכנית הוכנה" again="תכנן מחדש" onFresh={fresh} busy={!!busy} />
+        {job?.input?.weekReview?.recheck && job.output && <p className="text-xs bg-green-50 border border-green-200 rounded-lg p-2">🔁 בדיקה חוזרת אחרי השינויים - מה כבר חזר להיות כמו בשבוע ההוא ומה עדיין שונה. התוצאות עצמן ישתנו רק אחרי כמה ימים.</p>}
+        {!busy && job?.input?.weekReview && job.output && (
+          <button onClick={recheck} className="w-full border-2 border-green-600 text-green-800 font-bold rounded-lg py-2 text-sm hover:bg-green-50">🔁 בדוק שוב מול השבוע הזה - מה כבר חזר ומה עדיין שונה</button>
+        )}
         {!busy && job?.input?.weekReview && !job.output && <button onClick={() => thinkWeek(job.id)} className="w-full bg-sky-600 hover:bg-sky-700 text-white font-bold rounded-lg py-2 text-sm">↻ לנסות שוב את הניתוח</button>}
         {job?.analyst && (
           <div className="text-xs bg-sky-50 border border-sky-200 rounded-lg p-2 space-y-1">
