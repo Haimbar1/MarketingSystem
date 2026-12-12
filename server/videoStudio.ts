@@ -268,6 +268,24 @@ export function registerVideoStudioRoutes(app: express.Express) {
   const h = (fn: (req: express.Request) => Promise<any>) => async (req: express.Request, res: express.Response) => {
     try { res.json({ success: true, output: await fn(req) }); } catch (e: any) { res.json({ success: false, error: e?.message || 'שגיאה' }); }
   };
+  // 🎬 the videos in the making (Haim, 2026-12-12 — "I was in the middle of a video and it's hard to find it again"):
+  // every video idea of the creative jobs of 60 days, with how far it got
+  app.get('/api/video-studio/mine', async (_req, res) => {
+    try {
+      const p = await ensureJobs();
+      const rows = (await p.query(`SELECT id, status, campaign_id, created_at, output, input FROM mk_agent_jobs WHERE tenant_id = $1 AND agent = 'creative' AND status <> 'discarded' AND created_at > now() - interval '60 days' AND jsonb_array_length(COALESCE(output->'videoIdeas', '[]'::jsonb)) > 0 ORDER BY created_at DESC LIMIT 40`, [currentTenant()])).rows;
+      const videos = rows.flatMap((r: any) => (r.output?.videoIdeas || []).map((v: any) => {
+        const sc = v.scenes || [];
+        return {
+          jobId: Number(r.id), videoId: v.id, title: v.title, adName: v.adName, campaignName: r.input?.campaign?.name || null, at: r.created_at, jobStatus: r.status,
+          scenes: sc.length, voiced: sc.filter((x: any) => !x.line || x.audio).length, visuals: sc.filter((x: any) => x.visualAsset).length,
+          voice: v.voice?.name || null, video: v.video?.state || null, thumb: v.video?.thumb || null,
+          stage: v.video?.state === 'ready' ? 'uploaded' : v.video?.state === 'processing' ? 'processing' : !sc.length ? 'idea' : sc.every((x: any) => (!x.line || x.audio) && x.visualAsset) ? 'ready_to_join' : 'in_progress',
+        };
+      }));
+      res.json({ success: true, videos });
+    } catch (e: any) { res.json({ success: false, error: e?.message || 'שגיאה' }); }
+  });
   app.get('/api/video-studio/voices', async (_req, res) => {
     try { res.json({ success: true, voices: await listVoices() }); } catch (e: any) { res.json({ success: false, error: e?.message || 'שגיאה' }); }
   });

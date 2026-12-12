@@ -7,6 +7,7 @@ import { Loader2, RefreshCw, Download, ChevronDown, ChevronLeft } from 'lucide-r
 import CampaignOptimizer from './CampaignOptimizer';
 import NewCampaignBuilder from './NewCampaignBuilder';
 import WaApprovers from './WaApprovers';
+import MyVideos from './MyVideos';
 import AnalystView from './AnalystView';
 
 type Part = { ok: boolean; data: any[]; error?: string; droppedFields?: string[] };
@@ -187,7 +188,8 @@ export default function AdsSnapshotView() {
   const [open, setOpen] = useState<Record<string, boolean>>({});
   const [optimizeFor, setOptimizeFor] = useState<{ id: string; name: string } | null>(null);
   const [building, setBuilding] = useState<boolean | number>(false);
-  const [analyst, setAnalyst] = useState<false | { tab?: 'recs' | 'changes' | 'campaign'; focus?: { id: string; name: string } }>(false);
+  const [analyst, setAnalyst] = useState<false | { tab?: 'recs' | 'changes' | 'campaign'; focus?: { id: string; name: string }; video?: { jobId: number; videoId: string } }>(false);
+  const [videosOpen, setVideosOpen] = useState(false);
   const [approversOpen, setApproversOpen] = useState(false);
   const [ownCampaigns, setOwnCampaigns] = useState<string[]>([]);
   useEffect(() => { fetch('/api/meta-ads/deletable').then(r => r.json()).then(d => { if (d?.success) setOwnCampaigns(d.campaigns || []); }).catch(() => {}); }, [snap]);
@@ -247,7 +249,7 @@ export default function AdsSnapshotView() {
 
   // the campaign's analysis opens in the page, in place of the list (Haim, 2026-11-19 - not a pop-up)
   if (optimizeFor) return <CampaignOptimizer campaign={optimizeFor} onBack={() => setOptimizeFor(null)} onOpenAnalyst={tab => { const c = optimizeFor; setOptimizeFor(null); setAnalyst({ tab, focus: c }); }} />;
-  if (analyst) return <AnalystView allCampaigns={(snap?.campaigns?.data || []).map((c: any) => ({ id: String(c.id), name: c.name, status: String(c.effective_status || '') }))} initialTab={analyst.tab} focusCampaign={analyst.focus || null} onBack={() => setAnalyst(false)} onOpenCampaign={c => setAnalyst({ tab: 'campaign', focus: c })} onOpenDraft={id => { setAnalyst(false); setBuilding(id); }} />;
+  if (analyst) return <AnalystView allCampaigns={(snap?.campaigns?.data || []).map((c: any) => ({ id: String(c.id), name: c.name, status: String(c.effective_status || '') }))} initialTab={analyst.tab} focusCampaign={analyst.focus || null} openVideo={analyst.video || null} onBack={() => setAnalyst(false)} onOpenCampaign={c => setAnalyst({ tab: 'campaign', focus: c })} onOpenDraft={id => { setAnalyst(false); setBuilding(id); }} />;
   if (building) return <NewCampaignBuilder openDraftId={typeof building === 'number' ? building : null} onBack={() => { setBuilding(false); load(); }} />;
 
   return (
@@ -263,6 +265,7 @@ export default function AdsSnapshotView() {
           </div>
           <div className="flex flex-wrap items-center justify-end gap-1">
             <button onClick={() => setApproversOpen(o => !o)} className="bg-green-600 hover:bg-green-700 text-white text-xs font-bold rounded-lg px-3 py-2 whitespace-nowrap">📲 מורשים בוואטסאפ</button>
+            <button onClick={() => setVideosOpen(o => !o)} className="bg-purple-600 hover:bg-purple-700 text-white text-xs font-bold rounded-lg px-3 py-2 whitespace-nowrap">🎬 הסרטונים שלי</button>
             <button onClick={() => setAnalyst({})} className="bg-[#075E54] hover:bg-[#064d45] text-white text-xs font-bold rounded-lg px-3 py-2 whitespace-nowrap">🧠 האנליסט · ניתוח, הצעות ושינויים</button>
             <button onClick={() => setBuilding(true)} className="bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold rounded-lg px-3 py-2 whitespace-nowrap">✨ קמפיין חדש מהוראה</button>
             <button onClick={load} disabled={loading} title="קרא שוב" className="p-2 rounded-lg hover:bg-gray-100 text-gray-600 disabled:opacity-50">
@@ -289,6 +292,7 @@ export default function AdsSnapshotView() {
 
         <div className="p-4 space-y-3">
           {approversOpen && <WaApprovers onClose={() => setApproversOpen(false)} />}
+          {videosOpen && <MyVideos onOpen={(jobId, videoId) => { setVideosOpen(false); setAnalyst({ video: { jobId, videoId } }); }} />}
           {loading && !snap && <p className="text-sm text-gray-500 flex items-center gap-2"><Loader2 className="w-4 h-4 animate-spin" /> קורא את כל הקמפיינים מחשבון המודעות…</p>}
           {error && <p className="text-sm text-red-700 bg-red-50 rounded-lg p-3">{error}</p>}
 

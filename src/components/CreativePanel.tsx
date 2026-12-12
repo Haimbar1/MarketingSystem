@@ -182,7 +182,7 @@ function ResizeBox({ jobId, onOutput, onMade, onAttach, attachCount }: { jobId: 
 
 const post = (url: string, body?: any) => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) }).then(r => r.json()).catch(() => ({ success: false, error: 'שגיאת רשת' }));
 
-export default function CreativePanel({ start, onBack, onOpenCampaign }: { start: { reportId?: number; recId?: string; campaignId?: string; instruction?: string; jobId?: number }; onBack: () => void; onOpenCampaign?: (c: { id: string; name: string }) => void }) {
+export default function CreativePanel({ start, onBack, onOpenCampaign }: { start: { reportId?: number; recId?: string; campaignId?: string; instruction?: string; jobId?: number; videoId?: string }; onBack: () => void; onOpenCampaign?: (c: { id: string; name: string }) => void }) {
   const [job, setJob] = useState<any>(null);
   const [busy, setBusy] = useState('');
   const [genFor, setGenFor] = useState('');
@@ -198,6 +198,7 @@ export default function CreativePanel({ start, onBack, onOpenCampaign }: { start
       const d = start.jobId ? await fetch(`/api/agents/jobs/${start.jobId}`).then(r => r.json()).catch(() => null) : await post('/api/agents/creative/start', start);
       if (d?.success) { setJob(d.job); if (d.job.status === 'applied') setResult(d.job.result); } else setError(d?.error || 'שגיאה');
       setBusy('');
+      if (start.videoId) setTimeout(() => document.getElementById(`vid-${start.videoId}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 300);
     })();
   }, []);
 
@@ -321,7 +322,7 @@ export default function CreativePanel({ start, onBack, onOpenCampaign }: { start
           <div className="space-y-2">
             <b className="text-sm">🎬 סרטונים - בונים יחד: תסריט, קריינות ותמונות</b>
             {out.videoIdeas.map((v: any) => (
-              <div key={v.id} className="space-y-1">
+              <div key={v.id} id={`vid-${v.id}`} className="space-y-1">
                 <VideoStudio jobId={job.id} idea={v} disabled={!!result || job.status !== 'draft'} onOutput={o => setJob((j: any) => ({ ...j, output: o }))} />
                 {v.video?.state === 'ready' && !result && (
                   <label className={`flex items-center gap-2 text-xs border-2 rounded-lg p-1.5 w-fit cursor-pointer ${picked[`video:${v.id}`] ? 'border-green-600' : 'border-transparent'}`}>

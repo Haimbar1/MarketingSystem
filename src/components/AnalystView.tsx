@@ -14,6 +14,7 @@ import CreativePanel from './CreativePanel';
 import PlannerPanel from './PlannerPanel';
 import ManualChangePanel, { RISK_HE } from './ManualChangePanel';
 import AnalystChat from './AnalystChat';
+import MyVideos from './MyVideos';
 
 const AGENTS: Record<string, { label: string; cls: string }> = {
   copywriter: { label: '✍️ קופירייטר', cls: 'bg-purple-50 border-purple-200' },
@@ -106,7 +107,7 @@ function AdCard({ a, cur }: { a: any; cur: string }) {
   );
 }
 
-export default function AnalystView({ onBack, onOpenCampaign, onOpenDraft, initialTab, focusCampaign, allCampaigns }: { onBack: () => void; onOpenCampaign: (c: { id: string; name: string }) => void; onOpenDraft?: (id: number) => void; initialTab?: 'status' | 'recs' | 'weeks' | 'changes' | 'manual' | 'details' | 'campaign'; focusCampaign?: { id: string; name: string } | null; allCampaigns?: { id: string; name: string; status: string }[] }) {
+export default function AnalystView({ onBack, onOpenCampaign, onOpenDraft, initialTab, focusCampaign, allCampaigns, openVideo }: { onBack: () => void; onOpenCampaign: (c: { id: string; name: string }) => void; onOpenDraft?: (id: number) => void; initialTab?: 'status' | 'recs' | 'weeks' | 'changes' | 'manual' | 'details' | 'campaign'; focusCampaign?: { id: string; name: string } | null; allCampaigns?: { id: string; name: string; status: string }[]; openVideo?: { jobId: number; videoId: string } | null }) {
   const [rep, setRep] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState('');
@@ -120,7 +121,7 @@ export default function AnalystView({ onBack, onOpenCampaign, onOpenDraft, initi
   const [edit, setEdit] = useState<Record<string, any>>({});
   const [execMsg, setExecMsg] = useState<Record<string, string>>({});
   const [openBrief, setOpenBrief] = useState<Record<string, boolean>>({});
-  const [agentRun, setAgentRun] = useState<any>(null);
+  const [agentRun, setAgentRun] = useState<any>(openVideo ? { agent: 'creative', start: { jobId: openVideo.jobId, videoId: openVideo.videoId } } : null);
   const [showPaused, setShowPaused] = useState(false);
   const [pending, setPending] = useState<any>(null);
   const [chatOpen, setChatOpen] = useState(false);
@@ -287,6 +288,7 @@ export default function AnalystView({ onBack, onOpenCampaign, onOpenDraft, initi
         {/* ---------- 1. status ---------- */}
         {rep?.report && tab === 'status' && (
           <>
+            <MyVideos compact onOpen={(jobId, videoId) => runAgent('creative', { jobId, videoId })} />
             <div className="rounded-xl border border-gray-200 p-3 space-y-2">
               <div className="flex items-center gap-2"><b>המצב היום</b><Health h={rep.report.health} /></div>
               <p className="text-sm text-gray-800 whitespace-pre-wrap leading-relaxed">{rep.report.summary}</p>
