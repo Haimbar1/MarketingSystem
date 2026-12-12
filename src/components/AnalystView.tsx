@@ -5,6 +5,7 @@
 // after a confirm; the rest go to their agent. The manual tab (ManualChangePanel) asks the analyst's opinion first.
 import React, { useEffect, useState } from 'react';
 import ActivityPanel from './ActivityPanel';
+import CampaignOptimizer from './CampaignOptimizer';
 import { Loader2, RefreshCw, ChevronDown, ChevronLeft } from 'lucide-react';
 import WeeklyTrend from './WeeklyTrend';
 import TrendWithWeekPick from './WeekPick';
@@ -104,14 +105,14 @@ function AdCard({ a, cur }: { a: any; cur: string }) {
   );
 }
 
-export default function AnalystView({ onBack, onOpenCampaign, onOpenDraft, initialTab, focusCampaign }: { onBack: () => void; onOpenCampaign: (c: { id: string; name: string }) => void; onOpenDraft?: (id: number) => void; initialTab?: 'status' | 'recs' | 'changes' | 'manual' | 'details'; focusCampaign?: { id: string; name: string } | null }) {
+export default function AnalystView({ onBack, onOpenCampaign, onOpenDraft, initialTab, focusCampaign }: { onBack: () => void; onOpenCampaign: (c: { id: string; name: string }) => void; onOpenDraft?: (id: number) => void; initialTab?: 'status' | 'recs' | 'changes' | 'manual' | 'details' | 'campaign'; focusCampaign?: { id: string; name: string } | null }) {
   const [rep, setRep] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [openCamp, setOpenCamp] = useState<Record<string, boolean>>({});
   const [showDone, setShowDone] = useState(false);
-  const [tab, setTab] = useState<'status' | 'recs' | 'changes' | 'manual' | 'details'>(initialTab || 'status');
+  const [tab, setTab] = useState<'status' | 'recs' | 'changes' | 'manual' | 'details' | 'campaign'>(initialTab || 'status');
   const [focus, setFocus] = useState<{ id: string; name: string } | null>(focusCampaign || null);
   const [failCount, setFailCount] = useState(0);
   const [recFilter, setRecFilter] = useState<'all' | 'impact' | 'safe' | 'direct'>('all');
@@ -169,10 +170,11 @@ export default function AnalystView({ onBack, onOpenCampaign, onOpenDraft, initi
     if (d?.success) setRep({ ...rep, recommendations: d.recommendations });
   };
 
+  const openCampaign = (c: { id: string; name: string }) => { setAgentRun(null); setFocus(c); setTab('campaign'); };
   const cur = rep?.currency || '';
-  if (agentRun?.agent === 'copywriter') return <CopywriterPanel start={agentRun.start} onBack={() => { setAgentRun(agentRun.back || null); load(); }} onOpenCampaign={onOpenCampaign} />;
-  if (agentRun?.agent === 'campaign_planner') return <PlannerPanel start={agentRun.start} onBack={() => { setAgentRun(null); load(); }} onOpenCampaign={onOpenCampaign} onOpenDraft={onOpenDraft} onAgent={(agent, start) => setAgentRun({ agent, start, back: agentRun })} />;
-  if (agentRun?.agent === 'creative') return <CreativePanel start={agentRun.start} onBack={() => { setAgentRun(agentRun.back || null); load(); }} onOpenCampaign={onOpenCampaign} />;
+  if (agentRun?.agent === 'copywriter') return <CopywriterPanel start={agentRun.start} onBack={() => { setAgentRun(agentRun.back || null); load(); }} onOpenCampaign={openCampaign} />;
+  if (agentRun?.agent === 'campaign_planner') return <PlannerPanel start={agentRun.start} onBack={() => { setAgentRun(null); load(); }} onOpenCampaign={openCampaign} onOpenDraft={onOpenDraft} onAgent={(agent, start) => setAgentRun({ agent, start, back: agentRun })} />;
+  if (agentRun?.agent === 'creative') return <CreativePanel start={agentRun.start} onBack={() => { setAgentRun(agentRun.back || null); load(); }} onOpenCampaign={openCampaign} />;
   const runAgent = (agent: string, start: any) => setAgentRun({ agent, start });
   const LIVE = ['ACTIVE', 'IN_PROCESS', 'WITH_ISSUES'];
   const pausedCount = (rep?.campaigns || []).filter((c: any) => !LIVE.includes(c.status)).length;
@@ -231,13 +233,14 @@ export default function AnalystView({ onBack, onOpenCampaign, onOpenDraft, initi
             {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <RefreshCw className="w-4 h-4" />} נתח עכשיו
           </button>
         </div>
-        {rep?.report && (
-          <div className="flex gap-2">
-            <Tab id="status" n={1} label="מצב" />
-            <Tab id="recs" n={2} label="הצעות" count={openRecs.length} />
+        {(rep?.report || focus) && (
+          <div className="flex gap-1.5 flex-wrap sm:flex-nowrap">
+            {rep?.report && <Tab id="status" n={1} label="מצב" />}
+            {rep?.report && <Tab id="recs" n={2} label="הצעות" count={openRecs.length} />}
             <Tab id="changes" n={3} label="שינויים" count={failCount} />
-            <Tab id="manual" n={4} label="ידני" />
-            <Tab id="details" n={5} label="פרטים" />
+            {focus && <Tab id="campaign" n={4} label="סטים ומודעות" />}
+            {rep?.report && <Tab id="manual" n={focus ? 5 : 4} label="ידני" />}
+            {rep?.report && <Tab id="details" n={focus ? 6 : 5} label="פרטים" />}
           </div>
         )}
       </div>
@@ -245,7 +248,7 @@ export default function AnalystView({ onBack, onOpenCampaign, onOpenDraft, initi
       <div className="p-4 space-y-4">
         {focus && (
           <div className="flex items-center justify-between gap-2 text-xs bg-sky-50 border border-sky-200 rounded-lg p-2">
-            <span>מוצג רק הקמפיין <b>{focus.name}</b></span>
+            <span>🎯 הקמפיין <b>{focus.name}</b> - הצעות, שינויים, סטים ומודעות במקום אחד</span>
             <button onClick={() => setFocus(null)} className="text-blue-700 hover:underline whitespace-nowrap">הצג את כל הקמפיינים</button>
           </div>
         )}
@@ -263,7 +266,7 @@ export default function AnalystView({ onBack, onOpenCampaign, onOpenDraft, initi
         {loading && <p className="text-sm text-gray-500 flex items-center gap-2"><Loader2 className="w-4 h-4 animate-spin" /> טוען…</p>}
         {busy && <p className="text-sm text-gray-600 bg-gray-50 rounded-lg p-3 flex items-center gap-2"><Loader2 className="w-4 h-4 animate-spin" /> {busy}</p>}
         {error && <p className="text-sm text-red-700 bg-red-50 rounded-lg p-3">{error}</p>}
-        {!loading && !rep && !busy && <p className="text-sm text-gray-600">עדיין אין ניתוח. לוחצים "נתח עכשיו" (לוקח כדקה), ומחר בבוקר הוא כבר יחכה כאן.</p>}
+        {!loading && !rep && !busy && tab !== 'campaign' && tab !== 'changes' && <p className="text-sm text-gray-600">עדיין אין ניתוח. לוחצים "נתח עכשיו" (לוקח כדקה), ומחר בבוקר הוא כבר יחכה כאן.</p>}
 
         {/* ---------- 1. status ---------- */}
         {rep?.report && tab === 'status' && (
@@ -319,6 +322,7 @@ export default function AnalystView({ onBack, onOpenCampaign, onOpenDraft, initi
 
         {/* ---------- 3. every change, done or failed, with retry ---------- */}
         {tab === 'changes' && <ActivityPanel campaignId={focus?.id} currency={cur} campaignName={campName} />}
+        {tab === 'campaign' && focus && <CampaignOptimizer key={focus.id} campaign={focus} embedded onBack={() => setTab('status')} onOpenAnalyst={t => setTab(t)} />}
 
         {/* ---------- 2. recommendations ---------- */}
         {rep?.report && tab === 'recs' && (
@@ -440,7 +444,7 @@ export default function AnalystView({ onBack, onOpenCampaign, onOpenDraft, initi
                         {[...c.ads].sort((a: any, b: any) => Number(b.status === 'ACTIVE') - Number(a.status === 'ACTIVE') || (b.m30?.leads || 0) - (a.m30?.leads || 0)).map((a: any) => <AdCard key={a.id} a={a} cur={cur} />)}
                       </div>
                       <div className="flex flex-wrap gap-3 text-xs">
-                        <button onClick={() => onOpenCampaign({ id: c.id, name: c.name })} className="text-blue-700 hover:underline">🔧 מסך הקמפיין (שינוי ידני)</button>
+                        <button onClick={() => openCampaign({ id: c.id, name: c.name })} className="text-blue-700 hover:underline">🧩 סטים ומודעות של הקמפיין</button>
                         <button onClick={() => { const t = window.prompt('מה לבקש מהקופירייטר?'); if (t?.trim()) runAgent('copywriter', { reportId: rep.id, campaignId: c.id, instruction: t.trim() }); }} className="text-purple-700 hover:underline">✍️ טקסטים לקמפיין</button>
                         <button onClick={() => { const t = window.prompt('מה לבקש מסוכן הקריאייטיב?'); if (t?.trim()) runAgent('creative', { reportId: rep.id, campaignId: c.id, instruction: t.trim() }); }} className="text-pink-700 hover:underline">🎨 תמונות לקמפיין</button>
                       </div>

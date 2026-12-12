@@ -214,7 +214,7 @@ function EditBox({ label, children, onSave, onCancel, busy }: { label: string; c
 
 const fmtWhen = (iso: string) => new Date(iso).toLocaleString('he-IL', { weekday: 'long', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
 
-export default function CampaignOptimizer({ campaign, onBack, onOpenAnalyst }: { campaign: { id: string; name: string }; onBack: () => void; onOpenAnalyst?: (tab: 'recs' | 'changes') => void }) {
+export default function CampaignOptimizer({ campaign, onBack, onOpenAnalyst, embedded }: { campaign: { id: string; name: string }; onBack: () => void; onOpenAnalyst?: (tab: 'recs' | 'changes') => void; embedded?: boolean }) {
   const [actKey, setActKey] = useState(0);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -353,7 +353,7 @@ export default function CampaignOptimizer({ campaign, onBack, onOpenAnalyst }: {
   return (
     <div dir="rtl" className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <button onClick={onBack} className="inline-flex items-center gap-1 text-sm text-gray-700 hover:text-gray-900"><ArrowRight className="w-4 h-4" /> כל הקמפיינים</button>
+        {embedded ? <span /> : <button onClick={onBack} className="inline-flex items-center gap-1 text-sm text-gray-700 hover:text-gray-900"><ArrowRight className="w-4 h-4" /> כל הקמפיינים</button>}
         <div className="flex items-center gap-2 text-xs text-gray-500">
           {asOf && !loading && <span>נכון ל{fmtWhen(asOf)}</span>}
           <button onClick={analyze} disabled={loading} className="inline-flex items-center gap-1 border border-gray-300 rounded-lg px-2 py-1 text-gray-700 hover:bg-white disabled:opacity-50">
@@ -393,7 +393,7 @@ export default function CampaignOptimizer({ campaign, onBack, onOpenAnalyst }: {
             {analysis.audience ? <AudienceView audience={analysis.audience} currency={cur} rate={rate} /> : <p className="text-[11px] text-gray-500">גיל, מגדר ומיקום יופיעו אחרי "רענן נתונים".</p>}
 
             {/* suggestions and every change live in the analyst - one place (Haim, 2026-12-12) */}
-            {onOpenAnalyst && (
+            {onOpenAnalyst && !embedded && (
               <div className="grid grid-cols-2 gap-2">
                 <button onClick={() => onOpenAnalyst('recs')} className="bg-[#075E54] hover:bg-[#064d45] text-white font-bold rounded-xl py-2.5 text-sm">💡 הצעות לשיפור לקמפיין</button>
                 <button onClick={() => onOpenAnalyst('changes')} className="bg-white border-2 border-[#075E54] text-[#075E54] font-bold rounded-xl py-2.5 text-sm hover:bg-green-50">📋 מה בוצע ומה נכשל</button>
@@ -505,10 +505,10 @@ export default function CampaignOptimizer({ campaign, onBack, onOpenAnalyst }: {
           </>
         )}
 
-        <div className="pt-3 border-t border-gray-100 space-y-2">
+        {!embedded && <div className="pt-3 border-t border-gray-100 space-y-2">
           <h4 className="font-bold text-sm text-gray-800">📋 מה בוצע בקמפיין (ומה נכשל)</h4>
           <ActivityPanel key={actKey} campaignId={String(campaign.id)} currency={cur} />
-        </div>
+        </div>}
       </div>
     </div>
   );
