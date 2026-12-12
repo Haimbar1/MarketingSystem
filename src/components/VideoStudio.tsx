@@ -32,6 +32,7 @@ export default function VideoStudio({ jobId, idea, disabled, onOutput }: { jobId
   const [pct, setPct] = useState(0);
   const polling = useRef(false);
   const [autoJoin, setAutoJoin] = useState(false);
+  const [onScene, setOnScene] = useState<{ sid: string; err?: string } | null>(null);
   const [needVoice, setNeedVoice] = useState(false);
 
   useEffect(() => { if (!dirty) setScenes(idea.scenes || []); }, [idea]);
@@ -52,8 +53,15 @@ export default function VideoStudio({ jobId, idea, disabled, onOutput }: { jobId
     await save();
     for (const s of scenes) if (s.line && !s.audio) { const d = apply(await post(`${base}/scenes/${s.id}/voice`)); if (!d?.success) break; }
   });
-  const voiceOne = (sid: string) => run('מקריא…', async () => { await save(); apply(await post(`${base}/scenes/${sid}/voice`)); });
-  const visualOne = (s: any) => run(s.kind === 'video' ? 'מתחיל קליפ (1-3 דקות)…' : 'יוצר תמונה…', async () => { await save(); apply(await post(`${base}/scenes/${s.id}/visual`)); });
+  // a scene's own button shows its progress / error next to it (they used to show far below, after all the scenes)
+  const onOne = (sid: string, label: string, url: string) => run(label, async () => {
+    setOnScene({ sid });
+    await save();
+    const d = apply(await post(url));
+    setOnScene(d?.success ? null : { sid, err: d?.error || 'שגיאה' });
+  });
+  const voiceOne = (sid: string) => onOne(sid, 'מקריא…', `${base}/scenes/${sid}/voice`);
+  const visualOne = (s: any) => onOne(s.id, s.kind === 'video' ? 'מתחיל קליפ (1-3 דקות)…' : 'יוצר תמונה… (כ-15 שניות)', `${base}/scenes/${s.id}/visual`);
 
   // clips in the making → poll every 10s
   const generating = (idea.scenes || []).filter((s: any) => s.clip?.state === 'generating');
@@ -190,6 +198,8 @@ export default function VideoStudio({ jobId, idea, disabled, onOutput }: { jobId
                 {s.clip?.state === 'generating'
                   ? <span className="flex items-center gap-1 text-purple-700"><Loader2 className="w-3 h-3 animate-spin" /> הקליפ בהכנה…</span>
                   : <button disabled={disabled || !!busy} title={busy ? 'מחכה שהפעולה הנוכחית תסתיים' : ''} onClick={() => visualOne(s)} className="bg-white border border-purple-300 hover:bg-purple-50 rounded px-2 py-1 disabled:opacity-40 disabled:cursor-not-allowed">{s.kind === 'video' ? '🎬' : '🖼️'} {s.visualAsset ? 'צור שוב' : 'צור'}</button>}
+                {onScene?.sid === s.id && busy && <span className="text-purple-800 flex items-center gap-1"><Loader2 className="w-3 h-3 animate-spin" /> {busy}</span>}
+                {onScene?.sid === s.id && onScene.err && <span className="text-red-700">❌ {onScene.err}</span>}
                 {s.clip?.state === 'failed' && <span className="text-red-700">{s.clip.error}</span>}
                 {s.clip?.state === 'fallback' && <span className="text-amber-800">ℹ️ {s.clip.error}</span>}
               </div>

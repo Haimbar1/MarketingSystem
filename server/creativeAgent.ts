@@ -340,10 +340,10 @@ export function registerCreativeRoutes(app: express.Express) {
       const videoId = String(req.body?.videoId || '').replace(/\D/g, '');
       if (!videoId) return res.json({ success: false, error: 'אין מזהה סרטון' });
       const r = await editIdea(Number(req.params.id), String(req.params.vid), (idea, status) => {
-        if (status !== 'draft') return false;
+        if (status === 'discarded' || idea.appliedAt || idea.applying) return false;
         idea.video = { state: 'processing', videoId, at: new Date().toISOString() };
       });
-      res.json({ success: r.changed, output: r.out, error: r.changed ? undefined : 'המשימה כבר הוחלה' });
+      res.json({ success: r.changed, output: r.out, error: r.changed ? undefined : 'הסרטון כבר נוסף למודעה (או שהמשימה בוטלה)' });
     } catch (e: any) { res.json({ success: false, error: e?.message || 'שגיאה' }); }
   });
   app.post('/api/agents/jobs/:id/videos/:vid/poll', async (req, res) => {

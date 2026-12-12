@@ -138,11 +138,16 @@ async function jobRow(jobId: number) {
   return row;
 }
 
+// a video is worked on whatever its job's state (the job's pictures may have been applied already) — only a
+// discarded job, or a video already added to its ad, is locked (Haim, 2026-12-12: the studio's buttons "did nothing")
+export const videoLocked = (status: string, idea: any) => status === 'discarded' || !!idea?.appliedAt || !!idea?.applying;
+const LOCKED = 'הסרטון כבר נוסף למודעה (או שהמשימה בוטלה) - אי אפשר לשנות אותו';
+
 async function writeScript(jobId: number, vid: string, instruction: string, current?: any[]) {
   const row = await jobRow(jobId);
-  if (row.status !== 'draft') throw new Error('המשימה כבר הוחלה');
   const idea = row.output?.videoIdeas?.find((x: any) => x.id === vid);
   if (!idea) throw new Error('רעיון הסרטון לא נמצא');
+  if (videoLocked(row.status, idea)) throw new Error(LOCKED);
   const ad = (row.input?.ads || []).find((a: any) => a.adId === idea.adId);
   const scenes = Array.isArray(current) && current.length ? current : idea.scenes || [];
   const input = {
@@ -156,7 +161,7 @@ async function writeScript(jobId: number, vid: string, instruction: string, curr
   const parsed = ai.text ? parseJson(ai.text) : null;
   if (!parsed?.scenes?.length) throw new Error(ai.text ? 'ה-AI החזיר תשובה לא קריאה - נסו שוב' : `ה-AI לא ענה: ${ai.error}`);
   const r = await editIdea(jobId, vid, (it, status) => {
-    if (status !== 'draft') return false;
+    if (videoLocked(status, it)) return false;
     const seq = { n: it.seq || 0 };
     // the person's unsaved edits are the base (their ids keep what was made)
     const base = Array.isArray(current) && current.length ? cleanScenes(current, it.scenes || [], seq) : it.scenes || [];
@@ -173,7 +178,7 @@ async function saveScript(jobId: number, vid: string, b: any) {
   if (b.voice?.id) voice = { id: String(b.voice.id), name: String(b.voice.name || '').slice(0, 80), publicOwnerId: b.voice.publicOwnerId ? String(b.voice.publicOwnerId) : undefined };
   if (voice?.publicOwnerId) { voice.id = await ensureOwnVoice(voice); delete voice.publicOwnerId; }
   const r = await editIdea(jobId, vid, (it, status) => {
-    if (status !== 'draft') return false;
+    if (videoLocked(status, it)) return false;
     if (Array.isArray(b.scenes)) { const seq = { n: it.seq || 0 }; it.scenes = cleanScenes(b.scenes, it.scenes || [], seq); it.seq = seq.n; }
     if (voice) {
       // another voice → every line is read again
@@ -187,8 +192,8 @@ async function saveScript(jobId: number, vid: string, b: any) {
 
 async function sceneOf(jobId: number, vid: string, sid: string) {
   const row = await jobRow(jobId);
-  if (row.status !== 'draft') throw new Error('המשימה כבר הוחלה');
   const idea = row.output?.videoIdeas?.find((x: any) => x.id === vid);
+  if (videoLocked(row.status, idea)) throw new Error(LOCKED);
   const scene = idea?.scenes?.find((s: any) => s.id === sid);
   if (!scene) throw new Error('הסצנה לא נמצאה - שמרו את התסריט ונסו שוב');
   return { row, idea, scene };
