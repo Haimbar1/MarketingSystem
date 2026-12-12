@@ -55,25 +55,35 @@ export async function generateImage(prompt: string, aspect: Aspect): Promise<{ o
 }
 
 // Veo: a long-running job. start → operation name; poll → done + the video file.
-export async function startVideo(prompt: string, aspect: '9:16' | '16:9'): Promise<{ ok: true; op: string } | { ok: false; error: string }> {
+export async function startVideo(prompt: string, aspect: '9:16' | '16:9'): Promise<{ ok: true; op: string } | { ok: false; error: string; unavailable?: boolean }> {
   const { key, fromVault } = await geminiKey();
   if (!key) return { ok: false, error: 'אין מפתח Gemini (בפורטל: "מזהים וחיבורים" ← בינה מלאכותית)' };
   const veo = (await listModels(key)).filter(m => /^veo/.test(m.name) && m.methods.includes('predictLongRunning'))
     .sort((a, b) => Number(/fast|lite/.test(a.name)) - Number(/fast|lite/.test(b.name)) || verOf(b.name) - verOf(a.name)).map(m => m.name);
-  if (!veo.length) veo.push('veo-3.0-generate-001');
+  // the model list may not show Veo (or not answer) — try the known names too (Haim, 2026-12-12: the one
+  // fallback name answered "not found for API version v1beta")
+  for (const n of ['veo-3.1-generate-preview', 'veo-3.0-generate-preview', 'veo-3.0-fast-generate-preview', 'veo-2.0-generate-001']) if (!veo.includes(n)) veo.push(n);
   let lastErr = '';
-  for (const model of veo.slice(0, 2)) {
+  let missing = 0, tried = 0;
+  for (const model of veo.slice(0, 5)) {
+    tried++;
     try {
       const r = await fetch(`${API}/models/${encodeURIComponent(model)}:predictLongRunning`, {
         method: 'POST', headers: { 'x-goog-api-key': key, 'content-type': 'application/json' },
         body: JSON.stringify({ instances: [{ prompt }], parameters: { aspectRatio: aspect } }), signal: AbortSignal.timeout(30000),
       });
       const d: any = await r.json().catch(() => ({}));
-      if (!r.ok || !d.name) { lastErr = d?.error?.message || `Veo ${r.status}`; continue; }
+      if (!r.ok || !d.name) {
+        lastErr = d?.error?.message || `Veo ${r.status}`;
+        // not found / not supported / no access on this key → the next name; anything else (a blocked prompt) stops
+        if (r.status === 404 || r.status === 403 || /not found|not supported|permission|billing|paid/i.test(lastErr)) { missing++; continue; }
+        return { ok: false, error: lastErr };
+      }
       reportUsage({ feature: 'יצירת סרטון לפוסט', detail: prompt.slice(0, 80), model, keySource: fromVault ? 'business' : 'platform', ok: true });
       return { ok: true, op: String(d.name) };
     } catch (e: any) { lastErr = e?.message || 'network'; }
   }
+  if (missing && missing === tried) return { ok: false, unavailable: true, error: 'יצירת קליפ וידאו (Veo) לא זמינה במפתח ה-Gemini של העסק - בדרך כלל צריך חשבון Google AI בתשלום.' };
   return { ok: false, error: lastErr || 'יצירת הסרטון נכשלה' };
 }
 

@@ -233,6 +233,18 @@ async function visualScene(jobId: number, vid: string, sid: string) {
   const s0 = claim.idea.scenes.find((x: any) => x.id === sid);
   if (!claim.changed || s0?.clip?.state !== 'generating' || s0.clip.op) return claim.out;
   const r = await startVideo(prompt, aspect);
+  // Veo isn't available on this key → the scene becomes an AI picture (slow zoom) so the video can still be made
+  if (!r.ok && (r as any).unavailable) {
+    const g = await generateImage(prompt, aspect);
+    const assetId = g.ok ? await saveAsset(g.bytes, g.mime, `scene-${jobId}-${vid}-${sid}`) : null;
+    return (await editIdea(jobId, vid, it => {
+      const s = it.scenes?.find((x: any) => x.id === sid);
+      if (!s) return false;
+      it.clipsMade = Math.max(0, (it.clipsMade || 1) - 1);
+      if (g.ok && assetId) { s.kind = 'image'; s.visualAsset = { assetId, kind: 'image', prompt: scene.visual, mime: g.mime }; s.clip = { state: 'fallback', error: `${(r as any).error} נוצרה במקום זה תמונה (עם תנועה איטית).` }; }
+      else s.clip = { state: 'failed', error: `${(r as any).error} גם התמונה נכשלה: ${(g as any).error}` };
+    })).out;
+  }
   return (await editIdea(jobId, vid, it => {
     const s = it.scenes?.find((x: any) => x.id === sid);
     if (!s) return false;

@@ -42,7 +42,12 @@ export default function VideoStudio({ jobId, idea, disabled, onOutput }: { jobId
   const save = async () => { if (dirty) apply(await post(base, { scenes }, 'PUT')); };
 
   const write = () => run(scenes.length ? 'משנה את התסריט…' : 'כותב תסריט…', async () => { apply(await post(`${base}/script`, { instruction, scenes: dirty ? scenes : undefined })); setInstruction(''); });
-  const setVoice = (v: any) => run('בוחר קול…', async () => { await save(); apply(await post(base, { voice: v }, 'PUT')); });
+  const setVoice = (v: any) => run('בוחר קול…', async () => {
+    if (v.name === idea.voice?.name) return;
+    if (scenes.some(s => s.audio) && !window.confirm(`להחליף לקול ${v.name}? ההקראות הקיימות יימחקו, ו"🎬 צור את הסרטון" יקריא הכל מחדש בקול החדש (התמונות נשארות).`)) return;
+    await save(); apply(await post(base, { voice: v }, 'PUT'));
+    if (film) { URL.revokeObjectURL(film.url); setFilm(null); }
+  });
   const voiceAll = () => run('מקריא…', async () => {
     await save();
     for (const s of scenes) if (s.line && !s.audio) { const d = apply(await post(`${base}/scenes/${s.id}/voice`)); if (!d?.success) break; }
@@ -136,7 +141,7 @@ export default function VideoStudio({ jobId, idea, disabled, onOutput }: { jobId
         {voices && (
           <div className="flex flex-wrap gap-1.5 items-center">
             {voices.filter(v => v.suggested).map(v => (
-              <button key={v.id} disabled={disabled || !!busy} onClick={() => setVoice(v)} className={`rounded-full px-3 py-1 border ${idea.voice?.name === v.name ? 'bg-purple-600 text-white border-purple-600' : 'bg-white border-gray-300'}`}>{v.name}{v.own ? '' : ' (מהספרייה)'}</button>
+              <button key={v.id} disabled={disabled || !!busy} onClick={() => setVoice(v)} className={`rounded-full px-3 py-1 border ${idea.voice?.name === v.name ? 'bg-purple-600 text-white border-purple-600' : 'bg-white border-gray-300'}`}>{v.name}{v.labels?.gender === 'male' ? ' · גבר' : v.labels?.gender === 'female' ? ' · אישה' : ''}{v.own ? '' : ' (מהספרייה)'}</button>
             ))}
             <select disabled={disabled || !!busy} value="" onChange={e => { const v = voices.find(x => x.id === e.target.value); if (v) setVoice(v); }} className="border border-gray-300 rounded px-1 py-0.5">
               <option value="">קול אחר…</option>
@@ -186,6 +191,7 @@ export default function VideoStudio({ jobId, idea, disabled, onOutput }: { jobId
                   ? <span className="flex items-center gap-1 text-purple-700"><Loader2 className="w-3 h-3 animate-spin" /> הקליפ בהכנה…</span>
                   : <button disabled={disabled || !!busy} onClick={() => visualOne(s)} className="bg-white border border-purple-300 rounded px-2 py-1">{s.kind === 'video' ? '🎬' : '🖼️'} {s.visualAsset ? 'צור שוב' : 'צור'}</button>}
                 {s.clip?.state === 'failed' && <span className="text-red-700">{s.clip.error}</span>}
+                {s.clip?.state === 'fallback' && <span className="text-amber-800">ℹ️ {s.clip.error}</span>}
               </div>
             )}
           </div>
