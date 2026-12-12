@@ -53,6 +53,11 @@ export default function ActivityPanel({ campaignId, currency = '', campaignName 
     await post('/api/activity/hide', { key: f.key });
     load();
   };
+  const hideChanges = async (ids: number[], ask: string) => {
+    if (!window.confirm(ask)) return;
+    await post('/api/activity/hide', { keys: ids.map(id => `chg:${id}`) });
+    load();
+  };
   const undo = async (c: any) => {
     // a swap of an ad's creative: undoing it also undoes the swaps of that ad after it (back to how it was before)
     const later = c.action === 'replace_creative' ? (data?.changes || []).filter(x => x.action === 'replace_creative' && x.object_id === c.object_id && x.status === 'done' && !x.undone_at && !x.undo_of && new Date(x.done_at).getTime() >= new Date(c.done_at).getTime()).length : 1;
@@ -112,6 +117,10 @@ export default function ActivityPanel({ campaignId, currency = '', campaignName 
             <button key={id} onClick={() => setFilter(id)} className={`rounded-full px-2.5 py-0.5 border ${filter === id ? 'bg-gray-800 text-white border-gray-800' : 'bg-white border-gray-300 text-gray-700'}`}>{l}</button>
           ))}
         </div>
+        {data.changes.some(c => c.status !== 'done') && (
+          <button onClick={() => hideChanges(data.changes.filter(c => c.status !== 'done').map(c => c.id), `להסיר מהרשימה את כל הניסיונות שלא בוצעו (${data.changes.filter(c => c.status !== 'done').length})? רק מהמסך - שום דבר לא משתנה במטא.`)} className="text-gray-600 hover:underline">✖️ הסר מהרשימה את כל מה שלא בוצע</button>
+        )}
+        <p className="text-gray-500">שינויים שבוצעו נשארים כאן 30 יום (כדי שתמיד אפשר לראות ולבטל). ניסיון שלא בוצע נשאר עד שמסירים אותו או שהוא מצליח בניסיון חוזר.</p>
         {!groups.length && <p className="text-gray-500">אין שינויים להצגה.</p>}
         {groups.map(g => {
           const c = g.items[0], oldest = g.items[g.items.length - 1];
@@ -136,6 +145,9 @@ export default function ActivityPanel({ campaignId, currency = '', campaignName 
                 <span>{n > 1 ? `${when(oldest.done_at)}–${when(c.done_at).slice(-5)}` : when(c.done_at)} · {c.done_by}</span>
                 {undone && <span>· בוטל {when(c.undone_at)}</span>}
               </div>
+              {!ok && (
+                <button onClick={() => hideChanges(g.items.map(x => x.id), `להסיר מהרשימה ${n > 1 ? `את ${n} הניסיונות` : 'את הניסיון'}? רק מהמסך הזה - שום דבר לא משתנה במטא.`)} disabled={!!busy} className="bg-white border border-gray-300 text-gray-700 rounded-lg px-3 py-1.5 hover:bg-gray-50">✖️ הסר מהרשימה</button>
+              )}
               {canUndo && (
                 <button onClick={() => undo(oldest)} disabled={!!busy} className="bg-white border-2 border-blue-600 text-blue-700 font-bold rounded-lg px-3 py-1.5 hover:bg-blue-50 disabled:opacity-50">
                   {busy === `u${oldest.id}` ? 'מבטל…' : c.action === 'replace_creative' ? `↩️ בטל ${n > 1 ? `את ${n} השינויים` : 'את השינוי'} - המודעה תחזור למה שהייתה` : '↩️ בטל את השינוי'}

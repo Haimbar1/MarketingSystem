@@ -56,8 +56,9 @@ export async function activity(campaignId: string | null, days: number) {
   await p.query(`CREATE TABLE IF NOT EXISTS mk_activity_hidden (tenant_id TEXT NOT NULL, key TEXT NOT NULL, hidden_by TEXT, hidden_at TIMESTAMPTZ NOT NULL DEFAULT now(), PRIMARY KEY (tenant_id, key))`);
   const hidden = new Set((await p.query(`SELECT key FROM mk_activity_hidden WHERE tenant_id = $1`, [t])).rows.map((r: any) => r.key));
   const shown = failures.filter(f => !hidden.has(f.key));
+  const changesShown = changes.filter((c: any) => !hidden.has(`chg:${c.id}`));
   shown.sort((a, b) => String(b.at || '').localeCompare(String(a.at || '')));
-  return { changes, failures: shown };
+  return { changes: changesShown, failures: shown };
 }
 
 export function registerActivityRoutes(app: express.Express) {
@@ -67,7 +68,8 @@ export function registerActivityRoutes(app: express.Express) {
     try {
       const p = await ensureTables();
       await p.query(`CREATE TABLE IF NOT EXISTS mk_activity_hidden (tenant_id TEXT NOT NULL, key TEXT NOT NULL, hidden_by TEXT, hidden_at TIMESTAMPTZ NOT NULL DEFAULT now(), PRIMARY KEY (tenant_id, key))`);
-      await p.query(`INSERT INTO mk_activity_hidden (tenant_id, key, hidden_by) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`, [currentTenant(), String(req.body?.key || '').slice(0, 200), currentUser()?.email || null]);
+      const keys = (Array.isArray(req.body?.keys) ? req.body.keys : [req.body?.key]).map((k: any) => String(k || '').slice(0, 200)).filter(Boolean).slice(0, 300);
+      for (const k of keys) await p.query(`INSERT INTO mk_activity_hidden (tenant_id, key, hidden_by) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`, [currentTenant(), k, currentUser()?.email || null]);
       res.json({ success: true });
     } catch (e: any) { res.json({ success: false, error: e?.message || 'שגיאה' }); }
   });
