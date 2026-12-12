@@ -79,6 +79,11 @@ const SYSTEM_CHANGES = SYSTEM + `
 - לעולם לא שינוי שמשאיר מצב קיים: לא "לוודא שהקמפיין נשאר כבוי", לא להפעיל משהו שכבר פעיל (current.status = ACTIVE) ולא לעצור משהו שכבר עצור. שינוי סטטוס רק כשהוא באמת משנה.
 - what = "היה אז X → היום Y → לשנות ל-Z". why = הסיבה מ-explanation עם המספרים.
 - מה שאי אפשר להחזיר בשינוי (עונה, חג, עייפות קהל, מודעה שנמחקה בלי תחליף) - לא כשינוי סטטוס; ad_texts / ad_media למודעה דומה, או manual עם הסבר.
+- זה שחזור, לא יצירה: אין ad_texts / ad_media ואין "לקופירייטר / לסוכן הקריאייטיב". weekAds = כל מודעה שרצה בשבוע ההוא: הסטטוס היום, הקריאייטיב היום (currentCreative) והקריאייטיבים הקודמים שלה (previousCreatives - כל אחד עם תאריך יצירה; זה שנוצר לפני סוף השבוע ההוא ושונה מהיום = מה שרץ אז):
+  restore_ad_creative { creativeId } (targetId = המודעה) - כשהמודעה נערכה מאז (טקסט / תמונה / סרטון) ויש לה קריאייטיב של אז: מחזיר אותה בדיוק למה שהיה,
+  recreate_ad (targetId = המודעה של אז) - כשהמודעה נמחקה / בארכיון: מודעה חדשה באותו סט מהקריאייטיב שלה (מושהית),
+  activate_ad - כשהיא רק עצורה.
+  אם המודעה נערכה ואין previousCreatives מתאים - manual עם הטקסט / המדיה של אז מיומן הפעילות, כדי להחזיר ידנית.
 - בדרך כלל 3-8 שינויים. אם באמת אין מה להחזיר - changes ריק ולומר את זה ב-summary.`;
 
 // the data the AI gets, trimmed (an old job's stored input too)
@@ -93,6 +98,32 @@ function trimForAi(ai: any) {
     bases: top(ai.bases, 15),
   };
 }
+// each ad that ran in the good week: today's status / creative and its earlier creatives (Meta keeps every
+// creative; an edit in Ads Manager makes a new one) — what restore_ad_creative swaps back
+async function weekAdsState(data: any, until: string) {
+  const creds = await adsCredsForCurrentBusiness();
+  if (!creds) return [];
+  const ads = [...new Map((data.metaByAd?.week || []).map((a: any) => [a.adId, a])).values()].slice(0, 12) as any[];
+  if (!ads.length) return [];
+  const cur = await gget('', creds.token, { ids: ads.map(a => a.adId).join(','), fields: 'id,name,effective_status,creative{id,name,created_time}' });
+  const end = `${until}T23:59:59`;
+  return Promise.all(ads.map(async a => {
+    const d = cur.data?.[a.adId] || {};
+    const list = await gget(`${a.adId}/adcreatives`, creds.token, { fields: 'id,name,created_time', limit: '25' });
+    // the log's old values may name the earlier creative too
+    const fromLog = (data.activityLog || []).filter((e: any) => String(e.object || '').includes(a.adId))
+      .flatMap((e: any) => [...String(e.data || '').matchAll(/old[^}]*?(\d{12,})/g)].map(m => m[1]));
+    const prev = new Map<string, any>();
+    for (const c of list.data?.data || []) if (String(c.id) !== String(d.creative?.id)) prev.set(String(c.id), { id: String(c.id), name: c.name, created: c.created_time, ranThen: String(c.created_time || '') <= end });
+    for (const id of fromLog) if (id !== String(d.creative?.id) && !prev.has(id)) prev.set(id, { id, from: 'activity log' });
+    return {
+      adId: a.adId, name: d.name || a.ad, adsetId: a.adsetId, campaignId: a.campaignId, statusToday: d.effective_status || 'לא נמצאה (נמחקה?)',
+      currentCreative: d.creative ? { id: String(d.creative.id), created: d.creative.created_time, editedSinceThen: String(d.creative.created_time || '') > end } : null,
+      previousCreatives: [...prev.values()].slice(0, 6), weekSpend: a.spend, weekLeads: a.leads,
+    };
+  }));
+}
+
 // only the settings changes of the log (budget, audience, placements, status) for the second step
 const SETTING_RE = /budget|target|audience|placement|status|age|gender|location|bid|rule|תקציב|קהל|מיקום|סטטוס|גיל|מגדר|הצע/i;
 
@@ -233,8 +264,9 @@ export async function thinkWeekReview(jobId: number) {
     const vr = creds ? await within(gget(`${creds.accountId}/value_rule_set`, creds.token, { fields: 'id,name,status' }), 8000, { ok: false, data: {} } as any) : null;
     data.valueRuleSets = (vr?.data?.data || []).map((x: any) => ({ id: String(x.id), name: x.name, status: x.status }));
   }
+  if (!data.weekAds) data.weekAds = await within(weekAdsState(data, until), 15000, []);
   const forChanges = {
-    valueRuleSets: data.valueRuleSets,
+    valueRuleSets: data.valueRuleSets, weekAds: data.weekAds,
     today: data.today, week: data.week, currency: data.currency, ilsPerCurrencyUnit: data.ilsPerCurrencyUnit, crmWeeks: data.crmWeeks,
     explanation: { then: ex.then, sinceThen: ex.sinceThen, why: ex.why },
     metaByAd: data.metaByAd, current: data.current, bases: data.bases, brand: data.brand,
@@ -267,7 +299,7 @@ export async function thinkWeekReview(jobId: number) {
       || (c.action === 'apply_value_rule_set' && cur.valueRuleSet && String(cur.valueRuleSet) === String(c.params?.valueRuleSetId));
     if (noop) skipped.push(`${c.targetName || c.targetId}: ${c.what || c.action}`);
     return !noop;
-  }).map((c: any, i: number) => ({ ...c, id: `c${i + 1}` }));
+  }).map((c: any) => (['ad_texts', 'ad_media'].includes(c.action) ? { ...c, action: 'manual', what: `${c.what || ''} (שחזור: להחזיר את מה שהיה אז, לא לכתוב חדש)`.trim() } : c)).map((c: any, i: number) => ({ ...c, id: `c${i + 1}` }));
   const s = (v: any, n: number) => String(v ?? '').trim().slice(0, n);
   const output = {
     ...plan,

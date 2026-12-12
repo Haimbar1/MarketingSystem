@@ -20,7 +20,7 @@ import express from 'express';
 import { db } from './db.js';
 import { currentTenant, currentUser } from './tenant.js';
 import { EXEC_ACTIONS, manualChange, parseJson } from './campaignOptimizer.js';
-import { editAdsetsTargeting } from './adEdits.js';
+import { editAdsetsTargeting, restoreAdCreative, recreateAd } from './adEdits.js';
 import { ensureTables } from './db.js';
 import { adsCredsForCurrentBusiness } from './metaAdsSnapshot.js';
 import { createDraft, listBases, KIND_HE, searchPlaces, type Place } from './campaignBuilder.js';
@@ -74,7 +74,8 @@ const num = (v: any) => (Number.isFinite(Number(v)) ? Number(v) : null);
 const str = (v: any, n: number) => String(v ?? '').trim().slice(0, n);
 
 export const TARGETING_ACTIONS = ['set_adset_places', 'set_adset_genders', 'set_adset_advantage_audience', 'remove_audience_network'];
-export const DIRECT = [...EXEC_ACTIONS, ...TARGETING_ACTIONS] as string[];
+export const RESTORE_ACTIONS = ['restore_ad_creative', 'recreate_ad'];
+export const DIRECT = [...EXEC_ACTIONS, ...TARGETING_ACTIONS, ...RESTORE_ACTIONS] as string[];
 export const HANDOFF = ['ad_texts', 'ad_media'];
 const digits = (v: any) => String(v ?? '').replace(/\D/g, '');
 
@@ -90,13 +91,15 @@ export function cleanChange(c: any, i: number) {
   if (action === 'apply_value_rule_set') params.valueRuleSetId = digits(p.valueRuleSetId);
   if (action === 'set_adset_places') params.places = (Array.isArray(p.places) ? p.places : []).slice(0, 15).map((x: any) => ({ name: str(x?.name ?? x, 80), radiusKm: num(x?.radiusKm) })).filter((x: any) => x.name);
   if (action === 'set_adset_genders') params.genders = ['all', 'female', 'male'].includes(p.genders) ? p.genders : null;
+  if (action === 'restore_ad_creative') params.creativeId = digits(p.creativeId);
   if (action === 'set_adset_advantage_audience') params.enabled = p.enabled === true || p.enabled === 'true';
   if (HANDOFF.includes(action)) params.instruction = str(p.instruction || c?.what, 1000);
   // what can't be carried out as given becomes advice
   const bad = (action !== 'manual' && !targetId)
     || (/daily_budget/.test(action) && !(params.dailyBudget > 0))
     || (action === 'set_adset_places' && !params.places.length)
-    || (action === 'set_adset_genders' && !params.genders);
+    || (action === 'set_adset_genders' && !params.genders)
+    || (action === 'restore_ad_creative' && !params.creativeId);
   return {
     id: `c${i + 1}`, action: bad ? 'manual' : action,
     campaignId: digits(c?.campaignId) || null, targetId, targetIds: targetIds.length ? targetIds : targetId ? [targetId] : [],
@@ -114,6 +117,12 @@ export async function executeChange(ch: any, override: any, title: string): Prom
   try {
     const params = { ...ch.params, ...(override && typeof override === 'object' ? override : {}) };
     const campaignId = ch.campaignId || '';
+    if (RESTORE_ACTIONS.includes(ch.action)) {
+      const creds = await adsCredsForCurrentBusiness();
+      if (!creds) throw new Error('חסר טוקן פרסום של פייסבוק בפורטל');
+      const p0 = await ensureTables();
+      return ch.action === 'restore_ad_creative' ? await restoreAdCreative(p0, creds, campaignId, ch.targetId, String(params.creativeId)) : await recreateAd(p0, creds, campaignId, ch.targetId);
+    }
     if (TARGETING_ACTIONS.includes(ch.action)) {
       const creds = await adsCredsForCurrentBusiness();
       if (!creds) throw new Error('חסר טוקן פרסום של פייסבוק בפורטל');

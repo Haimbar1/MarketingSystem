@@ -180,10 +180,10 @@ export default function PlannerPanel({ start, onBack, onOpenCampaign, onOpenDraf
 const ACTION_HE: Record<string, string> = {
   pause_campaign: '⏸️ עצירת קמפיין', activate_campaign: '▶️ הפעלת קמפיין', pause_adset: '⏸️ עצירת סט', activate_adset: '▶️ הפעלת סט',
   set_adset_daily_budget: '💰 תקציב סט', set_campaign_daily_budget: '💰 תקציב קמפיין', set_adset_age: '🎂 גיל', apply_value_rule_set: '⚖️ כללי ערך',
-  set_adset_places: '📍 מקומות', set_adset_genders: '🚻 מגדר', set_adset_advantage_audience: '🎯 הרחבת קהל Advantage+', remove_audience_network: '🚫 הסרת Audience Network', pause_ad: '⏸️ עצירת מודעה', activate_ad: '▶️ הפעלת מודעה',
+  set_adset_places: '📍 מקומות', set_adset_genders: '🚻 מגדר', set_adset_advantage_audience: '🎯 הרחבת קהל Advantage+', remove_audience_network: '🚫 הסרת Audience Network', restore_ad_creative: '↩️ החזרת המודעה למה שהיה', recreate_ad: '♻️ שחזור מודעה שנמחקה', pause_ad: '⏸️ עצירת מודעה', activate_ad: '▶️ הפעלת מודעה',
   ad_texts: '✍️ טקסטים למודעה', ad_media: '🎨 תמונות למודעה', manual: '💡 המלצה',
 };
-const DIRECT = ['pause_campaign', 'activate_campaign', 'pause_adset', 'activate_adset', 'set_adset_daily_budget', 'set_campaign_daily_budget', 'set_adset_age', 'apply_value_rule_set', 'set_adset_places', 'set_adset_genders', 'set_adset_advantage_audience', 'remove_audience_network', 'pause_ad', 'activate_ad'];
+const DIRECT = ['pause_campaign', 'activate_campaign', 'pause_adset', 'activate_adset', 'set_adset_daily_budget', 'set_campaign_daily_budget', 'set_adset_age', 'apply_value_rule_set', 'set_adset_places', 'set_adset_genders', 'set_adset_advantage_audience', 'remove_audience_network', 'restore_ad_creative', 'recreate_ad', 'pause_ad', 'activate_ad'];
 const GENDER_HE: Record<string, string> = { all: 'כולם', female: 'נשים', male: 'גברים' };
 
 function ChangeRow({ c, job, cur, rate, setJob, onOpenCampaign, onAgent }: any) {

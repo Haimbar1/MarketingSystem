@@ -182,7 +182,7 @@ export default function AnalystView({ onBack, onOpenCampaign, onOpenDraft }: { o
     pause_campaign: 'לעצור את הקמפיין', activate_campaign: 'להפעיל את הקמפיין', pause_adset: 'לעצור את הסט', activate_adset: 'להפעיל את הסט',
     pause_ad: 'לעצור את המודעה', activate_ad: 'להפעיל את המודעה', set_adset_daily_budget: 'תקציב יומי לסט', set_campaign_daily_budget: 'תקציב יומי לקמפיין',
     set_adset_age: 'טווח גיל', set_adset_genders: 'מגדר', set_adset_places: 'מיקומים', apply_value_rule_set: 'כללי ערך',
-    set_adset_advantage_audience: 'הרחבת קהל Advantage+', remove_audience_network: 'הסרת Audience Network',
+    set_adset_advantage_audience: 'הרחבת קהל Advantage+', remove_audience_network: 'הסרת Audience Network', restore_ad_creative: 'החזרת המודעה למה שהיה', recreate_ad: 'שחזור מודעה שנמחקה',
   };
   const execRec = async (r: any) => {
     const params = edit[r.id] || null;

@@ -199,3 +199,35 @@ export async function editAdsetsTargeting(p: any, creds: { token: string; accoun
       }
   return results;
 }
+
+
+// ---------- restoring an ad of a good week (Haim, 2026-12-12 — "we're only restoring: just swap back to what it was") ----------
+// The ad's creative back to an earlier one (Meta keeps every creative; an edit in Ads Manager makes a new one).
+export async function restoreAdCreative(p: any, creds: { token: string; accountId: string }, campaignId: string, adId: string, creativeId: string) {
+  const ad = await gget(adId, creds.token, { fields: 'id,name,campaign_id,account_id,effective_status,creative{id}' });
+  if (!ad.ok) return { success: false, error: metaErr(ad.data) };
+  if (campaignId && String(ad.data.campaign_id) !== campaignId) return { success: false, error: 'המודעה לא שייכת לקמפיין' };
+  if (/DELETED|ARCHIVED/.test(String(ad.data.effective_status))) return { success: false, error: 'המודעה נמחקה / בארכיון - צריך לשחזר אותה כמודעה חדשה' };
+  const cr = await gget(creativeId, creds.token, { fields: 'id,account_id,name' });
+  if (!cr.ok || (cr.data?.account_id && `act_${cr.data.account_id}` !== creds.accountId)) return { success: false, error: 'הקריאייטיב של אז לא נמצא בחשבון' };
+  const before = String(ad.data.creative?.id || '');
+  if (before === creativeId) return { success: true, note: 'המודעה כבר עם הקריאייטיב של אז' };
+  const w = await gpost(adId, creds.token, { creative: JSON.stringify({ creative_id: creativeId }) });
+  const ok = w.ok && w.data?.success !== false;
+  await log(p, String(ad.data.campaign_id), 'ad', adId, String(ad.data.name), 'replace_creative', 'החזרת הקריאייטיב של השבוע הטוב', { creative_id: before }, { creative_id: creativeId }, ok, ok ? null : metaErr(w.data));
+  return ok ? { success: true, note: 'המודעה חוזרת לבדיקה קצרה של מטא' } : { success: false, error: metaErr(w.data) };
+}
+
+// An ad that was deleted / archived since: a new ad in the same ad set with its creative, PAUSED.
+export async function recreateAd(p: any, creds: { token: string; accountId: string }, campaignId: string, sourceAdId: string) {
+  const src = await gget(sourceAdId, creds.token, { fields: 'id,name,adset_id,campaign_id,account_id,creative{id}' });
+  if (!src.ok || !src.data?.creative?.id) return { success: false, error: src.ok ? 'אין קריאייטיב למודעה המקורית' : metaErr(src.data) };
+  if (campaignId && String(src.data.campaign_id) !== campaignId) return { success: false, error: 'המודעה לא שייכת לקמפיין' };
+  const set = await gget(String(src.data.adset_id), creds.token, { fields: 'id,effective_status' });
+  if (!set.ok || /DELETED|ARCHIVED/.test(String(set.data?.effective_status))) return { success: false, error: 'הסט של המודעה כבר לא קיים - אפשר לבנות קמפיין חדש מהבסיס' };
+  const name = `${src.data.name} · שחזור`.slice(0, 200);
+  const na = await gpost(`${creds.accountId}/ads`, creds.token, { name, adset_id: String(src.data.adset_id), creative: JSON.stringify({ creative_id: String(src.data.creative.id) }), status: 'PAUSED' });
+  const ok = na.ok && !!na.data?.id;
+  await log(p, String(src.data.campaign_id), 'ad', ok ? String(na.data.id) : sourceAdId, name, 'create_ad', 'שחזור מודעה מהשבוע הטוב', { status: 'ARCHIVED' }, { status: 'PAUSED' }, ok, ok ? null : metaErr(na.data));
+  return ok ? { success: true, newAdId: String(na.data.id), note: 'נוצרה מושהית - להפעלה: ▶️ במסך הקמפיין' } : { success: false, error: metaErr(na.data) };
+}
