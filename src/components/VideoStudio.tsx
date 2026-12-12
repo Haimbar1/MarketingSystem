@@ -5,7 +5,7 @@
 // → watch → "⬆️ העלה לספריית מטא" → ready to add to the ad. Server: server/videoStudio.ts.
 import React, { useEffect, useRef, useState } from 'react';
 import { Loader2 } from 'lucide-react';
-import { composeVideo, loadAsset } from '../utils/videoCompose';
+import { composeVideo, loadAsset, type CaptionStyle } from '../utils/videoCompose';
 import { uploadMedia } from '../utils/mediaUpload';
 
 const post = (url: string, body?: any, method = 'POST') => fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) }).then(r => r.json()).catch(() => ({ success: false, error: 'שגיאת רשת' }));
@@ -19,6 +19,23 @@ function AssetMedia({ id, kind, className }: { id: string; kind: 'audio' | 'imag
   return <img src={url} alt="" className={className || 'h-32 rounded'} />;
 }
 
+// 🔍 A free check of the Gemini key (lists models only, no paid call): which key, does it see Veo
+function VeoCheck() {
+  const [r, setR] = useState<any>(null);
+  const [busy, setBusy] = useState(false);
+  if (!r) return <button disabled={busy} onClick={async () => { setBusy(true); setR(await fetch('/api/video-studio/veo-check').then(x => x.json()).catch(() => ({ error: 'שגיאת רשת' }))); setBusy(false); }} className="underline text-amber-900 font-bold">{busy ? 'בודק…' : '🔍 בדוק את מפתח ה-Gemini'}</button>;
+  if (r.error) return <span className="text-red-700">❌ {r.error}</span>;
+  return (
+    <span className="block mt-1 bg-amber-50 border border-amber-200 rounded p-2 text-gray-800 leading-6">
+      <b>המפתח:</b> {r.keySource === 'business' ? `של העסק (מהפורטל, מסתיים ב-${r.keyTail})` : r.keySource === 'platform' ? `הכללי של SmartEsek (מסתיים ב-${r.keyTail}) - לעסק אין מפתח Gemini בפורטל` : 'אין מפתח'}<br />
+      {!r.listOk ? <>❌ גוגל לא ענה לרשימת המודלים: {r.listError}</> : <>
+        גוגל מראה למפתח הזה {r.models} מודלים. <b>Veo:</b> {r.veo.length ? r.veo.join(', ') : 'אף אחד'}<br />
+        {!r.veo.length && <>כשגוגל לא מראה אף Veo, הפרויקט של המפתח ב-Google AI Studio לא ב-Paid tier. מנוי Gemini / Google One לא נחשב - צריך חיוב (Billing) על הפרויקט של המפתח עצמו ב-aistudio.google.com ← API keys.</>}
+      </>}
+    </span>
+  );
+}
+
 export default function VideoStudio({ jobId, idea, disabled, onOutput }: { jobId: number; idea: any; disabled: boolean; onOutput: (out: any) => void }) {
   const base = `/api/agents/jobs/${jobId}/videos/${idea.id}`;
   const [scenes, setScenes] = useState<any[]>(idea.scenes || []);
@@ -28,6 +45,8 @@ export default function VideoStudio({ jobId, idea, disabled, onOutput }: { jobId
   const [instruction, setInstruction] = useState('');
   const [busy, setBusy] = useState('');
   const [err, setErr] = useState('');
+  const [capStyle, setCapStyleRaw] = useState<CaptionStyle>(() => (localStorage.getItem('mk_caption_style') as CaptionStyle) || 'pop');
+  const setCapStyle = (v: CaptionStyle) => { setCapStyleRaw(v); localStorage.setItem('mk_caption_style', v); };
   const [film, setFilm] = useState<{ blob: Blob; url: string } | null>(null);
   const [pct, setPct] = useState(0);
   const polling = useRef(false);
@@ -92,7 +111,8 @@ export default function VideoStudio({ jobId, idea, disabled, onOutput }: { jobId
         kind: s.visualAsset.kind, visual: await loadAsset(s.visualAsset.assetId), audio: s.audio ? await loadAsset(s.audio.assetId) : null,
         seconds: Number(s.seconds) || 4, caption: idea.captions === false ? '' : s.caption,
       })));
-      const blob = await composeVideo(list, idea.aspect === '16:9' ? '16:9' : '9:16', setPct);
+      const brand = capStyle === 'brand' ? (await fetch('/api/brand').then(r => r.json()).catch(() => null))?.brand?.colors : undefined;
+      const blob = await composeVideo(list, idea.aspect === '16:9' ? '16:9' : '9:16', setPct, { style: capStyle, brand });
       if (film) URL.revokeObjectURL(film.url);
       setFilm({ blob, url: URL.createObjectURL(blob) });
     } catch (e: any) { setErr(e?.message || 'החיבור נכשל'); }
@@ -201,7 +221,7 @@ export default function VideoStudio({ jobId, idea, disabled, onOutput }: { jobId
                 {onScene?.sid === s.id && busy && <span className="text-purple-800 flex items-center gap-1"><Loader2 className="w-3 h-3 animate-spin" /> {busy}</span>}
                 {onScene?.sid === s.id && onScene.err && <span className="text-red-700">❌ {onScene.err}</span>}
                 {s.clip?.state === 'failed' && <span className="text-red-700">{s.clip.error}</span>}
-                {s.clip?.state === 'fallback' && <span className="text-amber-800">ℹ️ {s.clip.error}</span>}
+                {s.clip?.state === 'fallback' && <span className="text-amber-800">ℹ️ {s.clip.error} <VeoCheck /></span>}
               </div>
             )}
           </div>
@@ -229,6 +249,15 @@ export default function VideoStudio({ jobId, idea, disabled, onOutput }: { jobId
             <span>{shown === scenes.length ? '✔️' : '⬜'} תמונות / קליפים {shown}/{scenes.length}{generating.length ? ` (${generating.length} קליפים בהכנה)` : ''}</span>
             <span>{film ? '✔️' : '⬜'} חיבור לסרטון</span>
           </div>
+          {idea.captions !== false && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-gray-700">✨ כתוביות:</span>
+              {([['pop', '🌈 צבעוני עם אפקטים'], ['brand', '🎨 בצבעי המותג'], ['classic', '⬛ פשוט']] as [CaptionStyle, string][]).map(([v, l]) => (
+                <button key={v} onClick={() => setCapStyle(v)} className={`rounded-full px-2.5 py-0.5 border ${capStyle === v ? 'bg-purple-700 text-white border-purple-700' : 'bg-white border-purple-300 hover:bg-purple-50'}`}>{l}</button>
+              ))}
+              {film && <span className="text-gray-500">(אחרי שינוי - "🎞️ חבר שוב לסרטון")</span>}
+            </div>
+          )}
           {!ready && (
             <button onClick={makeAll} disabled={!!busy || autoJoin} className="w-full bg-purple-700 hover:bg-purple-800 text-white rounded-lg px-4 py-2.5 font-bold text-sm disabled:opacity-60">
               {autoJoin ? '⏳ מחכה לקליפים - הסרטון יחובר לבד כשיהיו מוכנים' : '🎬 צור את הסרטון'}

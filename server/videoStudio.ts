@@ -17,7 +17,7 @@ import { tenantSecret } from './secrets.js';
 import { aiJson } from './ai.js';
 import { parseJson } from './campaignOptimizer.js';
 import { getBrand, brandForAi } from './brand.js';
-import { generateImage, startVideo, pollVideo, stylePrompt } from './mediaGen.js';
+import { generateImage, startVideo, pollVideo, stylePrompt, veoCheck } from './mediaGen.js';
 import { ensureOrganicTables } from './organicPosts.js';
 import { editIdea } from './creativeAgent.js';
 import { ensureJobs } from './copywriter.js';
@@ -291,6 +291,7 @@ export function registerVideoStudioRoutes(app: express.Express) {
       res.json({ success: true, videos });
     } catch (e: any) { res.json({ success: false, error: e?.message || 'שגיאה' }); }
   });
+  app.get('/api/video-studio/veo-check', async (_req, res) => { try { res.json(await veoCheck()); } catch (e: any) { res.status(500).json({ error: e?.message }); } });
   app.get('/api/video-studio/voices', async (_req, res) => {
     try { res.json({ success: true, voices: await listVoices() }); } catch (e: any) { res.json({ success: false, error: e?.message || 'שגיאה' }); }
   });

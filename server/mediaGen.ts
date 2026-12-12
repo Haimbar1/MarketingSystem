@@ -65,6 +65,7 @@ export async function startVideo(prompt: string, aspect: '9:16' | '16:9'): Promi
   for (const n of ['veo-3.1-generate-preview', 'veo-3.0-generate-preview', 'veo-3.0-fast-generate-preview', 'veo-2.0-generate-001']) if (!veo.includes(n)) veo.push(n);
   let lastErr = '';
   let missing = 0, tried = 0;
+  const attempts: { model: string; status: number; error: string }[] = [];
   for (const model of veo.slice(0, 5)) {
     tried++;
     try {
@@ -75,16 +76,43 @@ export async function startVideo(prompt: string, aspect: '9:16' | '16:9'): Promi
       const d: any = await r.json().catch(() => ({}));
       if (!r.ok || !d.name) {
         lastErr = d?.error?.message || `Veo ${r.status}`;
+        attempts.push({ model, status: r.status, error: lastErr.slice(0, 200) });
         // not found / not supported / no access on this key → the next name; anything else (a blocked prompt) stops
-        if (r.status === 404 || r.status === 403 || /not found|not supported|permission|billing|paid/i.test(lastErr)) { missing++; continue; }
+        if (r.status === 404 || r.status === 403 || r.status === 429 || /not found|not supported|permission|billing|paid|quota/i.test(lastErr)) { missing++; continue; }
         return { ok: false, error: lastErr };
       }
       reportUsage({ feature: 'יצירת סרטון לפוסט', detail: prompt.slice(0, 80), model, keySource: fromVault ? 'business' : 'platform', ok: true });
       return { ok: true, op: String(d.name) };
-    } catch (e: any) { lastErr = e?.message || 'network'; }
+    } catch (e: any) { lastErr = e?.message || 'network'; attempts.push({ model, status: 0, error: lastErr }); }
   }
-  if (missing && missing === tried) return { ok: false, unavailable: true, error: 'יצירת קליפ וידאו (Veo) לא זמינה במפתח ה-Gemini של העסק - בדרך כלל צריך חשבון Google AI בתשלום.' };
+  if (missing && missing === tried) return { ok: false, unavailable: true, error: veoUnavailableText(fromVault, attempts) };
   return { ok: false, error: lastErr || 'יצירת הסרטון נכשלה' };
+}
+
+// Why Veo didn't run, in words the owner can act on (Haim, 2026-12-12 — "what's wrong with my key, I pay for it")
+export function veoUnavailableText(fromVault: boolean, attempts: { model: string; status: number; error: string }[]): string {
+  const real = attempts.find(a => a.status !== 404 && !/not found/i.test(a.error)) || attempts[0];
+  const google = real ? ` גוגל ענה (${real.model}): "${real.error}".` : '';
+  const why = attempts.some(a => a.status === 429 || /quota|exhausted/i.test(a.error)) ? ' נראה שזו מכסה (Quota) - ב-Free tier אין מכסה ל-Veo, וב-Paid tier יש מכסה יומית קטנה.'
+    : attempts.some(a => /billing|paid|permission|denied/i.test(a.error) || a.status === 403) ? ' צריך שבפרויקט של המפתח ב-Google AI Studio יהיה חיוב פעיל (Paid tier).'
+    : attempts.every(a => a.status === 404 || /not found/i.test(a.error)) ? ' אף מודל Veo לא קיים למפתח הזה - כך גוגל עונה כשהפרויקט של המפתח לא ב-Paid tier.' : '';
+  return (fromVault
+    ? 'Veo לא זמין במפתח ה-Gemini של העסק.'
+    : 'Veo לא זמין - ונעשה שימוש במפתח הכללי של SmartEsek, כי לעסק אין מפתח Gemini בפורטל (מזהים וחיבורים ← בינה מלאכותית, מודול שיווק).') + why + google;
+}
+
+// A free check: list the key's models (no paid call) — which key, and whether it sees any Veo model
+export async function veoCheck(): Promise<{ keySource: 'business' | 'platform' | 'none'; keyTail?: string; listOk: boolean; listError?: string; models: number; veo: string[]; imageModels: string[] }> {
+  const { key, fromVault } = await geminiKey();
+  if (!key) return { keySource: 'none', listOk: false, models: 0, veo: [], imageModels: [] };
+  const base = { keySource: (fromVault ? 'business' : 'platform') as 'business' | 'platform', keyTail: key.slice(-4) };
+  try {
+    const r = await fetch(`${API}/models?pageSize=200`, { headers: { 'x-goog-api-key': key }, signal: AbortSignal.timeout(10000) });
+    const d: any = await r.json().catch(() => ({}));
+    if (!r.ok) return { ...base, listOk: false, listError: d?.error?.message || `HTTP ${r.status}`, models: 0, veo: [], imageModels: [] };
+    const names: string[] = (d.models || []).map((m: any) => String(m.name || '').replace(/^models\//, ''));
+    return { ...base, listOk: true, models: names.length, veo: names.filter(n => /^veo/.test(n)), imageModels: names.filter(n => /image|imagen/.test(n) && !/embedding/.test(n)) };
+  } catch (e: any) { return { ...base, listOk: false, listError: e?.message || 'network', models: 0, veo: [], imageModels: [] }; }
 }
 
 export async function pollVideo(op: string): Promise<{ state: 'running' } | { state: 'failed'; error: string } | { state: 'done'; bytes: Buffer; mime: string }> {
