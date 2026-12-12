@@ -237,7 +237,7 @@ async function visualScene(jobId: number, vid: string, sid: string) {
   });
   const s0 = claim.idea.scenes.find((x: any) => x.id === sid);
   if (!claim.changed || s0?.clip?.state !== 'generating' || s0.clip.op) return claim.out;
-  const r = await startVideo(prompt, aspect);
+  const r = await startVideo(prompt, aspect, Number(scene.seconds) || 8);
   // Veo isn't available on this key → the scene becomes an AI picture (slow zoom) so the video can still be made
   if (!r.ok && (r as any).unavailable) {
     const g = await generateImage(prompt, aspect);

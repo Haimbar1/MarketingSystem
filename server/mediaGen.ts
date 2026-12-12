@@ -54,35 +54,61 @@ export async function generateImage(prompt: string, aspect: Aspect): Promise<{ o
   return { ok: false, error: lastErr || 'יצירת התמונה נכשלה' };
 }
 
-// Veo: a long-running job. start → operation name; poll → done + the video file.
-export async function startVideo(prompt: string, aspect: '9:16' | '16:9'): Promise<{ ok: true; op: string } | { ok: false; error: string; unavailable?: boolean }> {
+// A short clip: Veo (predictLongRunning) or Gemini Omni Flash (the Interactions API, background).
+// start → an operation name (Omni's is "omni:<interaction id>"); poll → done + the video file.
+// Haim, 2026-12-12: his paid key lists no Veo model at all, only gemini-omni-flash-preview /
+// gemini-omni-1.1-flash / gemini-omni-1.2-flash — so Omni is tried too (first, when the list shows no Veo).
+// Omni's REST shape is taken from Google's own @google/genai SDK (3.9) types — not yet tried for real.
+type Attempt = { model: string; status: number; error: string };
+const OMNI_DEFAULTS = ['gemini-omni-1.2-flash', 'gemini-omni-1.1-flash', 'gemini-omni-flash-preview'];
+const VEO_DEFAULTS = ['veo-3.1-generate-preview', 'veo-3.0-generate-preview', 'veo-3.0-fast-generate-preview', 'veo-2.0-generate-001'];
+// not found / not supported / no access on this key → the next model; anything else (a blocked prompt) stops
+const isMissing = (status: number, err: string) => status === 404 || status === 403 || status === 429 || /not found|not supported|permission|billing|paid|quota|unsupported|not available/i.test(err);
+
+export function videoModelOrder(listed: string[]): { kind: 'veo' | 'omni'; model: string }[] {
+  const veoListed = listed.filter(n => /^veo/.test(n))
+    .sort((a, b) => Number(/fast|lite/.test(a)) - Number(/fast|lite/.test(b)) || verOf(b) - verOf(a));
+  const omniListed = listed.filter(n => /omni/i.test(n) && !/embedding|tts|audio|live/.test(n))
+    .sort((a, b) => Number(/preview/.test(a)) - Number(/preview/.test(b)) || verOf(b.replace(/^gemini-omni-?/, '')) - verOf(a.replace(/^gemini-omni-?/, '')));
+  const veo = [...veoListed, ...VEO_DEFAULTS.filter(n => !veoListed.includes(n))].map(model => ({ kind: 'veo' as const, model }));
+  // the list said which Omni models exist — only those; no list at all → the known names
+  const omni = (omniListed.length ? omniListed : listed.length ? [] : OMNI_DEFAULTS).map(model => ({ kind: 'omni' as const, model }));
+  return veoListed.length ? [...veo.slice(0, 3), ...omni.slice(0, 3)] : [...omni.slice(0, 3), ...veo.slice(0, 2)];
+}
+
+export async function startVideo(prompt: string, aspect: '9:16' | '16:9', seconds = 8): Promise<{ ok: true; op: string } | { ok: false; error: string; unavailable?: boolean }> {
   const { key, fromVault } = await geminiKey();
   if (!key) return { ok: false, error: 'אין מפתח Gemini (בפורטל: "מזהים וחיבורים" ← בינה מלאכותית)' };
-  const veo = (await listModels(key)).filter(m => /^veo/.test(m.name) && m.methods.includes('predictLongRunning'))
-    .sort((a, b) => Number(/fast|lite/.test(a.name)) - Number(/fast|lite/.test(b.name)) || verOf(b.name) - verOf(a.name)).map(m => m.name);
-  // the model list may not show Veo (or not answer) — try the known names too (Haim, 2026-12-12: the one
-  // fallback name answered "not found for API version v1beta")
-  for (const n of ['veo-3.1-generate-preview', 'veo-3.0-generate-preview', 'veo-3.0-fast-generate-preview', 'veo-2.0-generate-001']) if (!veo.includes(n)) veo.push(n);
+  const order = videoModelOrder((await listModels(key)).map(m => m.name));
+  const secs = Math.max(3, Math.min(15, Math.round(Number(seconds) || 8)));
   let lastErr = '';
   let missing = 0, tried = 0;
-  const attempts: { model: string; status: number; error: string }[] = [];
-  for (const model of veo.slice(0, 5)) {
+  const attempts: Attempt[] = [];
+  for (const { kind, model } of order) {
     tried++;
     try {
-      const r = await fetch(`${API}/models/${encodeURIComponent(model)}:predictLongRunning`, {
-        method: 'POST', headers: { 'x-goog-api-key': key, 'content-type': 'application/json' },
-        body: JSON.stringify({ instances: [{ prompt }], parameters: { aspectRatio: aspect } }), signal: AbortSignal.timeout(30000),
-      });
+      const r = kind === 'veo'
+        ? await fetch(`${API}/models/${encodeURIComponent(model)}:predictLongRunning`, {
+          method: 'POST', headers: { 'x-goog-api-key': key, 'content-type': 'application/json' },
+          body: JSON.stringify({ instances: [{ prompt }], parameters: { aspectRatio: aspect } }), signal: AbortSignal.timeout(30000),
+        })
+        : await fetch(`${API}/interactions`, {
+          method: 'POST', headers: { 'x-goog-api-key': key, 'content-type': 'application/json' },
+          body: JSON.stringify({
+            model, input: prompt, background: true, store: true,
+            response_format: { type: 'video', aspect_ratio: aspect, duration: `${secs}s`, resolution: '720p' },
+          }), signal: AbortSignal.timeout(30000),
+        });
       const d: any = await r.json().catch(() => ({}));
-      if (!r.ok || !d.name) {
-        lastErr = d?.error?.message || `Veo ${r.status}`;
+      const op = kind === 'veo' ? d?.name : d?.id ? `omni:${d.id}` : '';
+      if (!r.ok || !op) {
+        lastErr = d?.error?.message || `${kind === 'veo' ? 'Veo' : 'Omni'} ${r.status}`;
         attempts.push({ model, status: r.status, error: lastErr.slice(0, 200) });
-        // not found / not supported / no access on this key → the next name; anything else (a blocked prompt) stops
-        if (r.status === 404 || r.status === 403 || r.status === 429 || /not found|not supported|permission|billing|paid|quota/i.test(lastErr)) { missing++; continue; }
-        return { ok: false, error: lastErr };
+        if (isMissing(r.status, lastErr)) { missing++; continue; }
+        return { ok: false, error: `${model}: ${lastErr}` };
       }
       reportUsage({ feature: 'יצירת סרטון לפוסט', detail: prompt.slice(0, 80), model, keySource: fromVault ? 'business' : 'platform', ok: true });
-      return { ok: true, op: String(d.name) };
+      return { ok: true, op: String(op) };
     } catch (e: any) { lastErr = e?.message || 'network'; attempts.push({ model, status: 0, error: lastErr }); }
   }
   if (missing && missing === tried) return { ok: false, unavailable: true, error: veoUnavailableText(fromVault, attempts) };
@@ -90,15 +116,15 @@ export async function startVideo(prompt: string, aspect: '9:16' | '16:9'): Promi
 }
 
 // Why Veo didn't run, in words the owner can act on (Haim, 2026-12-12 — "what's wrong with my key, I pay for it")
-export function veoUnavailableText(fromVault: boolean, attempts: { model: string; status: number; error: string }[]): string {
+export function veoUnavailableText(fromVault: boolean, attempts: Attempt[]): string {
   const real = attempts.find(a => a.status !== 404 && !/not found/i.test(a.error)) || attempts[0];
   const google = real ? ` גוגל ענה (${real.model}): "${real.error}".` : '';
   const why = attempts.some(a => a.status === 429 || /quota|exhausted/i.test(a.error)) ? ' נראה שזו מכסה (Quota) - ב-Free tier אין מכסה ל-Veo, וב-Paid tier יש מכסה יומית קטנה.'
     : attempts.some(a => /billing|paid|permission|denied/i.test(a.error) || a.status === 403) ? ' צריך שבפרויקט של המפתח ב-Google AI Studio יהיה חיוב פעיל (Paid tier).'
-    : attempts.every(a => a.status === 404 || /not found/i.test(a.error)) ? ' אף מודל Veo לא קיים למפתח הזה - כך גוגל עונה כשהפרויקט של המפתח לא ב-Paid tier.' : '';
+    : attempts.every(a => a.status === 404 || /not found/i.test(a.error)) ? ' אף מודל וידאו לא קיים למפתח הזה - כך גוגל עונה כשהפרויקט של המפתח לא ב-Paid tier.' : '';
   return (fromVault
-    ? 'Veo לא זמין במפתח ה-Gemini של העסק.'
-    : 'Veo לא זמין - ונעשה שימוש במפתח הכללי של SmartEsek, כי לעסק אין מפתח Gemini בפורטל (מזהים וחיבורים ← בינה מלאכותית, מודול שיווק).') + why + google;
+    ? 'יצירת קליפ (Veo / Gemini Omni) לא זמינה במפתח ה-Gemini של העסק.'
+    : 'יצירת קליפ (Veo / Gemini Omni) לא זמינה - ונעשה שימוש במפתח הכללי של SmartEsek, כי לעסק אין מפתח Gemini בפורטל (מזהים וחיבורים ← בינה מלאכותית, מודול שיווק).') + why + google;
 }
 
 // A free check: list the key's models (no paid call) — which key, and whether it sees any Veo model
@@ -117,6 +143,7 @@ export async function veoCheck(): Promise<{ keySource: 'business' | 'platform' |
 
 export async function pollVideo(op: string): Promise<{ state: 'running' } | { state: 'failed'; error: string } | { state: 'done'; bytes: Buffer; mime: string }> {
   const { key } = await geminiKey();
+  if (op.startsWith('omni:')) return pollOmni(op.slice(5), key);
   try {
     const r = await fetch(`${API}/${op}`, { headers: { 'x-goog-api-key': key }, signal: AbortSignal.timeout(20000) });
     const d: any = await r.json().catch(() => ({}));
@@ -129,5 +156,36 @@ export async function pollVideo(op: string): Promise<{ state: 'running' } | { st
     const v = await fetch(sample.uri, { headers: { 'x-goog-api-key': key }, signal: AbortSignal.timeout(45000), redirect: 'follow' });
     if (!v.ok) return { state: 'failed', error: `הורדת הסרטון נכשלה (${v.status})` };
     return { state: 'done', bytes: Buffer.from(await v.arrayBuffer()), mime: v.headers.get('content-type')?.startsWith('video/') ? v.headers.get('content-type')! : 'video/mp4' };
+  } catch (e: any) { return { state: 'failed', error: e?.message || 'network' }; }
+}
+
+// Find the video block anywhere in an interaction (steps[].content[] of type "video"; older shapes too)
+export function findVideoBlock(x: any, depth = 0): { data?: string; uri?: string; mime_type?: string } | null {
+  if (!x || typeof x !== 'object' || depth > 8) return null;
+  if (x.type === 'video' && (x.data || x.uri)) return x;
+  const items = Array.isArray(x) ? [...x].reverse() : Object.values(x);
+  for (const v of items) { const f = findVideoBlock(v, depth + 1); if (f) return f; }
+  return null;
+}
+
+async function pollOmni(id: string, key: string): Promise<{ state: 'running' } | { state: 'failed'; error: string } | { state: 'done'; bytes: Buffer; mime: string }> {
+  try {
+    const r = await fetch(`${API}/interactions/${encodeURIComponent(id)}`, { headers: { 'x-goog-api-key': key }, signal: AbortSignal.timeout(40000) });
+    const d: any = await r.json().catch(() => ({}));
+    if (!r.ok) return { state: 'failed', error: d?.error?.message || `Omni ${r.status}` };
+    const status = String(d.status || '');
+    if (['failed', 'cancelled', 'incomplete', 'budget_exceeded'].includes(status)) {
+      const stepErr = (d.steps || d.outputs || []).find?.((s: any) => s?.error)?.error?.message;
+      return { state: 'failed', error: d.error?.message || stepErr || `הסרטון לא נוצר (${status})` };
+    }
+    if (status !== 'completed') return { state: 'running' };
+    const v = findVideoBlock(d.steps || d.outputs || d);
+    if (!v) return { state: 'failed', error: 'ה-AI לא החזיר סרטון (ייתכן שהוראה נחסמה)' };
+    const mime = String(v.mime_type || 'video/mp4');
+    if (v.data) return { state: 'done', bytes: Buffer.from(v.data, 'base64'), mime };
+    const f = await fetch(String(v.uri), { headers: { 'x-goog-api-key': key }, signal: AbortSignal.timeout(45000), redirect: 'follow' });
+    if (!f.ok) return { state: 'failed', error: `הורדת הסרטון נכשלה (${f.status})` };
+    const ct = f.headers.get('content-type') || '';
+    return { state: 'done', bytes: Buffer.from(await f.arrayBuffer()), mime: ct.startsWith('video/') ? ct : mime };
   } catch (e: any) { return { state: 'failed', error: e?.message || 'network' }; }
 }
