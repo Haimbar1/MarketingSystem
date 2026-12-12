@@ -64,6 +64,32 @@ const SYSTEM = `אתה מנהל קמפיינים בכיר של Meta (פייסב�
  "testPlan": "..."
 }`;
 
+// Two AI steps, each its own request (Haim, 2026-12-12 — the one big call ran past 60s): 1. EXPLAIN = then /
+// sinceThen / why / caveats / summary; 2. CHANGES = the changes and testPlan, from the explanation, the current
+// settings and the settings changes of the activity log. Both get a trimmed input (trimForAi).
+const SYSTEM_EXPLAIN = SYSTEM.split('\n4. changes')[0] + `
+המשימה עכשיו: רק ההסבר (סעיפים 1-3 ו-caveats). שינויים יבואו בשלב הבא.
+החזר JSON בלבד, בעברית:
+{ "summary": "3-5 משפטים: מה עשה את השבוע הזה טוב", "then": ["..."], "sinceThen": ["..."], "why": [{ "cause": "...", "confidence": "high" | "medium" | "low" }], "caveats": ["..."] }`;
+const SYSTEM_CHANGES = SYSTEM + `
+
+המשימה עכשיו: השלב השני. explanation = ההסבר שכבר כתבת (then / sinceThen / why) - לא לכתוב אותו שוב; לבנות ממנו את changes, newCampaigns, structure, budget, testPlan ו-summary קצר של מה מציעים. החזר את ה-JSON בלי then / sinceThen / why / caveats.`;
+
+// the data the AI gets, trimmed (an old job's stored input too)
+function trimForAi(ai: any) {
+  const top = (a: any[], n: number) => (Array.isArray(a) ? a.slice(0, n) : a);
+  const both = (x: any, n: number) => (x ? { week: top(x.week, n), now: top(x.now, n) } : x);
+  return {
+    ...ai,
+    metaByAd: both(ai.metaByAd, 25), ageGender: both(ai.ageGender, 14), placements: both(ai.placements, 12), regions: both(ai.regions, 12),
+    activityLog: (ai.activityLog || []).slice(0, 150).map((e: any) => ({ ...e, data: String(e.data || '').slice(0, 220) })),
+    current: (ai.current || []).map((c: any) => ({ ...c, ads: (c.ads || []).filter((a: any) => !/ARCHIVED|DELETED/.test(a.status || '')).slice(0, 40) })),
+    bases: top(ai.bases, 15),
+  };
+}
+// only the settings changes of the log (budget, audience, placements, status) for the second step
+const SETTING_RE = /budget|target|audience|placement|status|age|gender|location|bid|rule|תקציב|קהל|מיקום|סטטוס|גיל|מגדר|הצע/i;
+
 const INS = 'campaign_id,campaign_name,adset_id,adset_name,ad_id,ad_name,spend,impressions,reach,frequency,clicks,ctr,cpm,actions';
 
 async function insights(path: string, token: string, range: { since: string; until: string }, extra: Record<string, string>) {
@@ -183,9 +209,30 @@ export async function thinkWeekReview(jobId: number) {
   if (row.output) return jobOut(row);
   const { since, until, campaignId } = row.input.weekReview;
   const camps: string[] = row.input.camps || [];
-  const ai = await aiJson(SYSTEM, JSON.stringify(row.input.ai), 'שבוע טוב - מה גרם לו', `${since}..${until}`, { maxTokens: 10000, timeoutMs: 48000, deadline: Date.now() + 52000 });
-  const raw = ai.text ? parseJson(ai.text) : null;
-  if (!raw) throw new Error(ai.text ? 'ה-AI החזיר תשובה לא קריאה - נסו שוב' : `ה-AI לא ענה (${ai.error}) - נסו שוב`);
+  const data = trimForAi(row.input.ai || {});
+  const t0 = Date.now();
+  // step 1: the explanation, kept on the job (a retry starts from what's done)
+  let ex = row.input.explain;
+  if (!ex) {
+    const { bases, brand, ...forExplain } = data;
+    const a1 = await aiJson(SYSTEM_EXPLAIN, JSON.stringify(forExplain), 'שבוע טוב - מה גרם לו', `${since}..${until}`, { maxTokens: 5000, timeoutMs: 48000, deadline: t0 + 52000, fast: true });
+    ex = a1.text ? parseJson(a1.text) : null;
+    if (!ex) throw new Error(a1.text ? 'ה-AI החזיר תשובה לא קריאה - נסו שוב' : `ה-AI לא ענה (${a1.error}) - נסו שוב, מה שנאסף נשמר`);
+    await p.query(`UPDATE mk_agent_jobs SET input = jsonb_set(input, '{explain}', $2::jsonb) WHERE id = $1`, [jobId, JSON.stringify(ex)]);
+    // the second step in its own request when this one has no room left for it
+    if (Date.now() - t0 > 15000) return { ...jobOut({ ...row, input: { ...row.input, explain: ex } }), stage: 'explained' };
+  }
+  const forChanges = {
+    today: data.today, week: data.week, currency: data.currency, ilsPerCurrencyUnit: data.ilsPerCurrencyUnit, crmWeeks: data.crmWeeks,
+    explanation: { then: ex.then, sinceThen: ex.sinceThen, why: ex.why },
+    metaByAd: data.metaByAd, current: data.current, bases: data.bases, brand: data.brand,
+    settingsChanges: (data.activityLog || []).filter((e: any) => SETTING_RE.test(`${e.type} ${e.data}`)).slice(0, 80),
+  };
+  const left = 55000 - (Date.now() - t0);
+  const a2 = await aiJson(SYSTEM_CHANGES, JSON.stringify(forChanges), 'שבוע טוב - שינויים לחזרה', `${since}..${until}`, { maxTokens: 6000, timeoutMs: Math.min(48000, left - 3000), deadline: t0 + 55000, fast: true });
+  const r2 = a2.text ? parseJson(a2.text) : null;
+  if (!r2) throw new Error(a2.text ? 'ה-AI החזיר תשובה לא קריאה - נסו שוב' : `ה-AI לא ענה (${a2.error}) - נסו שוב, ההסבר כבר נשמר`);
+  const raw = { ...r2, then: ex.then, sinceThen: ex.sinceThen, why: ex.why, caveats: ex.caveats, summary: r2.summary || ex.summary };
   const known = new Set(camps);
   const plan = cleanPlan(raw, row.input.bases || [], camps[0] || null);
   plan.newCampaigns = plan.newCampaigns.slice(0, 1);

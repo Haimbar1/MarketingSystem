@@ -23,9 +23,15 @@ export default function PlannerPanel({ start, onBack, onOpenCampaign, onOpenDraf
 
   // a week check: read Meta first, then the AI — two requests, each inside the 60s limit
   const thinkWeek = async (id: number) => {
-    setBusy('מנתח מה עשה את השבוע הזה טוב ומכין את השינויים לחזרה…'); setError('');
-    const d = await post(`/api/analyst/week-review/${id}/think`);
-    if (d?.success) setJob(d.job); else setError(`${d?.error === 'שגיאת רשת' ? 'החיבור נקטע' : d?.error || 'שגיאה'} — הנתונים נשמרו, אפשר לנסות שוב.`);
+    setError('');
+    // two steps on the server (why it was good → what to change), each its own request
+    for (let i = 0; i < 3; i++) {
+      setBusy(i === 0 ? 'שלב 1 מתוך 2: מנתח מה עשה את השבוע הזה טוב…' : 'שלב 2 מתוך 2: מכין את השינויים לחזרה להגדרות של אז…');
+      const d = await post(`/api/analyst/week-review/${id}/think`);
+      if (!d?.success) { setError(`${d?.error === 'שגיאת רשת' ? 'החיבור נקטע' : d?.error || 'שגיאה'} — מה שנעשה נשמר, אפשר לנסות שוב.`); break; }
+      setJob(d.job);
+      if (d.job?.output) break;
+    }
     setBusy('');
   };
   useEffect(() => {

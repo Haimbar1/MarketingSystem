@@ -44,15 +44,18 @@ export async function geminiKey(): Promise<{ key: string; fromVault: boolean }> 
   return { key: fromVault || process.env.GEMINI_API_KEY || '', fromVault: !!fromVault };
 }
 
-export async function aiJson(system: string, user: string, feature: string, detail?: string, opts?: { maxTokens?: number; timeoutMs?: number; deadline?: number }): Promise<{ text: string | null; error?: string }> {
+export async function aiJson(system: string, user: string, feature: string, detail?: string, opts?: { maxTokens?: number; timeoutMs?: number; deadline?: number; fast?: boolean }): Promise<{ text: string | null; error?: string }> {
   const fromVault = (await vaultSecrets())['GEMINI_API_KEY'];
   const key = fromVault || process.env.GEMINI_API_KEY || '';
   if (!key) return { text: null, error: 'אין מפתח Gemini (בפורטל: "מזהים וחיבורים" ← בינה מלאכותית)' };
   let lastErr = '';
   for (const model of await flashModels(key)) {
+   // `fast`: less thinking (much quicker on a big input); a model that refuses the setting is asked again without it
+   for (const think of opts?.fast ? [true, false] : [false]) {
     // a request has to answer inside Vercel's 60s: never start another model without time for it
     const left = opts?.deadline ? opts.deadline - Date.now() - 2000 : Infinity;
     if (left < 12000) { lastErr = lastErr || 'נגמר הזמן'; break; }
+    const thinkingConfig = think ? (/gemini-[3-9]/.test(model) ? { thinkingLevel: 'low' } : { thinkingBudget: 1024 }) : undefined;
     try {
       const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
         method: 'POST',
@@ -60,19 +63,22 @@ export async function aiJson(system: string, user: string, feature: string, deta
         body: JSON.stringify({
           systemInstruction: { parts: [{ text: system }] },
           contents: [{ role: 'user', parts: [{ text: user }] }],
-          generationConfig: { temperature: 0.2, maxOutputTokens: opts?.maxTokens || 12000, responseMimeType: 'application/json' },
+          generationConfig: { temperature: 0.2, maxOutputTokens: opts?.maxTokens || 12000, responseMimeType: 'application/json', ...(thinkingConfig ? { thinkingConfig } : {}) },
         }),
         signal: AbortSignal.timeout(Math.min(opts?.timeoutMs || 45000, left)),
       });
       const d: any = await r.json().catch(() => ({}));
-      if (!r.ok) { lastErr = d?.error?.message || `Gemini ${r.status}`; continue; }
+      if (!r.ok) { lastErr = d?.error?.message || `Gemini ${r.status}`; if (think && r.status === 400 && /think/i.test(lastErr)) continue; break; }
       const text = (d.candidates?.[0]?.content?.parts || []).filter((p: any) => !p.thought).map((p: any) => p.text || '').join('').trim();
       const u = d.usageMetadata || {};
       reportUsage({ feature, detail, model, inputTokens: u.promptTokenCount, outputTokens: u.candidatesTokenCount, thoughtTokens: u.thoughtsTokenCount, cachedTokens: u.cachedContentTokenCount, keySource: fromVault ? 'business' : 'platform', ok: !!text });
       if (text) return { text };
+      break;
     } catch (e: any) {
       lastErr = e?.message || 'network';
+      break;
     }
+   }
   }
   return { text: null, error: lastErr || 'ה-AI לא ענה' };
 }
