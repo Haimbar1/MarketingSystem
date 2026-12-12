@@ -844,9 +844,11 @@ export function registerBotRoutes(app: express.Express) {
     const secret = process.env.CRON_SECRET;
     if (secret ? req.headers.authorization !== `Bearer ${secret}` : !String(req.headers['user-agent'] || '').includes('vercel-cron')) return res.status(401).json({ success: false });
     try {
+      const t0 = Date.now();
       const results = await warmStats();
-      // the analyst's data for the morning (its AI + WhatsApp summary run at /api/cron/analyst)
-      const analyst = await collectDaily().catch((e: any) => [{ error: e?.message }]);
+      // the analyst's data for the morning, and its first thinking steps while time is left (it finishes
+      // and sends the WhatsApp summary at /api/cron/analyst)
+      const analyst = await collectDaily(Math.max(0, 48000 - (Date.now() - t0))).catch((e: any) => [{ error: e?.message }]);
       // catch-up for organic posts whose time came (the 10-minute publisher is /api/cron/publish-due)
       const published = await publishDue().catch(() => []);
       res.json({ success: true, results, published, analyst });

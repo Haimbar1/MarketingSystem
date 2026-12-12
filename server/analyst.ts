@@ -70,6 +70,7 @@ async function ensureAnalystTables() {
       ALTER TABLE mk_analyst_reports ADD COLUMN IF NOT EXISTS wa_sent_at TIMESTAMPTZ;
       ALTER TABLE mk_analyst_reports ADD COLUMN IF NOT EXISTS wa_result JSONB;
       ALTER TABLE mk_analyst_reports ADD COLUMN IF NOT EXISTS manual_changes JSONB;
+      ALTER TABLE mk_analyst_reports ADD COLUMN IF NOT EXISTS progress JSONB;
     `).then(() => undefined).catch(e => { tableReady = null; throw e; });
   }
   await tableReady;
@@ -258,7 +259,7 @@ export async function collect(trigger: string): Promise<{ id: number | null; dat
 
 // ---------- 2. think ----------
 
-const SYSTEM = `אתה האנליסט הבכיר של הקמפיינים הממומנים (פייסבוק ואינסטגרם) של עסק קטן בישראל. אתה עוקב אחרי הביצועים כל יום ומכין ניתוח, הערות והצעות.
+const SYSTEM_BASE = `אתה האנליסט הבכיר של הקמפיינים הממומנים (פייסבוק ואינסטגרם) של עסק קטן בישראל. אתה עוקב אחרי הביצועים כל יום ומכין ניתוח, הערות והצעות.
 אתה לא מבצע שום שינוי. ההצעות שלך עוברות לסוכנים אחרים שמבצעים אותן, באישור בעל העסק:
 - "copywriter" ✍️ קופירייטר: טקסטים, כותרות, תיאורים, הצעה / מבצע, קריאה לפעולה, הודעת הפתיחה בוואטסאפ.
 - "creative" 🎨 קריאייטיב: תמונות, סרטונים, קרוסלות, מידות (1:1 / 4:5 / 9:16), אורך סרטון, מה רואים בשנייה הראשונה.
@@ -296,20 +297,36 @@ const SYSTEM = `אתה האנליסט הבכיר של הקמפיינים הממ�
 - brief קצר ומעשי (עד 4 משפטים), why עם המספרים (עד 2 משפטים).
 - אם הכל תקין - לומר את זה ולא להמציא הצעות.
 
+`;
+
+
+// The analysis in short steps, each one request inside Vercel's 60s (Haim, 2026-12-12 — "נתח עכשיו" came
+// back with a network error after the deeper analysis: one long AI call ran past the limit):
+//  1. summary  — the account and every campaign: summary, health, verdict / notes / winners / losers;
+//  2. one step per campaign — that campaign's recommendations (with the other campaigns' numbers, so
+//     moving money between them is still possible).
+// status: collected → summarized → done; progress.pending = campaigns still to think through.
+const SYSTEM_SUMMARY = SYSTEM_BASE + `
+המשימה עכשיו: רק הסיכום וההערות - בלי הצעות (הן נכתבות בשלב הבא, לכל קמפיין בנפרד).
 החזר JSON בלבד, בעברית:
 {
  "summary": "3-5 משפטים: מצב החשבון היום, מה השתנה, הדבר החשוב ביותר",
  "health": "good" | "ok" | "bad",
- "campaigns": [ { "campaignId": "...", "verdict": "good" | "ok" | "bad", "headline": "שורה אחת", "notes": ["הערה עם מספרים", ...] (2-6), "winners": ["מה עובד - מודעה / טקסט / מדיה", ...], "losers": ["מה לא עובד", ...] } ],
+ "campaigns": [ { "campaignId": "...", "verdict": "good" | "ok" | "bad", "headline": "שורה אחת", "notes": ["הערה עם מספרים", ...] (2-6), "winners": ["מה עובד - מודעה / טקסט / מדיה", ...], "losers": ["מה לא עובד", ...] } ]
+}`;
+const SYSTEM_RECS = SYSTEM_BASE + `
+המשימה עכשיו: ההצעות לקמפיין אחד (campaigns מכיל רק אותו; otherCampaigns = המספרים של שאר הקמפיינים, להשוואה ולהעברת תקציב; analystNotes = ההערות שכתבת עליו בשלב הקודם).
+החזר JSON בלבד, בעברית:
+{
  "recommendations": [
    { "agent": "copywriter" | "creative" | "campaign_planner" | "optimizer", "priority": 1 | 2 | 3, "impact": 1-5, "risk": "low" | "medium" | "high", "riskWhy": "...", "expected": "מה צפוי ומתי", "campaignId": "...", "targetIds": ["מזהי מודעות / סטים"], "title": "קצר", "why": "למה, עם המספרים", "brief": "ההנחיה לסוכן", "successMetric": "איך נדע שזה עבד (למשל עלות לתור מתחת ל-₪X תוך 7 ימים)", "change": { "action": "...", "targetId": "...", "targetIds": ["..."], "targetName": "...", "params": { } } או null }
- ] (0-14, החשובות קודם; priority 1 = דחוף)
+ ] (0-12, החשובות קודם; priority 1 = דחוף)
 }`;
 
-function aiInput(data: any, brand: any) {
+function aiInput(data: any, brand: any, only?: string) {
   return {
     currency: data.currency, ilsPerCurrencyUnit: data.ilsRate, today: israelToday(), brand,
-    campaigns: data.campaigns.map((c: any) => ({
+    campaigns: data.campaigns.filter((c: any) => !only || c.id === only).map((c: any) => ({
       id: c.id, name: c.name, status: c.status, objective: c.objective, kpis: c.kpis, alerts: c.alerts.map((a: any) => `[${a.level}] ${a.targetName}: ${a.text}`),
       weeks: (c.weeks || []).map((w: any) => ({ from: w.since, to: w.until, maturity: w.maturity, spendIls: w.spendIls, leads: w.leads, booked: w.booked, buyers: w.buyers, revenue: w.revenue })),
       ads: c.ads.map((a: any) => ({ id: a.id, adsetId: a.adsetId, name: a.name, status: a.status, created: a.created, kind: a.kind, bodies: a.bodies.map((t: string) => t.slice(0, 600)), titles: a.titles, descriptions: a.descriptions, cards: a.cards, callToAction: a.callToAction, link: a.link, media: a.media, last7: a.m7, last30: a.m30, crm30: a.crm30 })),
@@ -330,19 +347,37 @@ export function recChange(r: any, known: Set<string>) {
   return rest;
 }
 
-export async function think(id: number): Promise<any> {
-  const p = await ensureAnalystTables();
-  const row = (await p.query(`SELECT * FROM mk_analyst_reports WHERE id = $1 AND tenant_id = $2`, [id, currentTenant()])).rows[0];
-  if (!row) throw new Error('הדו"ח לא נמצא');
-  if (row.status === 'done') return rowOut(row);
-  const data = row.data;
+const RECS_MAX = 14;
+
+function cleanRecs(raw: any, known: Set<string>, startAt: number) {
+  return (Array.isArray(raw) ? raw : []).filter((r: any) => r?.title && r?.brief).slice(0, 12).map((r: any, i: number) => ({
+    id: `r${startAt + i + 1}`,
+    impact: Math.min(5, Math.max(1, Math.round(Number(r?.impact) || 3))),
+    risk: ['low', 'medium', 'high'].includes(r?.risk) ? r.risk : 'medium',
+    riskWhy: String(r?.riskWhy || '').slice(0, 300), expected: String(r?.expected || '').slice(0, 400),
+    change: recChange(r, known),
+    agent: (Object.keys(AGENTS) as AgentId[]).includes(r?.agent) ? r.agent : 'campaign_planner',
+    priority: [1, 2, 3].includes(Number(r?.priority)) ? Number(r.priority) : 2,
+    campaignId: known.has(String(r?.campaignId)) ? String(r.campaignId) : null,
+    targetIds: (Array.isArray(r?.targetIds) ? r.targetIds : []).map(String).slice(0, 10),
+    title: String(r?.title || 'הצעה').slice(0, 200), why: String(r?.why || '').slice(0, 1000),
+    brief: String(r?.brief || '').slice(0, 2500), successMetric: String(r?.successMetric || '').slice(0, 400),
+    status: 'open' as 'open' | 'queued' | 'dismissed' | 'running' | 'done', decidedBy: null as string | null, decidedAt: null as string | null, result: null as any,
+  }));
+}
+
+const loadRow = async (p: any, id: number) => (await p.query(`SELECT * FROM mk_analyst_reports WHERE id = $1 AND tenant_id = $2`, [id, currentTenant()])).rows[0];
+
+// step 1: the summary and the notes per campaign
+async function thinkSummary(p: any, row: any, deadline: number) {
+  const id = Number(row.id), data = row.data;
   if (!data.campaigns?.length) {
     const report = { summary: 'אין קמפיינים שהוציאו כסף ב-30 הימים האחרונים או שרצים עכשיו.', health: 'ok', campaigns: [] };
-    await p.query(`UPDATE mk_analyst_reports SET status = 'done', report = $2::jsonb, recommendations = '[]'::jsonb, thought_at = now() WHERE id = $1`, [id, JSON.stringify(report)]);
-    return rowOut((await p.query(`SELECT * FROM mk_analyst_reports WHERE id = $1`, [id])).rows[0]);
+    await p.query(`UPDATE mk_analyst_reports SET status = 'done', report = $2::jsonb, recommendations = '[]'::jsonb, thought_at = now(), error = NULL WHERE id = $1`, [id, JSON.stringify(report)]);
+    return;
   }
   const brand = await brandForAi().catch(() => null);
-  const ai = await aiJson(SYSTEM, JSON.stringify(aiInput(data, brand)), 'אנליסט קמפיינים', `${data.campaigns.length} קמפיינים`, { maxTokens: 20000, timeoutMs: 52000 });
+  const ai = await aiJson(SYSTEM_SUMMARY, JSON.stringify(aiInput(data, brand)), 'אנליסט קמפיינים - סיכום', `${data.campaigns.length} קמפיינים`, { maxTokens: 8000, timeoutMs: 45000, deadline });
   const parsed = ai.text ? parseJson(ai.text) : null;
   if (!parsed) {
     const error = ai.text ? 'ה-AI החזיר תשובה לא קריאה' : `ה-AI לא ענה: ${ai.error}`;
@@ -358,25 +393,72 @@ export async function think(id: number): Promise<any> {
       notes: (c.notes || []).map(String).slice(0, 8), winners: (c.winners || []).map(String).slice(0, 5), losers: (c.losers || []).map(String).slice(0, 5),
     })),
   };
-  const recommendations = (Array.isArray(parsed.recommendations) ? parsed.recommendations : []).filter((r: any) => r?.title && r?.brief).slice(0, 14).map((r: any, i: number) => ({
-    id: `r${i + 1}`,
-    impact: Math.min(5, Math.max(1, Math.round(Number(r?.impact) || 3))),
-    risk: ['low', 'medium', 'high'].includes(r?.risk) ? r.risk : 'medium',
-    riskWhy: String(r?.riskWhy || '').slice(0, 300), expected: String(r?.expected || '').slice(0, 400),
-    change: recChange(r, known),
-    agent: (Object.keys(AGENTS) as AgentId[]).includes(r?.agent) ? r.agent : 'campaign_planner',
-    priority: [1, 2, 3].includes(Number(r?.priority)) ? Number(r.priority) : 2,
-    campaignId: known.has(String(r?.campaignId)) ? String(r.campaignId) : null,
-    targetIds: (Array.isArray(r?.targetIds) ? r.targetIds : []).map(String).slice(0, 10),
-    title: String(r?.title || 'הצעה').slice(0, 200), why: String(r?.why || '').slice(0, 1000),
-    brief: String(r?.brief || '').slice(0, 2500), successMetric: String(r?.successMetric || '').slice(0, 400),
-    status: 'open' as 'open' | 'queued' | 'dismissed' | 'running' | 'done', decidedBy: null as string | null, decidedAt: null as string | null, result: null as any,
-  }));
+  const progress = { pending: data.campaigns.map((c: any) => c.id), tries: {}, skipped: [] };
   await p.query(
-    `UPDATE mk_analyst_reports SET status = 'done', report = $2::jsonb, recommendations = $3::jsonb, thought_at = now(), error = NULL WHERE id = $1`,
-    [id, JSON.stringify(report), JSON.stringify(recommendations)],
+    `UPDATE mk_analyst_reports SET status = 'summarized', report = $2::jsonb, recommendations = '[]'::jsonb, progress = $3::jsonb, error = NULL WHERE id = $1`,
+    [id, JSON.stringify(report), JSON.stringify(progress)],
   );
-  return rowOut((await p.query(`SELECT * FROM mk_analyst_reports WHERE id = $1`, [id])).rows[0]);
+}
+
+// step 2: one campaign's recommendations (a campaign that failed twice is skipped, so the report finishes)
+async function thinkCampaign(p: any, row: any, deadline: number) {
+  const id = Number(row.id), data = row.data;
+  const progress = row.progress || { pending: [], tries: {}, skipped: [] };
+  const cid = progress.pending[0];
+  const finish = async (recsAdd: any[], prog: any) => {
+    const c = await p.connect();
+    try {
+      await c.query('BEGIN');
+      const cur = (await c.query(`SELECT recommendations, progress FROM mk_analyst_reports WHERE id = $1 FOR UPDATE`, [id])).rows[0];
+      const recs = [...(cur.recommendations || []), ...recsAdd].slice(0, RECS_MAX);
+      const done = !prog.pending.length;
+      await c.query(`UPDATE mk_analyst_reports SET recommendations = $2::jsonb, progress = $3::jsonb${done ? `, status = 'done', thought_at = now()` : ''} WHERE id = $1`, [id, JSON.stringify(recs), JSON.stringify(prog)]);
+      await c.query('COMMIT');
+    } catch (e) { await c.query('ROLLBACK').catch(() => {}); throw e; } finally { c.release(); }
+  };
+  if (!cid) return finish([], progress);
+  const camp = data.campaigns.find((c: any) => c.id === cid);
+  const brand = await brandForAi().catch(() => null);
+  const input = {
+    ...aiInput(data, brand, cid),
+    otherCampaigns: data.campaigns.filter((c: any) => c.id !== cid).map((c: any) => ({ id: c.id, name: c.name, status: c.status, dailyBudget: c.dailyBudget, kpis: c.kpis })),
+    accountSummary: row.report?.summary || '',
+    analystNotes: (row.report?.campaigns || []).find((x: any) => x.campaignId === cid) || null,
+  };
+  const ai = await aiJson(SYSTEM_RECS, JSON.stringify(input), 'אנליסט קמפיינים - הצעות', camp?.name || cid, { maxTokens: 12000, timeoutMs: 48000, deadline });
+  const parsed = ai.text ? parseJson(ai.text) : null;
+  if (!parsed) {
+    const tries = { ...(progress.tries || {}), [cid]: ((progress.tries || {})[cid] || 0) + 1 };
+    const error = ai.text ? 'ה-AI החזיר תשובה לא קריאה' : `ה-AI לא ענה: ${ai.error}`;
+    if (tries[cid] >= 2) { // skip it, so the report still finishes
+      await finish([], { ...progress, tries, pending: progress.pending.slice(1), skipped: [...(progress.skipped || []), { id: cid, name: camp?.name, error }] });
+      return;
+    }
+    await p.query(`UPDATE mk_analyst_reports SET progress = $2::jsonb, error = $3 WHERE id = $1`, [id, JSON.stringify({ ...progress, tries }), error]);
+    throw new Error(`${camp?.name || 'קמפיין'}: ${error}`);
+  }
+  const known = new Set<string>(data.campaigns.map((c: any) => c.id));
+  const have = (row.recommendations || []).length;
+  const recs = cleanRecs(parsed.recommendations, known, have).map(r => ({ ...r, campaignId: r.campaignId || cid }));
+  await finish(recs, { ...progress, pending: progress.pending.slice(1) });
+}
+
+// one step of the analysis (what the screen loops on, and the crons while time is left)
+export async function thinkStep(id: number, deadline = Date.now() + 52000): Promise<any> {
+  const p = await ensureAnalystTables();
+  const row = await loadRow(p, id);
+  if (!row) throw new Error('הדו"ח לא נמצא');
+  if (row.status === 'collected') await thinkSummary(p, row, deadline);
+  else if (row.status === 'summarized') await thinkCampaign(p, row, deadline);
+  return rowOut(await loadRow(p, id));
+}
+
+// every step while time is left (the crons, the tests)
+export async function think(id: number, budgetMs = 52000): Promise<any> {
+  const started = Date.now();
+  let rep = await thinkStep(id, started + budgetMs);
+  while (rep && rep.status !== 'done' && Date.now() - started < budgetMs - 20000) rep = await thinkStep(id, started + budgetMs);
+  return rep;
 }
 
 // ---------- 3. an opinion on a manual change ----------
@@ -447,6 +529,7 @@ function rowOut(r: any) {
       } : null,
     })),
     manualChanges: r.manual_changes || [],
+    progress: r.progress ? { pending: (r.progress.pending || []).map((id: string) => ({ id, name: (data.campaigns || []).find((c: any) => c.id === id)?.name || id })), skipped: r.progress.skipped || [], total: (data.campaigns || []).length } : null,
   };
 }
 
@@ -490,7 +573,7 @@ export function summaryText(rep: any): string {
 
 export async function sendSummary(id: number): Promise<any> {
   const p = await ensureAnalystTables();
-  const claim = (await p.query(`UPDATE mk_analyst_reports SET wa_sent_at = now() WHERE id = $1 AND tenant_id = $2 AND status = 'done' AND wa_sent_at IS NULL RETURNING *`, [id, currentTenant()])).rows[0];
+  const claim = (await p.query(`UPDATE mk_analyst_reports SET wa_sent_at = now() WHERE id = $1 AND tenant_id = $2 AND status IN ('done', 'summarized') AND wa_sent_at IS NULL RETURNING *`, [id, currentTenant()])).rows[0];
   if (!claim) return { skipped: 'not-done-or-sent' };
   const rep = rowOut(claim);
   const approvers = (await getSettings()).approvers || [];
@@ -520,10 +603,16 @@ async function forEachBusiness(label: string, fn: (p: any) => Promise<any>) {
 }
 const todays = async (p: any) => (await p.query(`SELECT id, status, wa_sent_at FROM mk_analyst_reports WHERE tenant_id = $1 AND day = $2 AND trigger = 'daily' ORDER BY id DESC LIMIT 1`, [currentTenant(), israelToday()])).rows[0];
 
-export const collectDaily = () => forEachBusiness('איסוף יומי', async p => {
-  if (await todays(p)) return { skipped: 'already-today' };
-  return { id: (await collect('daily')).id };
-});
+export const collectDaily = (budgetMs = 50000) => {
+  const started = Date.now();
+  return forEachBusiness('איסוף יומי', async p => {
+    let row = await todays(p);
+    if (!row) row = { id: (await collect('daily')).id, status: 'collected' };
+    // the early cron also starts thinking while it has time (the analyst cron finishes and sends)
+    if (row.status !== 'done' && Date.now() - started < budgetMs - 25000) await think(Number(row.id), budgetMs - (Date.now() - started)).catch(() => null);
+    return { id: row.id };
+  });
+};
 
 export async function finishDaily(budgetMs = 52000) {
   const started = Date.now();
@@ -531,8 +620,8 @@ export async function finishDaily(budgetMs = 52000) {
     let row = await todays(p);
     if (!row) { const { id } = await collect('daily'); row = { id, status: 'collected' }; }
     if (row.status !== 'done') {
-      if (Date.now() - started > budgetMs - 30000) return { id: row.id, skipped: 'no-time-to-think' };
-      await think(Number(row.id));
+      if (Date.now() - started > budgetMs - 20000) return { id: row.id, skipped: 'no-time-to-think' };
+      await think(Number(row.id), budgetMs - (Date.now() - started)).catch(() => null);
     }
     const wa = await sendSummary(Number(row.id));
     return { id: row.id, wa };
@@ -562,8 +651,12 @@ export function registerAnalystRoutes(app: express.Express) {
     if (!db()) return res.json({ success: true, report: null, noDb: true });
     try {
       const p = await ensureAnalystTables();
-      const r = (await p.query(`SELECT * FROM mk_analyst_reports WHERE tenant_id = $1 ORDER BY created_at DESC LIMIT 1`, [currentTenant()])).rows[0];
-      res.json({ success: true, report: rowOut(r) });
+      // the newest FINISHED analysis is what the screen shows; a newer one still being thought through is
+      // returned as `pending` for the screen to continue (Haim, 2026-12-12: "show the last analysis it has")
+      const done = (await p.query(`SELECT * FROM mk_analyst_reports WHERE tenant_id = $1 AND status = 'done' ORDER BY created_at DESC LIMIT 1`, [currentTenant()])).rows[0];
+      const newest = (await p.query(`SELECT * FROM mk_analyst_reports WHERE tenant_id = $1 ORDER BY created_at DESC LIMIT 1`, [currentTenant()])).rows[0];
+      const pending = newest && newest.status !== 'done' && Date.now() - Date.parse(newest.created_at) < 36 * 3600_000 ? newest : null;
+      res.json({ success: true, report: rowOut(done || pending), pending: pending && done ? { id: Number(pending.id), status: pending.status, createdAt: pending.created_at, error: pending.error } : null });
     } catch (e: any) { res.json({ success: false, error: e?.message }); }
   });
 
@@ -657,7 +750,7 @@ export function registerAnalystRoutes(app: express.Express) {
   });
 
   app.post('/api/analyst/reports/:id/think', async (req, res) => {
-    try { res.json({ success: true, report: await think(Number(req.params.id)) }); }
+    try { res.json({ success: true, report: await thinkStep(Number(req.params.id), Date.now() + 52000) }); }
     catch (e: any) { res.json({ success: false, error: e?.message || 'שגיאה בניתוח' }); }
   });
 

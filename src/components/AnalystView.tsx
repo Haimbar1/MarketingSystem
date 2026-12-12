@@ -116,11 +116,25 @@ export default function AnalystView({ onBack, onOpenCampaign, onOpenDraft }: { o
   const [execMsg, setExecMsg] = useState<Record<string, string>>({});
   const [openBrief, setOpenBrief] = useState<Record<string, boolean>>({});
   const [agentRun, setAgentRun] = useState<any>(null);
+  const [showPaused, setShowPaused] = useState(false);
+  const [pending, setPending] = useState<any>(null);
 
-  const think = async (id: number) => {
-    setBusy('האנליסט קורא את כל הנתונים וכותב את הניתוח…');
-    const d = await fetch(`/api/analyst/reports/${id}/think`, { method: 'POST' }).then(r => r.json()).catch(() => ({ success: false, error: 'שגיאת רשת' }));
-    if (d?.success) setRep(d.report); else setError(d?.error || 'הניתוח נכשל');
+  // the analysis runs in short steps (summary, then each campaign's suggestions), one request each, so none
+  // passes Vercel's 60s; the last finished analysis stays on screen until the new one is done
+  const resume = async (id: number) => {
+    setError('');
+    for (let i = 0; i < 12; i++) {
+      const d = await fetch(`/api/analyst/reports/${id}/think`, { method: 'POST' }).then(r => r.json()).catch(() => ({ success: false, error: 'החיבור נקטע' }));
+      if (!d?.success) {
+        setError(`הניתוח החדש לא הסתיים (${d?.error || 'שגיאה'}). מוצג הניתוח האחרון שהסתיים — אפשר ללחוץ "המשך את הניתוח".`);
+        setPending({ id }); setBusy(''); return;
+      }
+      const r = d.report;
+      if (r.status === 'done') { setRep(r); setPending(null); setBusy(''); return; }
+      const total = r.progress?.total || 0, left = r.progress?.pending?.length ?? 0;
+      setBusy(r.status === 'collected' ? 'האנליסט קורא את כל הנתונים וכותב את הסיכום…' : `כותב הצעות לקמפיין ${total - left + 1} מתוך ${total}: ${r.progress?.pending?.[0]?.name || ''}…`);
+      setRep((old: any) => old || null);
+    }
     setBusy('');
   };
 
@@ -129,17 +143,19 @@ export default function AnalystView({ onBack, onOpenCampaign, onOpenDraft }: { o
     const d = await fetch('/api/analyst/latest').then(r => r.json()).catch(() => null);
     setLoading(false);
     if (!d?.success) { setError(d?.error || 'שגיאה'); return; }
-    setRep(d.report);
-    // a report the daily run collected but didn't have time to think through
-    if (d.report && d.report.status === 'collected') think(d.report.id);
+    if (d.report?.status === 'done') setRep(d.report);
+    // a newer analysis not finished yet (the morning run, or a run that was cut off) — go on with it
+    const next = d.pending?.id || (d.report && d.report.status !== 'done' ? d.report.id : null);
+    if (next) { setPending({ id: next }); setBusy('ממשיך את הניתוח החדש…'); resume(next); }
   };
   useEffect(() => { load(); }, []);
 
   const run = async () => {
     setError(''); setBusy('אוסף את נתוני כל הקמפיינים, המודעות, הקהלים וה-CRM…');
-    const d = await fetch('/api/analyst/collect', { method: 'POST' }).then(r => r.json()).catch(() => ({ success: false, error: 'שגיאת רשת' }));
-    if (!d?.success) { setError(d?.error || 'האיסוף נכשל'); setBusy(''); return; }
-    await think(d.id);
+    const d = await fetch('/api/analyst/collect', { method: 'POST' }).then(r => r.json()).catch(() => ({ success: false, error: 'החיבור נקטע' }));
+    if (!d?.success) { setError(`האיסוף נכשל (${d?.error || 'שגיאה'}). מוצג הניתוח האחרון.`); setBusy(''); return; }
+    setPending({ id: d.id });
+    await resume(d.id);
   };
 
   const decide = async (recId: string, status: string) => {
@@ -152,7 +168,11 @@ export default function AnalystView({ onBack, onOpenCampaign, onOpenDraft }: { o
   if (agentRun?.agent === 'campaign_planner') return <PlannerPanel start={agentRun.start} onBack={() => { setAgentRun(null); load(); }} onOpenCampaign={onOpenCampaign} onOpenDraft={onOpenDraft} onAgent={(agent, start) => setAgentRun({ agent, start, back: agentRun })} />;
   if (agentRun?.agent === 'creative') return <CreativePanel start={agentRun.start} onBack={() => { setAgentRun(agentRun.back || null); load(); }} onOpenCampaign={onOpenCampaign} />;
   const runAgent = (agent: string, start: any) => setAgentRun({ agent, start });
-  const allRecs = rep?.recommendations || [];
+  const LIVE = ['ACTIVE', 'IN_PROCESS', 'WITH_ISSUES'];
+  const pausedCount = (rep?.campaigns || []).filter((c: any) => !LIVE.includes(c.status)).length;
+  const visible = (rep?.campaigns || []).filter((c: any) => showPaused || LIVE.includes(c.status));
+  const visibleIds = new Set(visible.map((c: any) => c.id));
+  const allRecs = (rep?.recommendations || []).filter((r: any) => !r.campaignId || visibleIds.has(r.campaignId));
   const openRecs = allRecs.filter((r: any) => r.status === 'open' || r.status === 'queued');
   const RISK_ORDER: Record<string, number> = { low: 0, medium: 1, high: 2 };
   const recs = [...(showDone ? allRecs : openRecs)]
@@ -172,7 +192,7 @@ export default function AnalystView({ onBack, onOpenCampaign, onOpenDraft }: { o
     setExecMsg(m => ({ ...m, [r.id]: d?.success ? '' : (d?.error || 'השינוי נכשל') }));
   };
   const campName = (id: string) => rep?.campaigns?.find((c: any) => c.id === id)?.name || '';
-  const allAlerts = (rep?.campaigns || []).flatMap((c: any) => c.alerts || []);
+  const allAlerts = visible.flatMap((c: any) => c.alerts || []);
   // each recommendation has ONE action: the agent that carries it out. Optimizer suggestions (budget,
   // pause, audience) go through the planner, which turns them into changes executed with a tap.
   const ACTION: Record<string, { label: string; cls: string; agent: string }> = {
@@ -215,6 +235,12 @@ export default function AnalystView({ onBack, onOpenCampaign, onOpenDraft }: { o
       </div>
 
       <div className="p-4 space-y-4">
+        {rep?.report && (pausedCount > 0 || pending) && (
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            {pausedCount > 0 ? <label className="flex items-center gap-1 text-gray-600"><input type="checkbox" checked={showPaused} onChange={e => setShowPaused(e.target.checked)} /> להציג גם קמפיינים מושהים ({pausedCount})</label> : <span />}
+            {pending && !busy && <button onClick={() => { setBusy('ממשיך את הניתוח…'); resume(pending.id); }} className="text-sky-700 font-bold hover:underline">↻ המשך את הניתוח</button>}
+          </div>
+        )}
         {loading && <p className="text-sm text-gray-500 flex items-center gap-2"><Loader2 className="w-4 h-4 animate-spin" /> טוען…</p>}
         {busy && <p className="text-sm text-gray-600 bg-gray-50 rounded-lg p-3 flex items-center gap-2"><Loader2 className="w-4 h-4 animate-spin" /> {busy}</p>}
         {error && <p className="text-sm text-red-700 bg-red-50 rounded-lg p-3">{error}</p>}
@@ -227,7 +253,7 @@ export default function AnalystView({ onBack, onOpenCampaign, onOpenDraft }: { o
               <div className="flex items-center gap-2"><b>המצב היום</b><Health h={rep.report.health} /></div>
               <p className="text-sm text-gray-800 whitespace-pre-wrap leading-relaxed">{rep.report.summary}</p>
             </div>
-            {(rep.campaigns || []).map((c: any) => {
+            {visible.map((c: any) => {
               const note = rep.report?.campaigns?.find((x: any) => x.campaignId === c.id);
               const m = k30(c), w = k7(c);
               const big = (label: string, v: any, sub?: any, strong = false) => (
@@ -285,6 +311,7 @@ export default function AnalystView({ onBack, onOpenCampaign, onOpenDraft }: { o
               ))}
               <span className="text-gray-400 self-center">ממוין לפי חשיבות, אחר כך דחיפות וסיכון</span>
             </div>
+            {rep.progress?.skipped?.length > 0 && <p className="text-xs text-amber-800 bg-amber-50 rounded-lg p-2">לא נכתבו הצעות ל: {rep.progress.skipped.map((x: any) => x.name || x.id).join(', ')} (ה-AI לא ענה). "נתח עכשיו" ינסה שוב.</p>}
             {!recs.length && <p className="text-sm text-gray-600 bg-green-50 rounded-lg p-3">✅ אין הצעות {recFilter === 'all' ? 'פתוחות' : 'בסינון הזה'}.</p>}
             <div className="space-y-2">
               <button onClick={() => { const t = window.prompt('מה לבקש? (למשל: "להעביר תקציב לקהל שמביא תורים זולים" או "תוכנית לחודש הבא ב-150 ש\"ח ליום")'); if (t?.trim()) runAgent('campaign_planner', { reportId: rep.id, instruction: t.trim() }); }} className="w-full border-2 border-dashed border-sky-300 text-sky-800 rounded-xl py-2 text-sm font-bold hover:bg-sky-50">➕ לבקש שינוי משלי</button>
@@ -352,7 +379,7 @@ export default function AnalystView({ onBack, onOpenCampaign, onOpenDraft }: { o
 
         {/* ---------- 3. manual change, with the analyst's opinion first ---------- */}
         {rep?.report && tab === 'manual' && (
-          <ManualChangePanel rep={rep} onChanged={mc => setRep({ ...rep, manualChanges: mc })} onAgent={(agent, start) => runAgent(agent, start)} />
+          <ManualChangePanel rep={{ ...rep, campaigns: visible }} onChanged={mc => setRep({ ...rep, manualChanges: mc })} onAgent={(agent, start) => runAgent(agent, start)} />
         )}
 
         {/* ---------- 4. details ---------- */}
@@ -366,7 +393,7 @@ export default function AnalystView({ onBack, onOpenCampaign, onOpenDraft }: { o
                 ))}
               </div>
             )}
-            {(rep.campaigns || []).map((c: any) => {
+            {visible.map((c: any) => {
               const note = rep.report?.campaigns?.find((x: any) => x.campaignId === c.id);
               const open = !!openCamp[c.id];
               return (

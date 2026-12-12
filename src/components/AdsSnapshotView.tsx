@@ -226,9 +226,10 @@ export default function AdsSnapshotView() {
 
   const campaigns = useMemo(() => {
     const list = snap?.campaigns.data || [];
-    // a campaign made here shows even while paused (Haim, 2026-11-20 - a new one is uploaded paused and he couldn't find it)
+    // made here = listed first; paused ones (made here too) only with the checkbox (Haim, 2026-12-12 — "don't
+    // show a paused campaign unless the box is ticked"; a new one uploaded paused is in "📂 שמורות")
     const mine = (c: any) => ownCampaigns.includes(String(c.id)) && !['DELETED', 'ARCHIVED'].includes(String(c.effective_status));
-    const shown = showAll ? list : list.filter(c => c.effective_status === 'ACTIVE' || mine(c));
+    const shown = showAll ? list : list.filter(c => ['ACTIVE', 'IN_PROCESS', 'WITH_ISSUES'].includes(String(c.effective_status)));
     return [...shown].sort((a, b) => Number(mine(b)) - Number(mine(a)) || String(b.updated_time || '').localeCompare(String(a.updated_time || '')));
   }, [snap, showAll, ownCampaigns]);
 

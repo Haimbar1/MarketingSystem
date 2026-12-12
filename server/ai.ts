@@ -44,12 +44,15 @@ export async function geminiKey(): Promise<{ key: string; fromVault: boolean }> 
   return { key: fromVault || process.env.GEMINI_API_KEY || '', fromVault: !!fromVault };
 }
 
-export async function aiJson(system: string, user: string, feature: string, detail?: string, opts?: { maxTokens?: number; timeoutMs?: number }): Promise<{ text: string | null; error?: string }> {
+export async function aiJson(system: string, user: string, feature: string, detail?: string, opts?: { maxTokens?: number; timeoutMs?: number; deadline?: number }): Promise<{ text: string | null; error?: string }> {
   const fromVault = (await vaultSecrets())['GEMINI_API_KEY'];
   const key = fromVault || process.env.GEMINI_API_KEY || '';
   if (!key) return { text: null, error: 'אין מפתח Gemini (בפורטל: "מזהים וחיבורים" ← בינה מלאכותית)' };
   let lastErr = '';
   for (const model of await flashModels(key)) {
+    // a request has to answer inside Vercel's 60s: never start another model without time for it
+    const left = opts?.deadline ? opts.deadline - Date.now() - 2000 : Infinity;
+    if (left < 12000) { lastErr = lastErr || 'נגמר הזמן'; break; }
     try {
       const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
         method: 'POST',
@@ -59,7 +62,7 @@ export async function aiJson(system: string, user: string, feature: string, deta
           contents: [{ role: 'user', parts: [{ text: user }] }],
           generationConfig: { temperature: 0.2, maxOutputTokens: opts?.maxTokens || 12000, responseMimeType: 'application/json' },
         }),
-        signal: AbortSignal.timeout(opts?.timeoutMs || 45000),
+        signal: AbortSignal.timeout(Math.min(opts?.timeoutMs || 45000, left)),
       });
       const d: any = await r.json().catch(() => ({}));
       if (!r.ok) { lastErr = d?.error?.message || `Gemini ${r.status}`; continue; }
