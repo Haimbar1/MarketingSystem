@@ -31,6 +31,8 @@ export default function VideoStudio({ jobId, idea, disabled, onOutput }: { jobId
   const [film, setFilm] = useState<{ blob: Blob; url: string } | null>(null);
   const [pct, setPct] = useState(0);
   const polling = useRef(false);
+  const [autoJoin, setAutoJoin] = useState(false);
+  const [needVoice, setNeedVoice] = useState(false);
 
   useEffect(() => { if (!dirty) setScenes(idea.scenes || []); }, [idea]);
   useEffect(() => { fetch('/api/video-studio/voices').then(r => r.json()).then(d => d?.success ? setVoices(d.voices) : setVoiceErr(d?.error || 'שגיאה')).catch(() => setVoiceErr('שגיאת רשת')); }, []);
@@ -67,14 +69,14 @@ export default function VideoStudio({ jobId, idea, disabled, onOutput }: { jobId
 
   const edit = (i: number, patch: any) => { setScenes(sc => sc.map((s, k) => (k === i ? { ...s, ...patch } : s))); setDirty(true); };
   const move = (i: number, d: number) => { setScenes(sc => { const n = [...sc]; const j = i + d; if (j < 0 || j >= n.length) return sc; [n[i], n[j]] = [n[j], n[i]]; return n; }); setDirty(true); };
-  const ready = scenes.length > 0 && !dirty && scenes.every(s => s.audio && s.visualAsset);
+  const ready = scenes.length > 0 && !dirty && scenes.every(s => (!s.line || s.audio) && s.visualAsset);
   const totalSec = scenes.reduce((a, s) => a + (Number(s.seconds) || 0), 0);
 
   const join = () => run('מחבר את הסרטון - השאירו את הלשונית פתוחה וגלויה…', async () => {
     setPct(0);
     try {
       const list = await Promise.all(scenes.map(async s => ({
-        kind: s.visualAsset.kind, visual: await loadAsset(s.visualAsset.assetId), audio: await loadAsset(s.audio.assetId),
+        kind: s.visualAsset.kind, visual: await loadAsset(s.visualAsset.assetId), audio: s.audio ? await loadAsset(s.audio.assetId) : null,
         seconds: Number(s.seconds) || 4, caption: idea.captions === false ? '' : s.caption,
       })));
       const blob = await composeVideo(list, idea.aspect === '16:9' ? '16:9' : '9:16', setPct);
@@ -82,6 +84,32 @@ export default function VideoStudio({ jobId, idea, disabled, onOutput }: { jobId
       setFilm({ blob, url: URL.createObjectURL(blob) });
     } catch (e: any) { setErr(e?.message || 'החיבור נכשל'); }
   });
+  // 🎬 one button for everything after the script (Haim, 2026-12-12 — "no clear place to tell it to make the video
+  // after we wrote the script"): save → read every scene → make every picture / start every clip → join.
+  const makeAll = () => {
+    if (!idea.voice) { setNeedVoice(true); setErr('קודם בוחרים קול למעלה (🎙️ הקול) - ואז שוב "צור את הסרטון".'); return; }
+    return run('מכין את הסרטון…', async () => {
+      if (dirty) { const d = apply(await post(base, { scenes }, 'PUT')); if (!d?.success) return; }
+      let cur: any[] = scenes;
+      const take = (d: any) => { const sc = d?.output?.videoIdeas?.find((v: any) => v.id === idea.id)?.scenes; if (sc) cur = sc; };
+      for (let i = 0; i < cur.length; i++) {
+        const sid = cur[i].id;
+        if (cur[i].line && !cur[i].audio) {
+          setBusy(`מקריא סצנה ${i + 1} מתוך ${cur.length}…`);
+          const d = apply(await post(`${base}/scenes/${sid}/voice`)); if (!d?.success) return; take(d);
+        }
+        const sc = cur.find(x => x.id === sid);
+        if (sc && !sc.visualAsset && sc.clip?.state !== 'generating') {
+          setBusy(sc.kind === 'video' ? `מתחיל קליפ לסצנה ${i + 1}…` : `יוצר תמונה לסצנה ${i + 1} מתוך ${cur.length}…`);
+          const d = apply(await post(`${base}/scenes/${sid}/visual`)); if (!d?.success) return; take(d);
+        }
+      }
+      setAutoJoin(true); // joins as soon as everything is ready (clips take 1-3 minutes)
+    });
+  };
+  useEffect(() => { if (autoJoin && ready && !busy) { setAutoJoin(false); join(); } }, [autoJoin, ready, busy]);
+  const voiced = scenes.filter(s => !s.line || s.audio).length, shown = scenes.filter(s => s.visualAsset).length;
+
   const upload = () => run('מעלה לספריית הסרטונים של מטא…', async () => {
     if (!film) return;
     const ext = film.blob.type.includes('mp4') ? 'mp4' : 'webm';
@@ -101,7 +129,7 @@ export default function VideoStudio({ jobId, idea, disabled, onOutput }: { jobId
       </div>
 
       {/* the voice */}
-      <div className="space-y-1">
+      <div className={`space-y-1 ${needVoice && !idea.voice ? 'ring-2 ring-red-400 rounded p-1' : ''}`}>
         <b>🎙️ הקול</b>
         {voiceErr && <p className="text-red-700">{voiceErr}</p>}
         {!voices && !voiceErr && <p className="text-gray-500">טוען קולות מ-ElevenLabs…</p>}
@@ -175,11 +203,23 @@ export default function VideoStudio({ jobId, idea, disabled, onOutput }: { jobId
       {busy && <p className="flex items-center gap-2 text-purple-800"><Loader2 className="w-4 h-4 animate-spin" /> {busy}{busy.startsWith('מחבר') ? ` ${pct}%` : ''}</p>}
       {err && <p className="text-red-700 bg-red-50 rounded p-2">{err}</p>}
 
-      {/* join, watch, upload */}
+      {/* make, watch, upload */}
       {scenes.length > 0 && !disabled && (
         <div className="border-t border-purple-200 pt-2 space-y-2">
-          {!ready && <p className="text-gray-500">כדי לחבר: לשמור, לבחור קול, להקריא כל סצנה וליצור לה תמונה / קליפ.</p>}
-          {ready && <button onClick={join} disabled={!!busy} className="bg-purple-700 hover:bg-purple-800 text-white rounded-lg px-4 py-2 font-bold">🎞️ {film ? 'חבר שוב' : 'חבר לסרטון'}</button>}
+          <b className="text-sm">🎬 יצירת הסרטון</b>
+          <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-gray-700">
+            <span>{idea.voice ? '✔️' : '⬜'} קול{idea.voice ? `: ${idea.voice.name}` : ''}</span>
+            <span>{voiced === scenes.length ? '✔️' : '⬜'} הקראה {voiced}/{scenes.length}</span>
+            <span>{shown === scenes.length ? '✔️' : '⬜'} תמונות / קליפים {shown}/{scenes.length}{generating.length ? ` (${generating.length} קליפים בהכנה)` : ''}</span>
+            <span>{film ? '✔️' : '⬜'} חיבור לסרטון</span>
+          </div>
+          {!ready && (
+            <button onClick={makeAll} disabled={!!busy || autoJoin} className="w-full bg-purple-700 hover:bg-purple-800 text-white rounded-lg px-4 py-2.5 font-bold text-sm disabled:opacity-60">
+              {autoJoin ? '⏳ מחכה לקליפים - הסרטון יחובר לבד כשיהיו מוכנים' : '🎬 צור את הסרטון'}
+            </button>
+          )}
+          {!ready && !autoJoin && <p className="text-gray-500">מקריא את כל הסצנות בקול שבחרתם, יוצר לכל סצנה תמונה / קליפ, ומחבר לסרטון. השאירו את הלשונית פתוחה.</p>}
+          {ready && <button onClick={join} disabled={!!busy} className="w-full bg-purple-700 hover:bg-purple-800 text-white rounded-lg px-4 py-2.5 font-bold text-sm">🎞️ {film ? 'חבר שוב לסרטון' : 'חבר לסרטון'}</button>}
           {film && (
             <div className="space-y-2">
               <video src={film.url} controls playsInline className="max-h-96 rounded border" />

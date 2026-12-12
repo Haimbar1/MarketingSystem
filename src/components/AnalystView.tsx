@@ -106,14 +106,14 @@ function AdCard({ a, cur }: { a: any; cur: string }) {
   );
 }
 
-export default function AnalystView({ onBack, onOpenCampaign, onOpenDraft, initialTab, focusCampaign, allCampaigns }: { onBack: () => void; onOpenCampaign: (c: { id: string; name: string }) => void; onOpenDraft?: (id: number) => void; initialTab?: 'status' | 'recs' | 'changes' | 'manual' | 'details' | 'campaign'; focusCampaign?: { id: string; name: string } | null; allCampaigns?: { id: string; name: string; status: string }[] }) {
+export default function AnalystView({ onBack, onOpenCampaign, onOpenDraft, initialTab, focusCampaign, allCampaigns }: { onBack: () => void; onOpenCampaign: (c: { id: string; name: string }) => void; onOpenDraft?: (id: number) => void; initialTab?: 'status' | 'recs' | 'weeks' | 'changes' | 'manual' | 'details' | 'campaign'; focusCampaign?: { id: string; name: string } | null; allCampaigns?: { id: string; name: string; status: string }[] }) {
   const [rep, setRep] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [openCamp, setOpenCamp] = useState<Record<string, boolean>>({});
   const [showDone, setShowDone] = useState(false);
-  const [tab, setTab] = useState<'status' | 'recs' | 'changes' | 'manual' | 'details' | 'campaign'>(initialTab || 'status');
+  const [tab, setTab] = useState<'status' | 'recs' | 'weeks' | 'changes' | 'manual' | 'details' | 'campaign'>(initialTab || 'status');
   const [focus, setFocus] = useState<{ id: string; name: string } | null>(focusCampaign || null);
   const [failCount, setFailCount] = useState(0);
   const [recFilter, setRecFilter] = useState<'all' | 'impact' | 'safe' | 'direct'>('all');
@@ -123,7 +123,6 @@ export default function AnalystView({ onBack, onOpenCampaign, onOpenDraft, initi
   const [agentRun, setAgentRun] = useState<any>(null);
   const [showPaused, setShowPaused] = useState(false);
   const [pending, setPending] = useState<any>(null);
-  const [showWeeks, setShowWeeks] = useState(true);
   const [chatOpen, setChatOpen] = useState(false);
 
   // the analysis runs in short steps (summary, then each campaign's suggestions), one request each, so none
@@ -240,10 +239,11 @@ export default function AnalystView({ onBack, onOpenCampaign, onOpenDraft, initi
           <div className="flex gap-1.5 flex-wrap sm:flex-nowrap">
             {rep?.report && <Tab id="status" n={1} label="מצב" />}
             {rep?.report && <Tab id="recs" n={2} label="הצעות" count={openRecs.length} />}
-            <Tab id="changes" n={3} label="שינויים" count={failCount} />
-            {focus && <Tab id="campaign" n={4} label="סטים ומודעות" />}
-            {rep?.report && <Tab id="manual" n={focus ? 5 : 4} label="ידני" />}
-            {rep?.report && <Tab id="details" n={focus ? 6 : 5} label="פרטים" />}
+            {rep?.report && <Tab id="weeks" n={3} label="📈 שבועות" />}
+            <Tab id="changes" n={4} label="שינויים" count={failCount} />
+            {focus && <Tab id="campaign" n={5} label="סטים ומודעות" />}
+            {rep?.report && <Tab id="manual" n={focus ? 6 : 5} label="ידני" />}
+            {rep?.report && <Tab id="details" n={focus ? 7 : 6} label="פרטים" />}
           </div>
         )}
       </div>
@@ -255,21 +255,18 @@ export default function AnalystView({ onBack, onOpenCampaign, onOpenDraft, initi
             <button onClick={() => setFocus(null)} className="text-blue-700 hover:underline whitespace-nowrap">הצג את כל הקמפיינים</button>
           </div>
         )}
-        {/* the weeks compared — at the top of the page (Haim, 2026-12-12: "move the weeks comparison to the top") */}
-        {rep?.report && tab !== 'campaign' && (() => {
+        {/* the weeks compared — its own tab (Haim, 2026-12-12: first "to the top", then "not on every tab — its own tab") */}
+        {rep?.report && tab === 'weeks' && (() => {
           const weeks = (focus ? visible[0] : rep.campaigns?.find((c: any) => c.weeks?.length))?.weeks;
           return weeks?.length ? (
             <div className="rounded-xl border border-gray-200 p-3 space-y-1">
               <div className="flex items-center justify-between gap-2">
                 <b>📈 השוואת שבועות - 60 יום{focus ? '' : ' (כל חשבון המודעות)'}</b>
-                <button onClick={() => setShowWeeks(v => !v)} className="text-xs text-blue-700 hover:underline">{showWeeks ? 'הסתר' : 'הצג'}</button>
               </div>
-              {showWeeks && <>
-                <p className="text-xs text-gray-500">בוחרים שבוע טוב ← האנליסט בודק מה גרם לו ומציע לחזור להגדרות שלו, לביצוע בלחיצה.</p>
-                <TrendWithWeekPick weeks={weeks} onPick={w => runAgent('campaign_planner', { weekReview: { since: w.since, until: w.until, weeks, ...(focus ? { campaignId: focus.id } : {}) } })} />
-              </>}
+              <p className="text-xs text-gray-500">בוחרים שבוע טוב ← האנליסט בודק מה גרם לו ומציע לחזור להגדרות שלו, לביצוע בלחיצה. אחרי שביצעתם - "🔁 בדוק שוב מול השבוע הזה" באותו מסך.</p>
+              <TrendWithWeekPick weeks={weeks} onPick={w => runAgent('campaign_planner', { weekReview: { since: w.since, until: w.until, weeks, ...(focus ? { campaignId: focus.id } : {}) } })} />
             </div>
-          ) : null;
+          ) : <p className="text-sm text-gray-600">אין עדיין נתוני שבועות מה-CRM לניתוח הזה.</p>;
         })()}
         {pending && !busy && (
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs bg-amber-50 border border-amber-200 rounded-lg p-2">
