@@ -71,6 +71,7 @@ export async function ensureAnalystTables() {
       ALTER TABLE mk_analyst_reports ADD COLUMN IF NOT EXISTS wa_result JSONB;
       ALTER TABLE mk_analyst_reports ADD COLUMN IF NOT EXISTS manual_changes JSONB;
       ALTER TABLE mk_analyst_reports ADD COLUMN IF NOT EXISTS progress JSONB;
+      ALTER TABLE mk_analyst_reports ADD COLUMN IF NOT EXISTS chat JSONB;
     `).then(() => undefined).catch(e => { tableReady = null; throw e; });
   }
   await tableReady;
@@ -514,6 +515,41 @@ async function opinionOn(row: any, camp: any, ch: any, note: string) {
   };
 }
 
+const CHAT_SYSTEM = `אתה האנליסט של הקמפיינים הממומנים (פייסבוק / אינסטגרם) של עסק קטן בישראל, ומדבר עם בעל העסק - אדם לא טכני.
+- לענות בעברית פשוטה, קצרה וחמה, כמו יועץ שמסביר לחבר. בלי ז'רגון; כשמונח מקצועי עולה - להסביר אותו במשפט אחד ובדוגמה מהקמפיינים שלו.
+  מילון: קמפיין = המטרה והתקציב הכללי; סט מודעות (ad set) = "למי ואיפה" - קהל (גיל, מגדר, יישובים), מיקומי המודעה, תקציב יומי; מודעה = מה שהלקוח רואה (טקסט, תמונה / סרטון, כפתור). Advantage+ = מטא מרחיבה לבד את הקהל מעבר למה שהוגדר. ליד = מי שהשאיר פרטים. עלות לתור = כמה עלה ליד שקבע בדיקה (המדד החשוב). למידה = התקופה שבה מטא לומדת אחרי שינוי. ROAS = הכנסות חלקי הוצאה.
+- לענות רק מהנתונים שקיבלת (מספרים בש"ח). אם אין נתון - לומר שאין, לא להמציא. להשתמש בשמות הקמפיינים / הסטים / המודעות כפי שהם.
+- כשבעל העסק מבקש שינוי (או שאתה ממליץ ובעל העסק שואל מה לעשות) - להכין אותו ב-changes, עם מזהים אמיתיים מהנתונים בלבד. אתה לא מבצע - הוא ילחץ "בצע". לכתוב ב-answer מה הכנת ומה הסיכון.
+  פעולות: pause_campaign / activate_campaign, pause_adset / activate_adset, pause_ad / activate_ad (targetId), set_adset_daily_budget { dailyBudget } / set_campaign_daily_budget { dailyBudget } (במטבע החשבון, עד ±50% מהקיים), set_adset_age { ageMin, ageMax } (18-65), set_adset_genders { genders: "all"|"female"|"male" }, set_adset_advantage_audience { enabled }, remove_audience_network, set_adset_places { places: [{ name, radiusKm }] } (מחליף את כל המקומות), apply_value_rule_set { valueRuleSetId }.
+  תמיד שינוי בסט / במודעה הקיימים - לא סט / קמפיין חדש. טקסטים ותמונות - לא כאן: להסביר שזה דרך "הצעות לביצוע" (קופירייטר / קריאייטיב).
+- אם הבקשה לא ברורה - לשאול שאלה אחת קצרה במקום לנחש.
+החזר JSON בלבד: { "answer": "התשובה לבעל העסק", "changes": [ { "action": "...", "campaignId": "...", "targetId": "...", "targetName": "שם", "params": { }, "what": "מה ישתנה, במילים פשוטות (היום X → Y)", "why": "למה" } ] }`;
+
+// what the chat gets: the report trimmed to what answers questions (the focused campaign only, when one is open)
+function chatInput(row: any, focus: string, changes: any[]) {
+  const data = row.data || {};
+  const camps = (data.campaigns || []).filter((c: any) => !focus || c.id === focus);
+  let adsLeft = 60;
+  return {
+    currency: data.currency, ilsPerCurrencyUnit: data.ilsRate, today: israelToday(),
+    summary: row.report?.summary || null,
+    campaigns: camps.map((c: any) => {
+      const f = c.forAi || {};
+      const ads = (c.ads || []).slice(0, Math.max(0, adsLeft)); adsLeft -= ads.length;
+      return {
+        id: c.id, name: c.name, status: c.status, objective: c.objective, dailyBudget: c.dailyBudget, budgetLevel: f.campaign?.budgetLevel,
+        kpis: c.kpis, alerts: (c.alerts || []).map((a: any) => `${a.targetName}: ${a.text}`),
+        analystNotes: (row.report?.campaigns || []).find((x: any) => x.campaignId === c.id) || null,
+        adsets: (f.adsets || []).map((s: any) => ({ id: s.id, name: s.name, status: s.status, dailyBudget: s.dailyBudget, learning: s.learning, targeting: s.targeting, last7: s.last7, last30: s.last30, crm: s.crm })),
+        ads: ads.map((a: any) => ({ id: a.id, adsetId: a.adsetId, name: a.name, status: a.status, kind: a.kind, text: (a.bodies?.[0] || '').slice(0, 200), title: a.titles?.[0], media: a.media, last30: a.m30, crm30: a.crm30 })),
+        ageGenderLast60: f.ageGenderLast60, regionsLast60: f.regionsLast60, placementsLast30: f.placementsLast30, valueRuleSetsInAccount: f.valueRuleSetsInAccount,
+      };
+    }),
+    openSuggestions: (row.recommendations || []).filter((r: any) => r.status === 'open' && (!focus || r.campaignId === focus)).slice(0, 14).map((r: any) => ({ title: r.title, why: r.why, agent: r.agent })),
+    recentChanges: changes.map((x: any) => ({ when: x.done_at, object: `${x.object_type} ${x.object_name || ''}`, action: x.action, title: x.title, before: x.before, after: x.after, status: x.status, error: x.error })),
+  };
+}
+
 // what the screen gets (without the AI's raw input)
 function rowOut(r: any) {
   if (!r) return null;
@@ -741,6 +777,61 @@ export function registerAnalystRoutes(app: express.Express) {
     };
     const upd = await p.query(`UPDATE mk_analyst_reports SET manual_changes = COALESCE(manual_changes, '[]'::jsonb) || $2::jsonb WHERE id = $1 RETURNING manual_changes`, [id, JSON.stringify([entry])]);
     res.json({ success: !!out.success, error: out.error, note: out.note, manualChanges: upd.rows[0].manual_changes });
+  });
+
+  // 💬 a conversation with the analyst (Haim, 2026-12-12 — "a place to talk to it: ask questions and ask for
+  // changes — e.g. 'ad set' isn't clear to me"): plain-Hebrew answers from this report's data, and changes it
+  // prepares in the planner's vocabulary — nothing is done until the person taps "✅ בצע" (→ /manual).
+  app.get('/api/analyst/reports/:id/chat', async (req, res) => {
+    try {
+      const p = await ensureAnalystTables();
+      const row = (await p.query(`SELECT chat FROM mk_analyst_reports WHERE id = $1 AND tenant_id = $2`, [Number(req.params.id), currentTenant()])).rows[0];
+      res.json({ success: true, chat: row?.chat || [] });
+    } catch (e: any) { res.json({ success: false, error: e?.message || 'שגיאה' }); }
+  });
+  app.post('/api/analyst/reports/:id/chat', async (req, res) => {
+    const deadline = Date.now() + 50000;
+    try {
+      const p = await ensureAnalystTables();
+      const id = Number(req.params.id);
+      const row = (await p.query(`SELECT data, report, recommendations, chat FROM mk_analyst_reports WHERE id = $1 AND tenant_id = $2`, [id, currentTenant()])).rows[0];
+      if (!row) return res.json({ success: false, error: 'הדו"ח לא נמצא' });
+      const text = String(req.body?.text || '').trim().slice(0, 2000);
+      if (!text) return res.json({ success: false, error: 'אין שאלה' });
+      if (req.body?.reset) await p.query(`UPDATE mk_analyst_reports SET chat = '[]'::jsonb WHERE id = $1`, [id]);
+      const history = req.body?.reset ? [] : (row.chat || []);
+      const focus = String(req.body?.campaignId || '').replace(/\D/g, '');
+      const changes = await p.query(`SELECT campaign_id, object_type, object_name, action, title, before, after, status, error, done_at FROM mk_changes WHERE tenant_id = $1 AND done_at > now() - interval '30 days' ${focus ? 'AND campaign_id = $2' : ''} ORDER BY done_at DESC LIMIT 40`, focus ? [currentTenant(), focus] : [currentTenant()]).then(r => r.rows).catch(() => []);
+      const input = chatInput(row, focus, changes);
+      const convo = history.slice(-12).map((m: any) => `${m.role === 'user' ? 'בעל העסק' : 'אתה'}: ${String(m.text || '').slice(0, 1500)}`).join('\n');
+      const ai = await aiJson(CHAT_SYSTEM, `הנתונים:\n${JSON.stringify(input)}\n\nהשיחה עד עכשיו:\n${convo || '(אין)'}\n\nההודעה החדשה של בעל העסק: ${text}`, 'שיחה עם האנליסט', 'chat', { maxTokens: 6000, timeoutMs: 40000, deadline, fast: true });
+      const o = ai.text ? parseJson(ai.text) : null;
+      if (!o?.answer) return res.json({ success: false, error: `לא הצלחתי לענות (${ai.error || 'תשובה לא קריאה'}). אפשר לנסות שוב.` });
+      const known = new Set<string>((row.data?.campaigns || []).map((c: any) => c.id));
+      const proposed = (Array.isArray(o.changes) ? o.changes : []).slice(0, 5).map((c: any, i: number) => cleanChange(c, i))
+        .filter((c: any) => DIRECT.includes(c.action) && c.campaignId && known.has(c.campaignId));
+      const now = new Date().toISOString();
+      const msgs = [
+        { role: 'user', text, at: now, by: who() },
+        { role: 'analyst', text: String(o.answer).slice(0, 6000), changes: proposed, at: now },
+      ];
+      const upd = await p.query(`UPDATE mk_analyst_reports SET chat = COALESCE(chat, '[]'::jsonb) || $2::jsonb WHERE id = $1 RETURNING chat`, [id, JSON.stringify(msgs)]);
+      res.json({ success: true, chat: upd.rows[0].chat });
+    } catch (e: any) { res.json({ success: false, error: e?.message || 'שגיאה' }); }
+  });
+  // a proposed change from the chat was carried out (or failed) — kept on the message
+  app.post('/api/analyst/reports/:id/chat/:idx/changes/:cid', async (req, res) => {
+    try {
+      const p = await ensureAnalystTables();
+      const id = Number(req.params.id), idx = Number(req.params.idx);
+      const row = (await p.query(`SELECT chat FROM mk_analyst_reports WHERE id = $1 AND tenant_id = $2`, [id, currentTenant()])).rows[0];
+      const chat = row?.chat || [];
+      const m = chat[idx];
+      if (!m) return res.json({ success: false, error: 'ההודעה לא נמצאה' });
+      m.changes = (m.changes || []).map((c: any) => c.id !== req.params.cid ? c : { ...c, status: req.body?.status === 'done' ? 'done' : req.body?.status === 'dismissed' ? 'dismissed' : 'failed', result: { error: req.body?.error || null, at: new Date().toISOString(), by: who() } });
+      await p.query(`UPDATE mk_analyst_reports SET chat = $2::jsonb WHERE id = $1`, [id, JSON.stringify(chat)]);
+      res.json({ success: true, chat });
+    } catch (e: any) { res.json({ success: false, error: e?.message || 'שגיאה' }); }
   });
 
   // step 1 (the screen calls step 2 right after)

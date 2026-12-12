@@ -13,6 +13,7 @@ import CopywriterPanel from './CopywriterPanel';
 import CreativePanel from './CreativePanel';
 import PlannerPanel from './PlannerPanel';
 import ManualChangePanel, { RISK_HE } from './ManualChangePanel';
+import AnalystChat from './AnalystChat';
 
 const AGENTS: Record<string, { label: string; cls: string }> = {
   copywriter: { label: '✍️ קופירייטר', cls: 'bg-purple-50 border-purple-200' },
@@ -105,14 +106,14 @@ function AdCard({ a, cur }: { a: any; cur: string }) {
   );
 }
 
-export default function AnalystView({ onBack, onOpenCampaign, onOpenDraft, initialTab, focusCampaign, allCampaigns }: { onBack: () => void; onOpenCampaign: (c: { id: string; name: string }) => void; onOpenDraft?: (id: number) => void; initialTab?: 'status' | 'recs' | 'changes' | 'manual' | 'details' | 'campaign'; focusCampaign?: { id: string; name: string } | null; allCampaigns?: { id: string; name: string; status: string }[] }) {
+export default function AnalystView({ onBack, onOpenCampaign, onOpenDraft, initialTab, focusCampaign, allCampaigns }: { onBack: () => void; onOpenCampaign: (c: { id: string; name: string }) => void; onOpenDraft?: (id: number) => void; initialTab?: 'status' | 'recs' | 'chat' | 'changes' | 'manual' | 'details' | 'campaign'; focusCampaign?: { id: string; name: string } | null; allCampaigns?: { id: string; name: string; status: string }[] }) {
   const [rep, setRep] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [openCamp, setOpenCamp] = useState<Record<string, boolean>>({});
   const [showDone, setShowDone] = useState(false);
-  const [tab, setTab] = useState<'status' | 'recs' | 'changes' | 'manual' | 'details' | 'campaign'>(initialTab || 'status');
+  const [tab, setTab] = useState<'status' | 'recs' | 'chat' | 'changes' | 'manual' | 'details' | 'campaign'>(initialTab || 'status');
   const [focus, setFocus] = useState<{ id: string; name: string } | null>(focusCampaign || null);
   const [failCount, setFailCount] = useState(0);
   const [recFilter, setRecFilter] = useState<'all' | 'impact' | 'safe' | 'direct'>('all');
@@ -237,10 +238,11 @@ export default function AnalystView({ onBack, onOpenCampaign, onOpenDraft, initi
           <div className="flex gap-1.5 flex-wrap sm:flex-nowrap">
             {rep?.report && <Tab id="status" n={1} label="מצב" />}
             {rep?.report && <Tab id="recs" n={2} label="הצעות" count={openRecs.length} />}
-            <Tab id="changes" n={3} label="שינויים" count={failCount} />
-            {focus && <Tab id="campaign" n={4} label="סטים ומודעות" />}
-            {rep?.report && <Tab id="manual" n={focus ? 5 : 4} label="ידני" />}
-            {rep?.report && <Tab id="details" n={focus ? 6 : 5} label="פרטים" />}
+            {rep?.report && <Tab id="chat" n={3} label="💬 שאל" />}
+            <Tab id="changes" n={4} label="שינויים" count={failCount} />
+            {focus && <Tab id="campaign" n={5} label="סטים ומודעות" />}
+            {rep?.report && <Tab id="manual" n={focus ? 6 : 5} label="ידני" />}
+            {rep?.report && <Tab id="details" n={focus ? 7 : 6} label="פרטים" />}
           </div>
         )}
       </div>
@@ -429,6 +431,8 @@ export default function AnalystView({ onBack, onOpenCampaign, onOpenDraft, initi
             </div>
           </>
         )}
+
+        {rep?.report && tab === 'chat' && <AnalystChat key={`${rep.id}:${focus?.id || ''}`} reportId={rep.id} focus={focus} currency={cur} />}
 
         {/* ---------- 3. manual change, with the analyst's opinion first ---------- */}
         {rep?.report && tab === 'manual' && (
