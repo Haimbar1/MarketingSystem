@@ -110,7 +110,7 @@ export function targetingSummary(t: any) {
   if (!t) return null;
   const geo = t.geo_locations || {};
   return {
-    age: `${t.age_min || 18}-${t.age_max || 65}`,
+    age: `${ageOf(t).min}-${ageOf(t).max}`,
     genders: t.genders || 'all',
     places: [
       ...(geo.countries || []),
@@ -455,11 +455,12 @@ function validate(raw: any, d: CampaignData, idx: number): Suggestion {
     case 'set_adset_age': {
       if (!adset) return asAdvice('הסט לא נמצא בקמפיין');
       const t = adset.targeting || {};
-      const min = Math.round(num(p.ageMin) || num(t.age_min) || 18), max = Math.round(num(p.ageMax) || num(t.age_max) || 65);
+      const now = ageOf(t);
+      const min = Math.round(num(p.ageMin) || now.min), max = Math.round(num(p.ageMax) || now.max);
       if (min < 18 || max > 65 || min > max) return asAdvice('טווח גילאים לא תקין');
-      if (t.targeting_automation?.advantage_audience === 1 && min > 25) return asAdvice('עם Advantage+ קהל, מטא לא מאפשרת גיל מינימום מעל 25 - צריך לכבות את Advantage+ קודם');
-      if (num(t.age_min || 18) === min && num(t.age_max || 65) === max) return asAdvice('טווח הגילאים זהה לקיים');
-      return { ...s, targetType: 'adset', targetName: adset.name, params: { ageMin: min, ageMax: max }, before: { age_min: t.age_min || 18, age_max: t.age_max || 65 }, after: { age_min: min, age_max: max } };
+      if (now.min === min && now.max === max) return asAdvice('טווח הגילאים זהה לקיים');
+      const advNote = t.targeting_automation?.advantage_audience === 1 ? 'בסט הזה Advantage+ קהל דלוק: הגיל נכתב כ"הצעת קהל" של מטא (מה שרואים במנהל המודעות), ומטא עדיין רשאית להראות את המודעה גם לגילאים אחרים כשהיא מוצאת שם לקוחות. כדי לחסום גילאים אחרים לגמרי - לכבות את Advantage+.' : undefined;
+      return { ...s, note: [s.note, advNote].filter(Boolean).join(' ') || undefined, targetType: 'adset', targetName: adset.name, params: { ageMin: min, ageMax: max }, before: { age_min: now.min, age_max: now.max }, after: { age_min: min, age_max: max } };
     }
     case 'apply_value_rule_set': {
       if (!adset) return asAdvice('הסט לא נמצא בקמפיין');
@@ -490,7 +491,7 @@ export async function readTarget(token: string, type: string, id: string) {
 // Is the object still as it was ("before")? Compares only the fields the change touches.
 export function stillAsBefore(obj: any, before: Record<string, any>): boolean {
   return Object.entries(before).every(([k, v]) => {
-    if (k === 'age_min' || k === 'age_max') return num(obj?.targeting?.[k] || (k === 'age_min' ? 18 : 65)) === num(v);
+    if (k === 'age_min' || k === 'age_max') return (k === 'age_min' ? ageOf(obj?.targeting).min : ageOf(obj?.targeting).max) === num(v);
     if (k === 'daily_budget') return num(obj?.[k]) === num(v);
     if (k === 'creative_id') return String(obj?.creative?.id ?? '') === String(v ?? '');
     // location / gender (bulk "📍 מיקום ומגדר"): compared on those two only - Meta adds its own keys to targeting
@@ -499,15 +500,32 @@ export function stillAsBefore(obj: any, before: Record<string, any>): boolean {
   });
 }
 
+// the age a person sees in Ads Manager: with Advantage+ audience on it's the age SUGGESTION (age_range);
+// age_min / age_max are then only hard limits (min ≤ 25, max 65) - Haim, 2026-12-12: "the age didn't change"
+export function ageOf(t: any): { min: number; max: number } {
+  const adv = t?.targeting_automation?.advantage_audience === 1;
+  if (adv && Array.isArray(t?.age_range) && t.age_range.length === 2) return { min: num(t.age_range[0]) || 18, max: num(t.age_range[1]) || 65 };
+  return { min: num(t?.age_min) || 18, max: num(t?.age_max) || 65 };
+}
+
 export async function writeTarget(token: string, type: string, id: string, current: any, values: Record<string, any>) {
   const body: Record<string, string> = {};
   if ('status' in values) body.status = String(values.status);
   if ('daily_budget' in values) body.daily_budget = String(values.daily_budget);
   if ('creative_id' in values) body.creative = JSON.stringify({ creative_id: String(values.creative_id) });
   if ('age_min' in values || 'age_max' in values) {
-    const t = { ...(current?.targeting || {}) };
-    if ('age_min' in values) t.age_min = values.age_min;
-    if ('age_max' in values) t.age_max = values.age_max;
+    const t: any = { ...(current?.targeting || {}) };
+    const min = 'age_min' in values ? Number(values.age_min) : ageOf(t).min;
+    const max = 'age_max' in values ? Number(values.age_max) : ageOf(t).max;
+    if (t.targeting_automation?.advantage_audience === 1) {
+      // Advantage+ audience: the asked age is the suggestion; the hard limits stay open (min ≤ 25, max 65)
+      t.age_range = [min, max];
+      t.age_min = Math.min(Number(t.age_min) || 18, min, 25);
+      t.age_max = 65;
+    } else {
+      t.age_min = min; t.age_max = max;
+      delete t.age_range; // Meta refuses age_range without Advantage+ audience (#100/1487079)
+    }
     body.targeting = JSON.stringify(t);
   }
   if ('targeting' in values && values.targeting) body.targeting = JSON.stringify(values.targeting);
@@ -571,10 +589,16 @@ export function registerOptimizerRoutes(app: express.Express) {
       if (!creds) return res.json({ success: false, error: 'חסר טוקן פרסום של פייסבוק בפורטל' });
       const campaignId = String(req.params.id).replace(/\D/g, '');
       const data = await readCampaign(creds, campaignId);
-      const ai = await aiJson(SYSTEM, JSON.stringify(forAi(data)), 'ניתוח קמפיין ממומן', data.campaign.name);
-      if (!ai.text) return res.json({ success: false, error: `הניתוח נכשל: ${ai.error}` });
-      const parsed = parseJson(ai.text);
-      if (!parsed) return res.json({ success: false, error: 'ה-AI החזיר תשובה לא קריאה - נסו שוב' });
+      // the campaign screen only reads the numbers (no AI, no credits) - suggestions live in the analyst
+      // (Haim, 2026-12-12: "one place for analysis, on demand")
+      const noAi = req.query.noAi === '1' || req.body?.noAi === true;
+      let parsed: any = { summary: '', health: 'ok', findings: [], suggestions: [] };
+      if (!noAi) {
+        const ai = await aiJson(SYSTEM, JSON.stringify(forAi(data)), 'ניתוח קמפיין ממומן', data.campaign.name);
+        if (!ai.text) return res.json({ success: false, error: `הניתוח נכשל: ${ai.error}` });
+        parsed = parseJson(ai.text);
+        if (!parsed) return res.json({ success: false, error: 'ה-AI החזיר תשובה לא קריאה - נסו שוב' });
+      }
       const suggestions: Suggestion[] = (Array.isArray(parsed.suggestions) ? parsed.suggestions : []).slice(0, 8).map((x: any, i: number) => validate(x, data, i));
       const analysis = {
         summary: String(parsed.summary || ''), health: ['good', 'ok', 'bad'].includes(parsed.health) ? parsed.health : 'ok',
@@ -589,10 +613,11 @@ export function registerOptimizerRoutes(app: express.Express) {
           since: shiftDay(israelToday(), -59), until: israelToday(),
           ageGender: data.ageGender, regions: data.regions, crmCities: data.crmCities,
         },
-        adsets: data.adsets.map(s => ({ id: s.id, name: s.name, status: s.effective_status, configuredStatus: s.status, ageMin: s.targeting?.age_min || 18, ageMax: s.targeting?.age_max || 65, advantageAudience: s.targeting?.targeting_automation?.advantage_audience === 1, learning: s.learning_stage_info?.status || null, dailyBudget: s.daily_budget ? round(num(s.daily_budget) / 100) : null, m7: s.m7, m30: s.m30, crm: data.crm ? Object.fromEntries(data.crm.map((p: any) => [p.key, p.byAdset?.[String(s.id)] || null])) : null })),
+        adsets: data.adsets.map(s => ({ id: s.id, name: s.name, status: s.effective_status, configuredStatus: s.status, ageMin: ageOf(s.targeting).min, ageMax: ageOf(s.targeting).max, advantageAudience: s.targeting?.targeting_automation?.advantage_audience === 1, learning: s.learning_stage_info?.status || null, dailyBudget: s.daily_budget ? round(num(s.daily_budget) / 100) : null, m7: s.m7, m30: s.m30, crm: data.crm ? Object.fromEntries(data.crm.map((p: any) => [p.key, p.byAdset?.[String(s.id)] || null])) : null })),
         ads: data.ads.map(a => ({ id: a.id, adsetId: a.adset_id, name: a.name, status: a.effective_status, configuredStatus: a.status, thumb: a.creative?.thumbnail_url || a.creative?.image_url || null, m7: a.m7, m30: a.m30, crm: data.crm ? Object.fromEntries(data.crm.map((p: any) => [p.key, p.byAd?.[String(a.id)] || null])) : null })),
         daily: data.daily,
         readErrors: data.readErrors,
+        dataOnly: noAi,
       };
       let optimizationId: number | null = null;
       if (db()) {

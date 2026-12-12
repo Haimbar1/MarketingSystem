@@ -48,7 +48,7 @@ type AgentId = keyof typeof AGENTS;
 // ---------- tables ----------
 
 let tableReady: Promise<void> | null = null;
-async function ensureAnalystTables() {
+export async function ensureAnalystTables() {
   const p = await ensureTables();
   if (!tableReady) {
     tableReady = p.query(`

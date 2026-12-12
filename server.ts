@@ -23,6 +23,7 @@ import { registerCopywriterRoutes } from './server/copywriter.js';
 import { registerCreativeRoutes } from './server/creativeAgent.js';
 import { registerVideoStudioRoutes } from './server/videoStudio.js';
 import { registerGalleryRoutes } from './server/gallery.js';
+import { registerActivityRoutes } from './server/activity.js';
 import { registerPlannerRoutes } from './server/campaignPlanner.js';
 import { registerWeekReviewRoutes } from './server/weekReview.js';
 
@@ -88,6 +89,7 @@ export async function createApp({ serveFrontend }: { serveFrontend: boolean }) {
   registerCreativeRoutes(app);
   registerVideoStudioRoutes(app);
   registerGalleryRoutes(app);
+  registerActivityRoutes(app);
   registerPlannerRoutes(app);
   registerWeekReviewRoutes(app);
   // The business's brand - shared by the organic posts and the paid campaigns.

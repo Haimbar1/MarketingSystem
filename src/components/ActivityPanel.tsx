@@ -1,0 +1,121 @@
+// 📋 Everything done (or tried) in Meta, from every screen, in one list: what failed with "🔁 נסה שוב" first,
+// then every change with its state (בוצע / נכשל / בוטל) and "↩️ בטל" where it can be undone.
+// The same component in the analyst's "שינויים" tab and in a campaign's screen (filtered to it).
+import React, { useEffect, useState } from 'react';
+import { Loader2, RefreshCw } from 'lucide-react';
+
+const post = (url: string, body?: any) => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) }).then(r => r.json()).catch(() => ({ success: false, error: 'שגיאת רשת' }));
+const when = (s: string) => { try { return new Date(s).toLocaleString('he-IL', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Jerusalem' }); } catch { return ''; } };
+const errText = (e: any) => (/#613/.test(String(e)) ? 'מטא מרשה שינוי אחד למודעה כל 30 שניות - חכו חצי דקה ונסו שוב' : String(e || 'שגיאה'));
+const KIND_HE: Record<string, string> = { rec: '🧠 הצעת האנליסט', manual: '✋ שינוי ידני', planner: '🧭 תוכנית', creative: '🎨 קריאייטיב', copywriter: '✍️ קופירייטר' };
+const OBJ_HE: Record<string, string> = { campaign: 'קמפיין', adset: 'סט', ad: 'מודעה' };
+
+function describe(c: any, cur: string): string {
+  const b = c.before || {}, a = c.after || {};
+  if ('creative_id' in a) return 'הטקסט / המדיה של המודעה הוחלפו';
+  if (c.action === 'create_ad') return 'נוצרה מודעה חדשה (מושהית)';
+  if (c.action === 'create_campaign') return 'נוצר קמפיין חדש (מושהה)';
+  if (c.action === 'delete') return 'נמחק';
+  if ('status' in a) return `${b.status === 'ACTIVE' ? 'פעיל' : 'מושהה'} ← ${a.status === 'ACTIVE' ? 'פעיל' : a.status === 'ARCHIVED' ? 'הוסר' : 'מושהה'}`;
+  if ('daily_budget' in a) return `תקציב ${Math.round(b.daily_budget / 100)} ← ${Math.round(a.daily_budget / 100)} ${cur || ''} ליום`;
+  if ('age_min' in a) return `גיל ${b.age_min}–${b.age_max} ← ${a.age_min}–${a.age_max}`;
+  if ('value_rule_set_id' in a) return a.value_rule_set_id ? 'הפעלת כללי ערך' : 'הסרת כללי ערך';
+  if ('targeting' in a) return 'קהל / מיקומים שונו';
+  return '';
+}
+
+export default function ActivityPanel({ campaignId, currency = '', campaignName }: { campaignId?: string; currency?: string; campaignName?: (id: string) => string }) {
+  const [data, setData] = useState<{ changes: any[]; failures: any[] } | null>(null);
+  const [err, setErr] = useState('');
+  const [busy, setBusy] = useState('');
+  const [msg, setMsg] = useState<Record<string, string>>({});
+  const [filter, setFilter] = useState<'all' | 'failed' | 'done'>('all');
+  const load = async () => {
+    setErr('');
+    const d = await fetch(`/api/activity?days=30${campaignId ? `&campaignId=${campaignId}` : ''}`).then(r => r.json()).catch(() => null);
+    if (d?.success) setData({ changes: d.changes || [], failures: d.failures || [] }); else setErr(d?.error || 'שגיאת רשת');
+  };
+  useEffect(() => { load(); }, [campaignId]);
+
+  const retry = async (f: any) => {
+    setBusy(f.key); setMsg(m => ({ ...m, [f.key]: '' }));
+    const d = f.kind === 'rec' ? await post(`/api/analyst/reports/${f.reportId}/recommendations/${f.recId}/execute`, { params: null })
+      : f.kind === 'manual' ? await post(`/api/analyst/reports/${f.reportId}/manual`, { change: f.change })
+      : f.kind === 'planner' ? await post(`/api/agents/jobs/${f.jobId}/changes/${f.cid}/execute`, {})
+      : f.kind === 'creative' ? await post(`/api/agents/jobs/${f.jobId}/retry-failed`)
+      : await post(`/api/agents/jobs/${f.jobId}/retry-failed-texts`);
+    setBusy('');
+    setMsg(m => ({ ...m, [f.key]: d?.success ? '✅ בוצע' : `❌ ${errText(d?.error)}` }));
+    load();
+  };
+  const undo = async (c: any) => {
+    if (!window.confirm(`לבטל את השינוי "${c.title}"? הערך הקודם ייכתב חזרה במטא.`)) return;
+    setBusy(`u${c.id}`);
+    const d = await post(`/api/meta-ads/changes/${c.id}/undo`);
+    setBusy('');
+    if (!d?.success) window.alert(d?.error || 'הביטול נכשל');
+    load();
+  };
+
+  if (!data) return err ? <p className="text-sm text-red-700 bg-red-50 rounded-lg p-3">{err}</p> : <p className="text-sm text-gray-500 flex items-center gap-2"><Loader2 className="w-4 h-4 animate-spin" /> טוען את השינויים…</p>;
+  const shown = data.changes.filter(c => filter === 'all' || (filter === 'failed' ? c.status !== 'done' : c.status === 'done'));
+  return (
+    <div className="space-y-3 text-xs">
+      <div className="flex items-center justify-between gap-2">
+        <p className="text-gray-600">כל מה שבוצע או נוסה במטא ב-30 הימים האחרונים{campaignId ? ' בקמפיין הזה' : ', מכל המסכים'}.</p>
+        <button onClick={load} className="text-blue-700 hover:underline flex items-center gap-1 whitespace-nowrap"><RefreshCw className="w-3.5 h-3.5" /> רענן</button>
+      </div>
+
+      {data.failures.length > 0 && (
+        <div className="space-y-2">
+          <b className="text-sm text-red-800">❌ לא בוצעו - אפשר לנסות שוב ({data.failures.length})</b>
+          {data.failures.map(f => (
+            <div key={f.key} className="rounded-xl border border-red-200 bg-red-50 p-2.5 space-y-1">
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-gray-600">
+                <span className="bg-white rounded px-1.5 border">{KIND_HE[f.kind] || f.kind}</span>
+                {f.campaignId && campaignName && !campaignId && <span className="truncate">{campaignName(f.campaignId)}</span>}
+                {f.at && <span>{when(f.at)}</span>}
+              </div>
+              <div className="font-bold text-gray-800">{f.title}</div>
+              {f.what && <div className="text-gray-600">{f.what}</div>}
+              <div className="text-red-700">סיבה: {errText(f.error)}</div>
+              {msg[f.key] && <div className={msg[f.key].startsWith('✅') ? 'text-green-700 font-bold' : 'text-red-700 font-bold'}>{msg[f.key]}</div>}
+              <button onClick={() => retry(f)} disabled={!!busy} className="bg-amber-600 hover:bg-amber-700 text-white font-bold rounded-lg px-3 py-1.5 disabled:opacity-50 flex items-center gap-1">
+                {busy === f.key && <Loader2 className="w-3.5 h-3.5 animate-spin" />}🔁 נסה שוב
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+
+      <div className="space-y-2">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <b className="text-sm text-gray-800 ml-1">📜 כל השינויים ({data.changes.length})</b>
+          {([['all', 'הכל'], ['done', '✅ בוצעו'], ['failed', '❌ נכשלו']] as const).map(([id, l]) => (
+            <button key={id} onClick={() => setFilter(id)} className={`rounded-full px-2.5 py-0.5 border ${filter === id ? 'bg-gray-800 text-white border-gray-800' : 'bg-white border-gray-300 text-gray-700'}`}>{l}</button>
+          ))}
+        </div>
+        {!shown.length && <p className="text-gray-500">אין שינויים להצגה.</p>}
+        {shown.map(c => {
+          const ok = c.status === 'done';
+          const canUndo = ok && !c.undone_at && !c.undo_of && c.action !== 'delete';
+          return (
+            <div key={c.id} className={`rounded-lg border p-2 space-y-0.5 ${c.undone_at ? 'opacity-60 border-gray-200' : ok ? 'border-green-200 bg-green-50/50' : 'border-red-200 bg-red-50/50'}`}>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className={`font-bold rounded px-1.5 ${c.undone_at ? 'bg-gray-200 text-gray-700' : ok ? 'bg-green-100 text-green-800' : 'bg-red-100 text-red-700'}`}>{c.undone_at ? '↩️ בוטל' : c.undo_of ? '↩️ ביטול' : ok ? '✅ בוצע' : '❌ נכשל'}</span>
+                <span className="font-bold text-gray-800">{c.title}</span>
+              </div>
+              <div className="text-gray-600">{OBJ_HE[c.object_type] || c.object_type}: {c.object_name || c.object_id}{describe(c, currency) ? ` · ${describe(c, currency)}` : ''}{!campaignId && campaignName && c.campaign_id ? ` · ${campaignName(c.campaign_id)}` : ''}</div>
+              {!ok && c.error && <div className="text-red-700">{errText(c.error)}</div>}
+              <div className="flex flex-wrap items-center gap-2 text-gray-500">
+                <span>{when(c.done_at)} · {c.done_by}</span>
+                {c.undone_at && <span>· בוטל {when(c.undone_at)}</span>}
+                {canUndo && <button onClick={() => undo(c)} disabled={!!busy} className="text-blue-700 hover:underline disabled:opacity-50">{busy === `u${c.id}` ? 'מבטל…' : '↩️ בטל'}</button>}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}

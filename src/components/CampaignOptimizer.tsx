@@ -2,6 +2,7 @@
 // suggests changes, the person ticks what to do, confirms, and only then it's executed at Meta.
 // Every change is listed below with "↩ בטל". Server: server/campaignOptimizer.ts.
 import React, { useEffect, useState } from 'react';
+import ActivityPanel from './ActivityPanel';
 import { ArrowRight, Loader2, RefreshCw, CheckCircle2, AlertTriangle, Undo2, Pause, Play, Pencil } from 'lucide-react';
 import WeeklyTrend, { Week } from './WeeklyTrend';
 import TrendWithWeekPick from './WeekPick';
@@ -213,7 +214,8 @@ function EditBox({ label, children, onSave, onCancel, busy }: { label: string; c
 
 const fmtWhen = (iso: string) => new Date(iso).toLocaleString('he-IL', { weekday: 'long', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
 
-export default function CampaignOptimizer({ campaign, onBack }: { campaign: { id: string; name: string }; onBack: () => void }) {
+export default function CampaignOptimizer({ campaign, onBack, onOpenAnalyst }: { campaign: { id: string; name: string }; onBack: () => void; onOpenAnalyst?: (tab: 'recs' | 'changes') => void }) {
+  const [actKey, setActKey] = useState(0);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [optId, setOptId] = useState<number | null>(null);
@@ -276,7 +278,7 @@ export default function CampaignOptimizer({ campaign, onBack }: { campaign: { id
   const analyze = async () => {
     setLoading(true); setError(''); setResults({}); setPicked({}); setConfirming(false);
     try {
-      const d = await fetch(`/api/meta-ads/campaigns/${campaign.id}/analyze`, { method: 'POST' }).then(r => r.json());
+      const d = await fetch(`/api/meta-ads/campaigns/${campaign.id}/analyze?noAi=1`, { method: 'POST' }).then(r => r.json());
       if (!d?.success) { setError(d?.error || 'הניתוח נכשל'); return; }
       show(d, new Date().toISOString());
       setCanExecute(!!d.canExecute);
@@ -312,7 +314,7 @@ export default function CampaignOptimizer({ campaign, onBack }: { campaign: { id
       const map: Record<string, any> = {};
       (d.results || []).forEach((r: any) => { map[r.suggestionId] = r; });
       setResults(map); setPicked({}); setConfirming(false);
-      loadChanges();
+      loadChanges(); setActKey(k => k + 1);
     } catch (e: any) {
       setError(e?.message || 'שגיאת רשת');
     } finally {
@@ -338,7 +340,7 @@ export default function CampaignOptimizer({ campaign, onBack }: { campaign: { id
     setBusy(true); setNotice(null);
     const d = await manualChange(campaign.id, action, targetId, params, title);
     setBusy(false);
-    if (d.success) { patch?.(); setEdit(null); setNotice({ ok: true, text: `✓ בוצע: ${title}${d.note ? ` (${d.note})` : ''}` }); loadChanges(); }
+    if (d.success) { patch?.(); setEdit(null); setNotice({ ok: true, text: `✓ בוצע: ${title}${d.note ? ` (${d.note})` : ''}` }); loadChanges(); setActKey(k => k + 1); }
     else setNotice({ ok: false, text: d.error || 'השינוי נכשל' });
   };
   const patchAdset = (id: string, p: any) => setAnalysis(a => (a ? { ...a, adsets: a.adsets.map(s => (s.id === id ? { ...s, ...p } : s)) } : a));
@@ -355,7 +357,7 @@ export default function CampaignOptimizer({ campaign, onBack }: { campaign: { id
         <div className="flex items-center gap-2 text-xs text-gray-500">
           {asOf && !loading && <span>נכון ל{fmtWhen(asOf)}</span>}
           <button onClick={analyze} disabled={loading} className="inline-flex items-center gap-1 border border-gray-300 rounded-lg px-2 py-1 text-gray-700 hover:bg-white disabled:opacity-50">
-            {loading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />} רענן ניתוח
+            {loading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />} רענן נתונים
           </button>
         </div>
       </div>
@@ -366,17 +368,17 @@ export default function CampaignOptimizer({ campaign, onBack }: { campaign: { id
             <h3 className="font-bold text-gray-800">🔧 {campaign.name}</h3>
             {ownCampaign && <button onClick={() => removeObj('campaign', String(campaign.id), campaign.name)} className="text-xs text-red-700 border border-red-200 bg-red-50 rounded-lg px-2 py-1 hover:bg-red-100">🗑️ מחק קמפיין</button>}
           </div>
-          <p className="text-xs text-gray-500">ניתוח והצעות לשיפור · שום דבר לא משתנה במטא בלי האישור שלך</p>
+          <p className="text-xs text-gray-500">הנתונים, הסטים והמודעות · שינוי ידני · שום דבר לא משתנה במטא בלי האישור שלך</p>
         </div>
-        {loading && <p className="text-sm text-gray-500 flex items-center gap-2"><Loader2 className="w-4 h-4 animate-spin" /> קורא את הקמפיין מ-Meta ומנתח… (עד דקה)</p>}
+        {loading && <p className="text-sm text-gray-500 flex items-center gap-2"><Loader2 className="w-4 h-4 animate-spin" /> קורא את הקמפיין מ-Meta ומה-CRM… (בלי AI)</p>}
         {error && <p className="text-sm text-red-700 bg-red-50 rounded-lg p-3">{error}</p>}
         {notice && <p className={`text-xs rounded-lg p-2 ${notice.ok ? 'bg-green-50 text-green-800' : 'bg-red-50 text-red-700'}`}>{notice.text}</p>}
 
         {analysis && !loading && (
           <>
             <div className="space-y-2">
-              <span className={`inline-block text-xs font-bold px-2 py-0.5 rounded ${HEALTH[analysis.health]?.[1]}`}>{HEALTH[analysis.health]?.[0]}</span>
-              <p className="text-sm text-gray-800">{analysis.summary}</p>
+              {analysis.summary ? <><span className={`inline-block text-xs font-bold px-2 py-0.5 rounded ${HEALTH[analysis.health]?.[1]}`}>{HEALTH[analysis.health]?.[0]}</span>
+              <p className="text-sm text-gray-800">{analysis.summary}</p></> : null}
               <SummaryTable a={analysis} />
               {!analysis.crmPeriods && (
                 <p className="text-[11px] text-gray-500">אין נתוני CRM לקמפיין הזה (אין CRM לעסק) - הניתוח לפי נתוני מטא בלבד.</p>
@@ -388,75 +390,13 @@ export default function CampaignOptimizer({ campaign, onBack }: { campaign: { id
             </div>
 
             {analysis.crmWeeks?.length ? <TrendWithWeekPick weeks={analysis.crmWeeks} onPick={w => setWeekRun({ since: w.since, until: w.until, weeks: analysis.crmWeeks })} /> : null}
-            {analysis.audience ? <AudienceView audience={analysis.audience} currency={cur} rate={rate} /> : <p className="text-[11px] text-gray-500">גיל, מגדר ומיקום יופיעו אחרי "רענן ניתוח".</p>}
+            {analysis.audience ? <AudienceView audience={analysis.audience} currency={cur} rate={rate} /> : <p className="text-[11px] text-gray-500">גיל, מגדר ומיקום יופיעו אחרי "רענן נתונים".</p>}
 
-            {/* the suggestions */}
-            <div className="space-y-2">
-              <h4 className="font-bold text-sm text-gray-800">ההצעות ({suggestions.length})</h4>
-              {stale && suggestions.some(s => s.executable) && (
-                <p className="text-xs text-amber-800 bg-amber-50 rounded-lg p-2">הניתוח מלפני יותר מיום - כדי לבצע הצעות, לחצו "רענן ניתוח" (שינויים ידניים בסטים למטה אפשר לעשות תמיד).</p>
-              )}
-              {suggestions.length === 0 && <p className="text-sm text-gray-500">אין הצעות לשינוי כרגע.</p>}
-              {suggestions.map(s => {
-                const res = results[s.id];
-                return (
-                  <label key={s.id} className={`block border rounded-xl p-3 ${picked[s.id] ? 'border-blue-400 bg-blue-50/40' : 'border-gray-200'} ${s.executable ? 'cursor-pointer' : ''}`}>
-                    <div className="flex items-start gap-2">
-                      {s.executable && canExecute && !stale && !res?.ok ? (
-                        <input type="checkbox" className="mt-1" checked={!!picked[s.id]} onChange={e => setPicked(p => ({ ...p, [s.id]: e.target.checked }))} />
-                      ) : <span className="w-4" />}
-                      <div className="min-w-0 flex-1 space-y-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="font-bold text-sm text-gray-800">{s.title}</span>
-                          <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-gray-100 text-gray-700">{ACTION_HE[s.action] || s.action}</span>
-                          <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${RISK[s.risk]?.[1]}`}>{RISK[s.risk]?.[0]}</span>
-                        </div>
-                        {s.targetName && <p className="text-xs text-gray-600">על: {s.targetName}{s.executable ? ` · ${describeChange(s.before, s.after, cur)}` : ''}</p>}
-                        <p className="text-xs text-gray-700">{s.why}</p>
-                        {s.expected && <p className="text-xs text-gray-500">צפוי: {s.expected}</p>}
-                        {s.note && <p className="text-[11px] text-amber-700">{s.note}</p>}
-                        {s.executable && s.params?.dailyBudget != null && picked[s.id] && (
-                          <div className="flex items-center gap-2 text-xs" onClick={e => e.preventDefault()}>
-                            <span>תקציב יומי חדש:</span>
-                            <input type="number" min={0} step="0.5" value={budgets[s.id] ?? ''} onChange={e => setBudgets(b => ({ ...b, [s.id]: e.target.value }))}
-                              className="w-24 border border-gray-300 rounded px-2 py-1" />
-                            <span>{curName(cur)}{cur !== 'ILS' && rate && budgets[s.id] ? ` (≈₪${Math.round(Number(budgets[s.id]) * rate).toLocaleString('he-IL')})` : ''}</span>
-                          </div>
-                        )}
-                        {res && (
-                          <p className={`text-xs font-bold flex items-center gap-1 ${res.ok ? 'text-green-700' : 'text-red-700'}`}>
-                            {res.ok ? <><CheckCircle2 className="w-3.5 h-3.5" /> בוצע במטא</> : <><AlertTriangle className="w-3.5 h-3.5" /> {res.error}</>}
-                          </p>
-                        )}
-                      </div>
-                    </div>
-                  </label>
-                );
-              })}
-              {!canExecute && suggestions.some(s => s.executable) && (
-                <p className="text-xs text-amber-800 bg-amber-50 rounded-lg p-2">כדי לבצע שינויים מכאן צריך מסד נתונים (DATABASE_URL ב-Vercel של מערכת השיווק).</p>
-              )}
-            </div>
-
-            {canExecute && chosen.length > 0 && !confirming && (
-              <button onClick={() => setConfirming(true)} className="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-xl py-2.5">
-                ✅ לאשר ולבצע {chosen.length} שינויים
-              </button>
-            )}
-            {confirming && (
-              <div className="border-2 border-blue-400 rounded-xl p-3 space-y-2 bg-blue-50">
-                <p className="font-bold text-sm text-gray-800">לבצע עכשיו בקמפיין החי?</p>
-                <ul className="text-xs text-gray-700 list-disc pr-5 space-y-0.5">
-                  {chosen.map(s => (
-                    <li key={s.id}>{s.title} - {s.targetName}{s.params?.dailyBudget != null ? ` (${withIls(Number(budgets[s.id]), cur)} ליום)` : ` (${describeChange(s.before, s.after, cur)})`}</li>
-                  ))}
-                </ul>
-                <div className="flex gap-2">
-                  <button onClick={execute} disabled={executing} className="flex-1 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-lg py-2 disabled:opacity-60">
-                    {executing ? 'מבצע…' : 'כן, לבצע'}
-                  </button>
-                  <button onClick={() => setConfirming(false)} disabled={executing} className="flex-1 bg-white border border-gray-300 rounded-lg py-2 font-bold text-gray-700">ביטול</button>
-                </div>
+            {/* suggestions and every change live in the analyst - one place (Haim, 2026-12-12) */}
+            {onOpenAnalyst && (
+              <div className="grid grid-cols-2 gap-2">
+                <button onClick={() => onOpenAnalyst('recs')} className="bg-[#075E54] hover:bg-[#064d45] text-white font-bold rounded-xl py-2.5 text-sm">💡 הצעות לשיפור לקמפיין</button>
+                <button onClick={() => onOpenAnalyst('changes')} className="bg-white border-2 border-[#075E54] text-[#075E54] font-bold rounded-xl py-2.5 text-sm hover:bg-green-50">📋 מה בוצע ומה נכשל</button>
               </div>
             )}
 
@@ -565,28 +505,10 @@ export default function CampaignOptimizer({ campaign, onBack }: { campaign: { id
           </>
         )}
 
-        {changes.length > 0 && (
-          <div className="space-y-1.5 pt-2 border-t border-gray-100">
-            <h4 className="font-bold text-sm text-gray-800">שינויים שבוצעו בקמפיין</h4>
-            {changes.map(c => (
-              <div key={c.id} className="flex items-start gap-2 text-xs bg-gray-50 rounded-lg p-2">
-                <div className="min-w-0 flex-1">
-                  <div className="font-bold text-gray-800">{c.title} <span className="font-normal text-gray-500">· {c.object_name}</span></div>
-                  <div className="text-gray-600">
-                    {describeChange(c.before, c.after, cur)} · {new Date(c.done_at).toLocaleString('he-IL')} · {c.done_by}
-                    {c.status === 'failed' && <span className="text-red-700"> · נכשל: {c.error}</span>}
-                    {c.undone_at && <span className="text-gray-500"> · בוטל</span>}
-                  </div>
-                </div>
-                {c.status === 'done' && !c.undone_at && !c.undo_of && c.action !== 'delete' && (
-                  <button onClick={() => undo(c)} disabled={undoing === c.id} className="shrink-0 flex items-center gap-1 text-gray-700 border border-gray-300 rounded-lg px-2 py-1 hover:bg-white disabled:opacity-50">
-                    <Undo2 className="w-3.5 h-3.5" /> בטל
-                  </button>
-                )}
-              </div>
-            ))}
-          </div>
-        )}
+        <div className="pt-3 border-t border-gray-100 space-y-2">
+          <h4 className="font-bold text-sm text-gray-800">📋 מה בוצע בקמפיין (ומה נכשל)</h4>
+          <ActivityPanel key={actKey} campaignId={String(campaign.id)} currency={cur} />
+        </div>
       </div>
     </div>
   );

@@ -288,16 +288,18 @@ export function registerCopywriterRoutes(app: express.Express) {
       const mode = req.body?.mode === 'replace' ? 'replace' : 'new_ad';
       const curById = new Map<string, any>((claim.input?.current || []).map((a: any) => [String(a.adId), a]));
       const results: any[] = [];
+      const sent: Record<string, any> = {};
       for (const raw of (Array.isArray(req.body?.ads) ? req.body.ads : []).slice(0, MAX_ADS)) {
         const cur = curById.get(String(raw?.adId));
         if (!cur) continue; // only the ads this job was written for
         const c = clean(raw, cur);
+        sent[cur.adId] = raw;
         const wa = c.wa ? { waPrefill: c.wa.prefill, waWelcome: c.wa.welcome, waQuickReplies: c.wa.quick } : null;
         const r = await editAdsTexts(p, creds, String(claim.campaign_id), [cur.adId], mode, { bodies: c.bodies, titles: c.titles, descriptions: c.descriptions }, wa, '✍️');
         results.push(...r);
       }
       const ok = results.some(r => r.ok);
-      const result = { mode, results };
+      const result = { mode, results, sent };
       await p.query(`UPDATE mk_agent_jobs SET status = $2, applied_by = $3, applied_at = now(), result = $4::jsonb WHERE id = $1`, [claim.id, ok ? 'applied' : 'draft', who(), JSON.stringify(result)]);
       if (ok) await markRec(p, claim.report_id ? Number(claim.report_id) : null, claim.rec_id, Number(claim.id));
       res.json({ success: ok, results, mode, error: ok ? undefined : results.map(r => r.error).filter(Boolean).join(' · ') || 'לא נבחרו מודעות' });
@@ -305,4 +307,32 @@ export function registerCopywriterRoutes(app: express.Express) {
       res.json({ success: false, error: e?.message || 'שגיאה' });
     }
   });
+  // 🔁 the ads whose texts didn't go in, again (the texts the person approved, else the agent's)
+  app.post('/api/agents/jobs/:id/retry-failed-texts', async (req, res) => {
+    if (!db()) return res.json({ success: false, error: 'צריך מסד נתונים' });
+    try {
+      const p = await ensureJobs();
+      const creds = await adsCredsForCurrentBusiness();
+      if (!creds) return res.json({ success: false, error: 'חסר טוקן פרסום של פייסבוק בפורטל' });
+      const claim = (await p.query(`UPDATE mk_agent_jobs SET status = 'applying' WHERE id = $1 AND tenant_id = $2 AND agent = 'copywriter' AND status = 'applied' RETURNING *`, [Number(req.params.id), currentTenant()])).rows[0];
+      if (!claim) return res.json({ success: false, error: 'המשימה לא במצב שאפשר לנסות שוב' });
+      const prev: any[] = claim.result?.results || [];
+      const mode = claim.result?.mode === 'replace' ? 'replace' : 'new_ad';
+      const curById = new Map<string, any>((claim.input?.current || []).map((a: any) => [String(a.adId), a]));
+      const outById = new Map<string, any>((claim.output?.ads || []).map((a: any) => [String(a.adId), a]));
+      const again: any[] = [];
+      for (const f of prev.filter(r => !r.ok)) {
+        const cur = curById.get(String(f.adId));
+        const raw = claim.result?.sent?.[String(f.adId)] || outById.get(String(f.adId));
+        if (!cur || !raw) { again.push({ ...f, error: 'הטקסטים של המודעה לא נמצאו' }); continue; }
+        const c = clean(raw, cur);
+        const wa = c.wa ? { waPrefill: c.wa.prefill, waWelcome: c.wa.welcome, waQuickReplies: c.wa.quick } : null;
+        again.push(...await editAdsTexts(p, creds, String(claim.campaign_id), [cur.adId], mode, { bodies: c.bodies, titles: c.titles, descriptions: c.descriptions }, wa, '✍️'));
+      }
+      const results = [...prev.filter(r => r.ok), ...again];
+      await p.query(`UPDATE mk_agent_jobs SET status = 'applied', result = $2::jsonb WHERE id = $1`, [claim.id, JSON.stringify({ ...(claim.result || {}), results })]);
+      res.json({ success: again.some(r => r.ok), results, error: again.some(r => r.ok) ? undefined : again.map(r => r.error).filter(Boolean)[0] || 'אין מה לנסות שוב' });
+    } catch (e: any) { res.json({ success: false, error: e?.message || 'שגיאה' }); }
+  });
+
 }

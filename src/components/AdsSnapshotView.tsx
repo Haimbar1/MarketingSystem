@@ -187,7 +187,7 @@ export default function AdsSnapshotView() {
   const [open, setOpen] = useState<Record<string, boolean>>({});
   const [optimizeFor, setOptimizeFor] = useState<{ id: string; name: string } | null>(null);
   const [building, setBuilding] = useState<boolean | number>(false);
-  const [analyst, setAnalyst] = useState(false);
+  const [analyst, setAnalyst] = useState<false | { tab?: 'recs' | 'changes'; focus?: { id: string; name: string } }>(false);
   const [approversOpen, setApproversOpen] = useState(false);
   const [ownCampaigns, setOwnCampaigns] = useState<string[]>([]);
   useEffect(() => { fetch('/api/meta-ads/deletable').then(r => r.json()).then(d => { if (d?.success) setOwnCampaigns(d.campaigns || []); }).catch(() => {}); }, [snap]);
@@ -246,8 +246,8 @@ export default function AdsSnapshotView() {
   const toggle = (id: string) => setOpen(o => ({ ...o, [id]: !o[id] }));
 
   // the campaign's analysis opens in the page, in place of the list (Haim, 2026-11-19 - not a pop-up)
-  if (optimizeFor) return <CampaignOptimizer campaign={optimizeFor} onBack={() => setOptimizeFor(null)} />;
-  if (analyst) return <AnalystView onBack={() => setAnalyst(false)} onOpenCampaign={c => { setAnalyst(false); setOptimizeFor(c); }} onOpenDraft={id => { setAnalyst(false); setBuilding(id); }} />;
+  if (optimizeFor) return <CampaignOptimizer campaign={optimizeFor} onBack={() => setOptimizeFor(null)} onOpenAnalyst={tab => { const c = optimizeFor; setOptimizeFor(null); setAnalyst({ tab, focus: c }); }} />;
+  if (analyst) return <AnalystView initialTab={analyst.tab} focusCampaign={analyst.focus || null} onBack={() => setAnalyst(false)} onOpenCampaign={c => { setAnalyst(false); setOptimizeFor(c); }} onOpenDraft={id => { setAnalyst(false); setBuilding(id); }} />;
   if (building) return <NewCampaignBuilder openDraftId={typeof building === 'number' ? building : null} onBack={() => { setBuilding(false); load(); }} />;
 
   return (
@@ -263,7 +263,7 @@ export default function AdsSnapshotView() {
           </div>
           <div className="flex flex-wrap items-center justify-end gap-1">
             <button onClick={() => setApproversOpen(o => !o)} className="bg-green-600 hover:bg-green-700 text-white text-xs font-bold rounded-lg px-3 py-2 whitespace-nowrap">📲 מורשים בוואטסאפ</button>
-            <button onClick={() => setAnalyst(true)} className="bg-[#075E54] hover:bg-[#064d45] text-white text-xs font-bold rounded-lg px-3 py-2 whitespace-nowrap">🧠 האנליסט</button>
+            <button onClick={() => setAnalyst({})} className="bg-[#075E54] hover:bg-[#064d45] text-white text-xs font-bold rounded-lg px-3 py-2 whitespace-nowrap">🧠 האנליסט</button>
             <button onClick={() => setBuilding(true)} className="bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold rounded-lg px-3 py-2 whitespace-nowrap">✨ קמפיין חדש מהוראה</button>
             <button onClick={load} disabled={loading} title="קרא שוב" className="p-2 rounded-lg hover:bg-gray-100 text-gray-600 disabled:opacity-50">
               {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <RefreshCw className="w-4 h-4" />}
@@ -323,7 +323,7 @@ export default function AdsSnapshotView() {
                     <div className="px-3 pb-2 -mt-1">
                       <button onClick={() => setOptimizeFor({ id: String(c.id), name: c.name })}
                         className="text-xs font-bold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg px-3 py-1.5">
-                        🔧 ניתוח והצעות לשיפור
+                        📊 נתונים, סטים ומודעות
                       </button>
                       {ownCampaigns.includes(String(c.id)) && (
                         <button onClick={() => deleteCampaign(c)} className="mr-1 text-xs text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 rounded-lg px-3 py-1.5">🗑️ מחק</button>

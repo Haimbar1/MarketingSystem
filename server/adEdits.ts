@@ -178,9 +178,16 @@ export async function editAdsetsTargeting(p: any, creds: { token: string; accoun
         if (genders === 'female') t.genders = [2]; else if (genders === 'male') t.genders = [1]; else if (genders === 'all') delete t.genders;
         // Advantage+ audience (Haim, 2026-12-12 — "cancel the expansion" was advice only): off = Meta keeps to the
         // set's age / audience; Meta refuses age_range (its suggested age) without it. On needs a minimum age ≤ 25.
-        if (opts.advantageAudience === false) { t.targeting_automation = { ...(t.targeting_automation || {}), advantage_audience: 0 }; delete t.age_range; }
+        // The age the person sees is kept across the switch: off = the suggestion (age_range) becomes the hard
+        // age_min / age_max; on = the hard age becomes the suggestion and the limits open (min ≤ 25, max 65).
+        if (opts.advantageAudience === false) {
+          if (Array.isArray(t.age_range) && t.age_range.length === 2) { t.age_min = Number(t.age_range[0]) || 18; t.age_max = Number(t.age_range[1]) || 65; }
+          t.targeting_automation = { ...(t.targeting_automation || {}), advantage_audience: 0 }; delete t.age_range;
+        }
         if (opts.advantageAudience === true) {
-          if ((Number(t.age_min) || 18) > 25) { results.push({ id, name, ok: false, error: `עם הרחבת Advantage+ גיל המינימום חייב להיות עד 25 (עכשיו ${t.age_min})` }); continue; }
+          const min = Number(t.age_min) || 18, max = Number(t.age_max) || 65;
+          if (min > 25 || max < 65) t.age_range = [min, max];
+          t.age_min = Math.min(min, 25); t.age_max = 65;
           t.targeting_automation = { ...(t.targeting_automation || {}), advantage_audience: 1 };
         }
         // remove Audience Network: automatic placements (no list) become every platform but it

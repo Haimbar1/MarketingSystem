@@ -4,6 +4,7 @@
 // A recommendation with a direct change (budget, age, gender, places, pause…) is carried out by "✅ בצע עכשיו"
 // after a confirm; the rest go to their agent. The manual tab (ManualChangePanel) asks the analyst's opinion first.
 import React, { useEffect, useState } from 'react';
+import ActivityPanel from './ActivityPanel';
 import { Loader2, RefreshCw, ChevronDown, ChevronLeft } from 'lucide-react';
 import WeeklyTrend from './WeeklyTrend';
 import TrendWithWeekPick from './WeekPick';
@@ -103,14 +104,16 @@ function AdCard({ a, cur }: { a: any; cur: string }) {
   );
 }
 
-export default function AnalystView({ onBack, onOpenCampaign, onOpenDraft }: { onBack: () => void; onOpenCampaign: (c: { id: string; name: string }) => void; onOpenDraft?: (id: number) => void }) {
+export default function AnalystView({ onBack, onOpenCampaign, onOpenDraft, initialTab, focusCampaign }: { onBack: () => void; onOpenCampaign: (c: { id: string; name: string }) => void; onOpenDraft?: (id: number) => void; initialTab?: 'status' | 'recs' | 'changes' | 'manual' | 'details'; focusCampaign?: { id: string; name: string } | null }) {
   const [rep, setRep] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [openCamp, setOpenCamp] = useState<Record<string, boolean>>({});
   const [showDone, setShowDone] = useState(false);
-  const [tab, setTab] = useState<'status' | 'recs' | 'manual' | 'details'>('status');
+  const [tab, setTab] = useState<'status' | 'recs' | 'changes' | 'manual' | 'details'>(initialTab || 'status');
+  const [focus, setFocus] = useState<{ id: string; name: string } | null>(focusCampaign || null);
+  const [failCount, setFailCount] = useState(0);
   const [recFilter, setRecFilter] = useState<'all' | 'impact' | 'safe' | 'direct'>('all');
   const [edit, setEdit] = useState<Record<string, any>>({});
   const [execMsg, setExecMsg] = useState<Record<string, string>>({});
@@ -145,8 +148,11 @@ export default function AnalystView({ onBack, onOpenCampaign, onOpenDraft }: { o
     if (!d?.success) { setError(d?.error || 'שגיאה'); return; }
     if (d.report?.status === 'done') setRep(d.report);
     // a newer analysis not finished yet (the morning run, or a run that was cut off) — go on with it
+    // an unfinished newer analysis is NOT continued by itself (Haim, 2026-12-12 — "every time I open the page
+    // an analysis runs, takes time and credits"): only on "↻ המשך את הניתוח" / "נתח עכשיו"
     const next = d.pending?.id || (d.report && d.report.status !== 'done' ? d.report.id : null);
-    if (next) { setPending({ id: next }); setBusy('ממשיך את הניתוח החדש…'); resume(next); }
+    if (next) setPending({ id: next });
+    fetch('/api/activity?days=30').then(r => r.json()).then(a => setFailCount(a?.failures?.length || 0)).catch(() => {});
   };
   useEffect(() => { load(); }, []);
 
@@ -170,7 +176,7 @@ export default function AnalystView({ onBack, onOpenCampaign, onOpenDraft }: { o
   const runAgent = (agent: string, start: any) => setAgentRun({ agent, start });
   const LIVE = ['ACTIVE', 'IN_PROCESS', 'WITH_ISSUES'];
   const pausedCount = (rep?.campaigns || []).filter((c: any) => !LIVE.includes(c.status)).length;
-  const visible = (rep?.campaigns || []).filter((c: any) => showPaused || LIVE.includes(c.status));
+  const visible = (rep?.campaigns || []).filter((c: any) => (focus ? c.id === focus.id : showPaused || LIVE.includes(c.status)));
   const visibleIds = new Set(visible.map((c: any) => c.id));
   const allRecs = (rep?.recommendations || []).filter((r: any) => !r.campaignId || visibleIds.has(r.campaignId));
   const openRecs = allRecs.filter((r: any) => r.status === 'open' || r.status === 'queued');
@@ -229,17 +235,29 @@ export default function AnalystView({ onBack, onOpenCampaign, onOpenDraft }: { o
           <div className="flex gap-2">
             <Tab id="status" n={1} label="מצב" />
             <Tab id="recs" n={2} label="הצעות" count={openRecs.length} />
-            <Tab id="manual" n={3} label="שינוי ידני" />
-            <Tab id="details" n={4} label="פרטים" />
+            <Tab id="changes" n={3} label="שינויים" count={failCount} />
+            <Tab id="manual" n={4} label="ידני" />
+            <Tab id="details" n={5} label="פרטים" />
           </div>
         )}
       </div>
 
       <div className="p-4 space-y-4">
-        {rep?.report && (pausedCount > 0 || pending) && (
+        {focus && (
+          <div className="flex items-center justify-between gap-2 text-xs bg-sky-50 border border-sky-200 rounded-lg p-2">
+            <span>מוצג רק הקמפיין <b>{focus.name}</b></span>
+            <button onClick={() => setFocus(null)} className="text-blue-700 hover:underline whitespace-nowrap">הצג את כל הקמפיינים</button>
+          </div>
+        )}
+        {pending && !busy && (
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs bg-amber-50 border border-amber-200 rounded-lg p-2">
+            <span>יש ניתוח חדש שלא הסתיים{rep ? ' - מוצג הניתוח האחרון שהסתיים' : ''}. ממשיכים רק כשלוחצים.</span>
+            <button onClick={() => { setBusy('ממשיך את הניתוח…'); resume(pending.id); }} className="text-sky-700 font-bold hover:underline whitespace-nowrap">↻ המשך את הניתוח</button>
+          </div>
+        )}
+        {rep?.report && pausedCount > 0 && !focus && (
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
             {pausedCount > 0 ? <label className="flex items-center gap-1 text-gray-600"><input type="checkbox" checked={showPaused} onChange={e => setShowPaused(e.target.checked)} /> להציג גם קמפיינים מושהים ({pausedCount})</label> : <span />}
-            {pending && !busy && <button onClick={() => { setBusy('ממשיך את הניתוח…'); resume(pending.id); }} className="text-sky-700 font-bold hover:underline">↻ המשך את הניתוח</button>}
           </div>
         )}
         {loading && <p className="text-sm text-gray-500 flex items-center gap-2"><Loader2 className="w-4 h-4 animate-spin" /> טוען…</p>}
@@ -298,6 +316,9 @@ export default function AnalystView({ onBack, onOpenCampaign, onOpenDraft }: { o
             )}
           </>
         )}
+
+        {/* ---------- 3. every change, done or failed, with retry ---------- */}
+        {tab === 'changes' && <ActivityPanel campaignId={focus?.id} currency={cur} campaignName={campName} />}
 
         {/* ---------- 2. recommendations ---------- */}
         {rep?.report && tab === 'recs' && (
