@@ -20,14 +20,22 @@ export default function PlannerPanel({ start, onBack, onOpenCampaign, onOpenDraf
   const [edits, setEdits] = useState<Record<string, string>>({});
   const [buildFor, setBuildFor] = useState('');
 
+  // a week check: read Meta first, then the AI — two requests, each inside the 60s limit
+  const thinkWeek = async (id: number) => {
+    setBusy('מנתח מה עשה את השבוע הזה טוב ומכין את השינויים לחזרה…'); setError('');
+    const d = await post(`/api/analyst/week-review/${id}/think`);
+    if (d?.success) setJob(d.job); else setError(`${d?.error === 'שגיאת רשת' ? 'החיבור נקטע' : d?.error || 'שגיאה'} — הנתונים נשמרו, אפשר לנסות שוב.`);
+    setBusy('');
+  };
   useEffect(() => {
     (async () => {
-      setBusy(start.weekReview ? 'קורא את השבוע שבחרתם במטא, מה רץ אז ומה השתנה מאז (יומן הפעילות של החשבון), ומשווה להיום…' : 'סוכן התכנון קורא את הניתוח, הקהלים והתוצאות ומכין תוכנית…');
+      setBusy(start.weekReview ? 'קורא ממטא את השבוע שבחרתם, מה רץ אז ומה השתנה מאז (יומן הפעילות של החשבון)…' : 'סוכן התכנון קורא את הניתוח, הקהלים והתוצאות ומכין תוכנית…');
       const d = start.jobId ? await fetch(`/api/agents/jobs/${start.jobId}`).then(r => r.json()).catch(() => null)
         : start.weekReview ? await post('/api/analyst/week-review', start.weekReview)
         : await post('/api/agents/planner/start', start);
-      if (d?.success) setJob(d.job); else setError(d?.error || 'שגיאה');
-      setBusy('');
+      if (!d?.success) { setError(d?.error === 'שגיאת רשת' ? 'החיבור נקטע - נסו שוב' : d?.error || 'שגיאה'); setBusy(''); return; }
+      setJob(d.job); setBusy('');
+      if (d.job?.input?.weekReview && !d.job.output) await thinkWeek(d.job.id);
     })();
   }, []);
 
@@ -67,6 +75,7 @@ export default function PlannerPanel({ start, onBack, onOpenCampaign, onOpenDraf
       <div className="p-4 space-y-4">
         {busy && <p className="text-sm text-gray-600 bg-gray-50 rounded-lg p-3 flex items-center gap-2"><Loader2 className="w-4 h-4 animate-spin" /> {busy}</p>}
         {error && <p className="text-sm text-red-700 bg-red-50 rounded-lg p-3">{error}</p>}
+        {!busy && job?.input?.weekReview && !job.output && <button onClick={() => thinkWeek(job.id)} className="w-full bg-sky-600 hover:bg-sky-700 text-white font-bold rounded-lg py-2 text-sm">↻ לנסות שוב את הניתוח</button>}
         {job?.analyst && (
           <div className="text-xs bg-sky-50 border border-sky-200 rounded-lg p-2 space-y-1">
             <b>ההצעה של האנליסט:</b> {job.analyst.title}

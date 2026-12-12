@@ -80,6 +80,12 @@ function adRows(rows: any[]) {
     .filter(r => r.spend > 0).sort((a, b) => b.spend - a.spend).slice(0, 40);
 }
 
+// a slow read must not take the whole request with it: give up on it and go on without
+const within = <T,>(pr: Promise<T>, ms: number, fallback: T) => Promise.race([pr.catch(() => fallback), new Promise<T>(r => setTimeout(() => r(fallback), ms))]);
+
+// two requests, each inside Vercel's 60s (Haim, 2026-12-12 — the week check answered "שגיאת רשת"):
+//  1. POST /api/analyst/week-review      — reads Meta (≤35s for the slow parts), stores the job, no AI;
+//  2. POST /api/analyst/week-review/:id/think — the AI, with a deadline; can be retried on the same data.
 export async function startWeekReview(b: any) {
   const since = String(b?.since || ''), until = String(b?.until || '');
   if (!DAY.test(since) || !DAY.test(until) || since > until) throw new Error('שבוע לא תקין');
@@ -103,8 +109,8 @@ export async function startWeekReview(b: any) {
     insights(`${scope}/insights`, creds.token, now, { level: lvl, breakdowns: 'publisher_platform,platform_position', fields: 'spend,impressions,clicks,ctr,cpm,actions' }),
     insights(`${scope}/insights`, creds.token, week, { level: lvl, breakdowns: 'region', fields: 'spend,impressions,clicks,actions' }),
     insights(`${scope}/insights`, creds.token, now, { level: lvl, breakdowns: 'region', fields: 'spend,impressions,clicks,actions' }),
-    readEdge(`${creds.accountId}/activities`, creds.token, ['event_time', 'event_type', 'translated_event_type', 'object_id', 'object_name', 'object_type', 'extra_data', 'actor_name'], { since, until: today, limit: '100' }),
-    listBases().catch(() => null),
+    within(readEdge(`${creds.accountId}/activities`, creds.token, ['event_time', 'event_type', 'translated_event_type', 'object_id', 'object_name', 'object_type', 'extra_data', 'actor_name'], { since, until: today, limit: '500' }), 30000, { ok: false, data: [], error: 'יומן הפעילות של מטא לא ענה בזמן' } as any),
+    within(listBases().catch(() => null), 30000, null as any),
     ilsPerUnit(currency),
   ]);
   const weekAds = adRows(adW), nowAds = adRows(adN);
@@ -145,11 +151,32 @@ export async function startWeekReview(b: any) {
   };
   if (!weekAds.length) throw new Error('מטא לא החזירה הוצאה לשבוע הזה (בחשבון "האופטיקה הטובה 2") - אולי הלידים של אותו שבוע הגיעו מקמפיין בחשבון אחר');
 
-  const ai = await aiJson(SYSTEM, JSON.stringify(input), 'שבוע טוב - מה גרם לו', `${since}..${until}`, { maxTokens: 10000, timeoutMs: 38000 });
+  const p = await ensureJobs();
+  const report = (await p.query(`SELECT id FROM mk_analyst_reports WHERE tenant_id = $1 AND status = 'done' ORDER BY created_at DESC LIMIT 1`, [currentTenant()]).catch(() => ({ rows: [] }))).rows[0];
+  const fmt = (d: string) => `${d.slice(8, 10)}.${d.slice(5, 7)}`;
+  const instruction = `השבוע ${fmt(since)}–${fmt(until)} היה טוב: מה גרם לו, ולהחזיר את הקמפיין להגדרות של אותו שבוע`;
+  const r = await p.query(
+    `INSERT INTO mk_agent_jobs (tenant_id, agent, report_id, rec_id, campaign_id, input, output, created_by) VALUES ($1, 'campaign_planner', $2, NULL, $3, $4::jsonb, NULL, $5) RETURNING id`,
+    [currentTenant(), report ? Number(report.id) : null, campaignId, JSON.stringify({
+      instruction, weekReview: { since, until, campaignId, stage: 'collected' }, bases, today, currency, ilsPerCurrencyUnit: ilsRate,
+      camps, logEvents: activity.length, logError: log.ok ? null : log.error, ai: input,
+    }), who()],
+  );
+  return jobOut((await p.query(`SELECT * FROM mk_agent_jobs WHERE id = $1`, [r.rows[0].id])).rows[0]);
+}
+
+export async function thinkWeekReview(jobId: number) {
+  const p = await ensureJobs();
+  const row = (await p.query(`SELECT * FROM mk_agent_jobs WHERE id = $1 AND tenant_id = $2 AND agent = 'campaign_planner'`, [jobId, currentTenant()])).rows[0];
+  if (!row?.input?.weekReview) throw new Error('לא נמצא');
+  if (row.output) return jobOut(row);
+  const { since, until, campaignId } = row.input.weekReview;
+  const camps: string[] = row.input.camps || [];
+  const ai = await aiJson(SYSTEM, JSON.stringify(row.input.ai), 'שבוע טוב - מה גרם לו', `${since}..${until}`, { maxTokens: 10000, timeoutMs: 48000, deadline: Date.now() + 52000 });
   const raw = ai.text ? parseJson(ai.text) : null;
-  if (!raw) throw new Error(ai.text ? 'ה-AI החזיר תשובה לא קריאה' : `ה-AI לא ענה: ${ai.error}`);
+  if (!raw) throw new Error(ai.text ? 'ה-AI החזיר תשובה לא קריאה - נסו שוב' : `ה-AI לא ענה (${ai.error}) - נסו שוב`);
   const known = new Set(camps);
-  const plan = cleanPlan(raw, bases, camps[0] || null);
+  const plan = cleanPlan(raw, row.input.bases || [], camps[0] || null);
   plan.newCampaigns = plan.newCampaigns.slice(0, 1);
   // a change to a campaign we didn't read is advice only
   plan.changes = plan.changes.map((c: any) => (c.action !== 'manual' && c.campaignId && !known.has(c.campaignId) ? { ...c, action: 'manual' } : c));
@@ -162,24 +189,21 @@ export async function startWeekReview(b: any) {
       sinceThen: (raw.sinceThen || []).map((x: any) => s(x, 400)).filter(Boolean).slice(0, 12),
       why: (raw.why || []).map((x: any) => ({ cause: s(x?.cause ?? x, 400), confidence: ['high', 'medium', 'low'].includes(x?.confidence) ? x.confidence : 'medium' })).filter((x: any) => x.cause).slice(0, 8),
       caveats: (raw.caveats || []).map((x: any) => s(x, 400)).filter(Boolean).slice(0, 6),
-      logEvents: activity.length, logError: log.ok ? null : log.error,
+      logEvents: row.input.logEvents || 0, logError: row.input.logError || null,
     },
   };
-  const p = await ensureJobs();
-  const report = (await p.query(`SELECT id FROM mk_analyst_reports WHERE tenant_id = $1 AND status = 'done' ORDER BY created_at DESC LIMIT 1`, [currentTenant()]).catch(() => ({ rows: [] }))).rows[0];
-  const fmt = (d: string) => `${d.slice(8, 10)}.${d.slice(5, 7)}`;
-  const instruction = `השבוע ${fmt(since)}–${fmt(until)} היה טוב: מה גרם לו, ולהחזיר את הקמפיין להגדרות של אותו שבוע`;
-  const r = await p.query(
-    `INSERT INTO mk_agent_jobs (tenant_id, agent, report_id, rec_id, campaign_id, input, output, created_by) VALUES ($1, 'campaign_planner', $2, NULL, $3, $4::jsonb, $5::jsonb, $6) RETURNING id`,
-    [currentTenant(), report ? Number(report.id) : null, campaignId, JSON.stringify({ instruction, weekReview: { since, until, campaignId }, bases, today, currency, ilsPerCurrencyUnit: ilsRate }), JSON.stringify(output), who()],
-  );
-  return jobOut((await p.query(`SELECT * FROM mk_agent_jobs WHERE id = $1`, [r.rows[0].id])).rows[0]);
+  await p.query(`UPDATE mk_agent_jobs SET output = $2::jsonb WHERE id = $1 AND output IS NULL`, [jobId, JSON.stringify(output)]);
+  return jobOut((await p.query(`SELECT * FROM mk_agent_jobs WHERE id = $1`, [jobId])).rows[0]);
 }
 
 export function registerWeekReviewRoutes(app: express.Express) {
   app.post('/api/analyst/week-review', async (req, res) => {
     if (!db()) return res.json({ success: false, error: 'צריך מסד נתונים' });
     try { res.json({ success: true, job: await startWeekReview(req.body || {}) }); }
+    catch (e: any) { res.json({ success: false, error: e?.message || 'שגיאה' }); }
+  });
+  app.post('/api/analyst/week-review/:id/think', async (req, res) => {
+    try { res.json({ success: true, job: await thinkWeekReview(Number(req.params.id)) }); }
     catch (e: any) { res.json({ success: false, error: e?.message || 'שגיאה' }); }
   });
 }

@@ -11,7 +11,7 @@
 //     image model, the brand's style, no text in the picture), uploaded straight to the ad account's
 //     image library (its hash + a preview link) and kept on the concept. Again = another option.
 //  3. APPLY  POST /api/agents/jobs/:id/apply-creative { items: [{ conceptId, hash, adId }] } - through the
-//     same applyMediaToAd as "🖼️ מדיה": always a NEW PAUSED ad in the same ad set, the old one keeps
+//     same applyMediaToAd as "🖼️ מדיה": by default ADDED to the existing ad (flexible: Meta picks; carousel: a card), else a NEW PAUSED ad in the same ad set, the old one keeps
 //     running (a flexible ad gets the picture added; one with placement rules gets it in place of a
 //     picture; a carousel gets a card added; a single ad becomes a copy with the new picture).
 // Nothing runs at Meta before a person approves, and a new ad stays paused until turned on.
@@ -171,6 +171,10 @@ export function registerCreativeRoutes(app: express.Express) {
       if (!claim) return res.json({ success: false, error: 'המשימה כבר הוחלה או בוטלה' });
       const ads = new Map<string, any>((claim.input?.ads || []).map((a: any) => [String(a.adId), a]));
       const results: any[] = [];
+      // in_ad (default, Haim 2026-12-12): the picture is ADDED to the existing ad - a flexible ad gets one more
+      // picture and Meta picks what to show; a carousel gets a card. Where adding isn't possible in place (a single
+      // picture / video ad, or placement rules that allow only a replace) a new paused ad is made instead.
+      const wantInAd = req.body?.mode !== 'new_ad';
       for (const it of (Array.isArray(req.body?.items) ? req.body.items : []).slice(0, 8)) {
         const concept = claim.output?.concepts?.find((c: any) => c.id === String(it?.conceptId));
         const image = concept?.images?.find((x: any) => x.hash === String(it?.hash));
@@ -184,11 +188,14 @@ export function registerCreativeRoutes(app: express.Express) {
           target = targetFor({ ...ad, imageHashes: (live?.data?.creative?.asset_feed_spec?.images || []).map((x: any) => x.hash) });
         }
         if (target === null) { results.push({ ok: false, name: ad.name, conceptId: concept.id, error: 'במודעה יש התאמה לפי מיקום בלי תמונה - אפשר רק סרטון במקום סרטון' }); continue; }
-        const r = await applyMediaToAd(ad.adId, { mode: 'new_ad', media: { type: 'image', hash: image.hash }, target, newAdName: `${ad.name} · 🎨 ${concept.title}`.slice(0, 200) });
-        results.push({ ok: !!r.success, name: ad.name, conceptId: concept.id, newAdId: r.success ? r.adId : undefined, error: r.success ? undefined : r.error });
+        const canAdd = target?.action === 'add' && (ad.kind === 'flexible' || ad.kind === 'carousel');
+        const inAd = wantInAd && canAdd;
+        const note = wantInAd && !canAdd ? (ad.placementRules ? 'במודעה יש התאמה לפי מיקום - אפשר בה רק להחליף תמונה, לכן נוצרה מודעה חדשה' : 'מודעה של תמונה / סרטון יחיד - אי אפשר להוסיף לה תמונה, לכן נוצרה מודעה חדשה') : undefined;
+        const r = await applyMediaToAd(ad.adId, { mode: inAd ? 'replace' : 'new_ad', media: { type: 'image', hash: image.hash }, target, newAdName: `${ad.name} · 🎨 ${concept.title}`.slice(0, 200) });
+        results.push({ ok: !!r.success, name: ad.name, conceptId: concept.id, inAd, note, adId: ad.adId, newAdId: r.success && !inAd ? r.adId : undefined, error: r.success ? undefined : r.error });
       }
       const ok = results.some(r => r.ok);
-      await p.query(`UPDATE mk_agent_jobs SET status = $2, applied_by = $3, applied_at = now(), result = $4::jsonb WHERE id = $1`, [claim.id, ok ? 'applied' : 'draft', who(), JSON.stringify({ mode: 'new_ad', results })]);
+      await p.query(`UPDATE mk_agent_jobs SET status = $2, applied_by = $3, applied_at = now(), result = $4::jsonb WHERE id = $1`, [claim.id, ok ? 'applied' : 'draft', who(), JSON.stringify({ mode: wantInAd ? 'in_ad' : 'new_ad', results })]);
       if (ok) await markRec(p, claim.report_id ? Number(claim.report_id) : null, claim.rec_id, Number(claim.id));
       res.json({ success: ok, results, error: ok ? undefined : results.map(r => r.error).filter(Boolean).join(' · ') || 'לא נבחרו תמונות' });
     } catch (e: any) { res.json({ success: false, error: e?.message || 'שגיאה' }); }

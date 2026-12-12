@@ -25,14 +25,19 @@ function niceMax(v: number) {
   return [1, 2, 2.5, 5, 10].map(m => m * p).find(m => m >= v) || v;
 }
 
-export default function WeeklyTrend({ weeks }: { weeks: Week[] }) {
+// selectedKey / onSelectWeek (optional, MarketingSystem's week check — Haim, 2026-12-12: "when I pick a week,
+// highlight its column so I understand what I picked"): the picked week's column is tinted in all three
+// charts, and a click on a column picks it.
+export default function WeeklyTrend({ weeks, selectedKey, onSelectWeek }: { weeks: Week[]; selectedKey?: string | null; onSelectWeek?: (w: Week) => void }) {
   const [hover, setHover] = useState<number | null>(null);
   const [asTable, setAsTable] = useState(false);
   const n = weeks.length;
   const plotW = W - PAD_L - PAD_R;
   const band = plotW / n;
   const xc = (i: number) => PAD_L + band * i + band / 2;
-  const sel = hover ?? n - 1;
+  const selIdx = selectedKey ? weeks.findIndex(x => x.key === selectedKey) : -1;
+  const focus = hover ?? (selIdx >= 0 ? selIdx : null);
+  const sel = focus ?? n - 1;
   const w = weeks[sel];
 
   const yAxis = (max: number, h: number, fmt: (v: number) => string) =>
@@ -48,8 +53,11 @@ export default function WeeklyTrend({ weeks }: { weeks: Week[] }) {
   const hoverBands = (h: number) =>
     weeks.map((_, i) => (
       <rect key={i} x={PAD_L + band * i} y={PAD_T} width={band} height={h} fill={i === hover ? 'rgba(0,0,0,0.04)' : 'transparent'}
-        onMouseEnter={() => setHover(i)} onClick={() => setHover(i)} style={{ cursor: 'pointer' }} />
+        onMouseEnter={() => setHover(i)} onClick={() => { setHover(i); onSelectWeek?.(weeks[i]); }} style={{ cursor: 'pointer' }} />
     ));
+  const selBand = (h: number) => (selIdx >= 0
+    ? <rect x={PAD_L + band * selIdx + 1} y={PAD_T - 6} width={band - 2} height={h + 26} rx={6} fill="#fef3c7" stroke="#f59e0b" strokeWidth={1.5} />
+    : null);
   const xLabels = (h: number) =>
     weeks.map((wk, i) => (
       <text key={i} x={xc(i)} y={PAD_T + h + 14} textAnchor="middle" fontSize={9} fontWeight={i === sel ? 700 : 400} fill={i === sel ? C.text : C.muted}>{dd(wk.since)}–{dd(wk.until)}</text>
@@ -148,10 +156,11 @@ export default function WeeklyTrend({ weeks }: { weeks: Week[] }) {
           <div className="text-[11px] font-bold text-gray-700 text-right" dir="rtl">כמות לידים</div>
           <div className="flex flex-col sm:flex-row sm:items-center gap-2">
           <svg viewBox={`0 0 ${W} ${PAD_T + H1 + 20}`} className="w-full sm:flex-1 min-w-0" role="img" aria-label="כמות לידים לשבוע">
+            {selBand(H1)}
             {yAxis(leadMax, H1, v => String(Math.round(v)))}
             {weeks.map((x, i) => {
               const h = (x.leads / leadMax) * H1;
-              return <rect key={i} x={xc(i) - barW / 2} y={PAD_T + H1 - h} width={barW} height={Math.max(h, 0)} rx={4} fill={C.lead} opacity={hover == null || i === hover ? 1 : 0.45} />;
+              return <rect key={i} x={xc(i) - barW / 2} y={PAD_T + H1 - h} width={barW} height={Math.max(h, 0)} rx={4} fill={C.lead} opacity={focus == null || i === focus ? 1 : 0.45} />;
             })}
             {weeks.map((x, i) => (i === sel ? <text key={i} x={xc(i)} y={PAD_T + H1 - (x.leads / leadMax) * H1 - 4} textAnchor="middle" fontSize={10} fill={C.text}>{x.leads}</text> : null))}
             {xLabels(H1)}
@@ -167,6 +176,7 @@ export default function WeeklyTrend({ weeks }: { weeks: Week[] }) {
           <div className="text-[11px] font-bold text-gray-700 text-right mt-2" dir="rtl">עלות לליד / לתור / לרוכש</div>
           <div className="flex flex-col sm:flex-row sm:items-center gap-2">
           <svg viewBox={`0 0 ${W} ${PAD_T + H2 + 20}`} className="w-full sm:flex-1 min-w-0" role="img" aria-label="עלות לליד, לתור ולרוכש לשבוע">
+            {selBand(H2)}
             {yAxis(costMax, H2, v => `₪${Math.round(v)}`)}
             {SERIES.map(s => <path key={s.key} d={path(s.key)} fill="none" stroke={s.color} strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" />)}
             {SERIES.map(s => costs.map((c, i) => (c[s.key] != null ? (
@@ -191,6 +201,7 @@ export default function WeeklyTrend({ weeks }: { weeks: Week[] }) {
           <div className="text-[11px] font-bold text-gray-700 text-right mt-2" dir="rtl">החזר על ההוצאה (הכנסה ÷ הוצאה)</div>
           <div className="flex flex-col sm:flex-row sm:items-center gap-2">
           <svg viewBox={`0 0 ${W} ${PAD_T + H3 + 20}`} className="w-full sm:flex-1 min-w-0" role="img" aria-label="החזר על ההוצאה לשבוע">
+            {selBand(H3)}
             {yAxis(roasMax, H3, v => `${v.toFixed(v < 10 ? 1 : 0)}x`)}
             <line x1={PAD_L} x2={W - PAD_R} y1={yRoas(1)} y2={yRoas(1)} stroke={C.axis} strokeWidth={1} strokeDasharray="4 3" />
             <text x={PAD_L + 4} y={yRoas(1) - 4} fontSize={10} fill={C.muted}>1x</text>
@@ -199,7 +210,7 @@ export default function WeeklyTrend({ weeks }: { weeks: Week[] }) {
               if (x.maturity === 'early') return <text key={i} x={xc(i)} y={Math.min(yRoas(1), PAD_T + H3) - 10} textAnchor="middle" fontSize={10} fill={C.muted}>מוקדם</text>;
               if (v == null) return null;
               const h = (v / roasMax) * H3;
-              return <rect key={i} x={xc(i) - barW / 2} y={PAD_T + H3 - h} width={barW} height={Math.max(h, 0)} rx={4} fill={C.buyer} opacity={x.maturity === 'partial' ? 0.35 : hover == null || i === hover ? 1 : 0.55} />;
+              return <rect key={i} x={xc(i) - barW / 2} y={PAD_T + H3 - h} width={barW} height={Math.max(h, 0)} rx={4} fill={C.buyer} opacity={x.maturity === 'partial' ? 0.35 : focus == null || i === focus ? 1 : 0.55} />;
             })}
             {weeks.map((x, i) => (i === sel && roas[i] != null && x.maturity !== 'early' ? <text key={i} x={xc(i)} y={yRoas(roas[i]!) - 4} textAnchor="middle" fontSize={10} fill={C.text}>{roas[i]!.toFixed(1)}x</text> : null))}
             {xLabels(H3)}

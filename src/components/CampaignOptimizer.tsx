@@ -4,7 +4,7 @@
 import React, { useEffect, useState } from 'react';
 import { ArrowRight, Loader2, RefreshCw, CheckCircle2, AlertTriangle, Undo2, Pause, Play, Pencil } from 'lucide-react';
 import WeeklyTrend, { Week } from './WeeklyTrend';
-import WeekPick from './WeekPick';
+import TrendWithWeekPick from './WeekPick';
 import PlannerPanel from './PlannerPanel';
 import AudienceView, { Audience } from './AudienceView';
 import AdMediaPanel from './AdMediaPanel';
@@ -387,7 +387,7 @@ export default function CampaignOptimizer({ campaign, onBack }: { campaign: { id
               {analysis.readErrors?.length ? <p className="text-[11px] text-amber-700">חלק מהנתונים לא נקראו: {analysis.readErrors.join(' · ')}</p> : null}
             </div>
 
-            {analysis.crmWeeks?.length ? <><WeeklyTrend weeks={analysis.crmWeeks} /><WeekPick weeks={analysis.crmWeeks} onPick={w => setWeekRun({ since: w.since, until: w.until, weeks: analysis.crmWeeks })} /></> : null}
+            {analysis.crmWeeks?.length ? <TrendWithWeekPick weeks={analysis.crmWeeks} onPick={w => setWeekRun({ since: w.since, until: w.until, weeks: analysis.crmWeeks })} /> : null}
             {analysis.audience ? <AudienceView audience={analysis.audience} currency={cur} rate={rate} /> : <p className="text-[11px] text-gray-500">גיל, מגדר ומיקום יופיעו אחרי "רענן ניתוח".</p>}
 
             {/* the suggestions */}
