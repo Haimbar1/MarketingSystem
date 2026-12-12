@@ -44,7 +44,7 @@ export async function geminiKey(): Promise<{ key: string; fromVault: boolean }> 
   return { key: fromVault || process.env.GEMINI_API_KEY || '', fromVault: !!fromVault };
 }
 
-export async function aiJson(system: string, user: string, feature: string, detail?: string): Promise<{ text: string | null; error?: string }> {
+export async function aiJson(system: string, user: string, feature: string, detail?: string, opts?: { maxTokens?: number; timeoutMs?: number }): Promise<{ text: string | null; error?: string }> {
   const fromVault = (await vaultSecrets())['GEMINI_API_KEY'];
   const key = fromVault || process.env.GEMINI_API_KEY || '';
   if (!key) return { text: null, error: 'אין מפתח Gemini (בפורטל: "מזהים וחיבורים" ← בינה מלאכותית)' };
@@ -57,9 +57,9 @@ export async function aiJson(system: string, user: string, feature: string, deta
         body: JSON.stringify({
           systemInstruction: { parts: [{ text: system }] },
           contents: [{ role: 'user', parts: [{ text: user }] }],
-          generationConfig: { temperature: 0.2, maxOutputTokens: 12000, responseMimeType: 'application/json' },
+          generationConfig: { temperature: 0.2, maxOutputTokens: opts?.maxTokens || 12000, responseMimeType: 'application/json' },
         }),
-        signal: AbortSignal.timeout(45000),
+        signal: AbortSignal.timeout(opts?.timeoutMs || 45000),
       });
       const d: any = await r.json().catch(() => ({}));
       if (!r.ok) { lastErr = d?.error?.message || `Gemini ${r.status}`; continue; }

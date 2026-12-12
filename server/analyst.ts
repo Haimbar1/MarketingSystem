@@ -29,9 +29,11 @@ import { db, ensureTables } from './db.js';
 import { currentTenant, currentUser, runWithTenant, OPTICS_TENANT } from './tenant.js';
 import { brandForAi } from './brand.js';
 import { getSettings, sendToOwner } from './campaignChat.js';
+import { cleanChange, executeChange, DIRECT } from './campaignPlanner.js';
 
 const MAX_CAMPAIGNS = 5;
 const num = (v: any) => (v == null || v === '' ? 0 : Number(v) || 0);
+const who = () => currentUser()?.email || 'unknown';
 const round = (v: number, d = 2) => Math.round(v * 10 ** d) / 10 ** d;
 const div = (a: number | null | undefined, b: number | null | undefined) => (a != null && b ? round(a / b) : null);
 
@@ -67,6 +69,7 @@ async function ensureAnalystTables() {
       CREATE INDEX IF NOT EXISTS mk_analyst_reports_t ON mk_analyst_reports (tenant_id, created_at DESC);
       ALTER TABLE mk_analyst_reports ADD COLUMN IF NOT EXISTS wa_sent_at TIMESTAMPTZ;
       ALTER TABLE mk_analyst_reports ADD COLUMN IF NOT EXISTS wa_result JSONB;
+      ALTER TABLE mk_analyst_reports ADD COLUMN IF NOT EXISTS manual_changes JSONB;
     `).then(() => undefined).catch(e => { tableReady = null; throw e; });
   }
   await tableReady;
@@ -277,6 +280,20 @@ const SYSTEM = `אתה האנליסט הבכיר של הקמפיינים הממ�
 - כל הערה והצעה - עם המספרים שעליהם היא נשענת (₪ בלבד בטקסטים).
 - להשוות בין מודעות: איזה טקסט / סוג מדיה / מידה מביאים תורים זולים יותר, ולמה זה כנראה עובד.
 - בהצעה לסוכן - brief מעשי שהסוכן יכול לבצע בלי לשאול: מה בדיוק לעשות, על איזו מודעה / סט, מה לשמור ממה שעובד (לצטט את הטקסט / הסגנון המנצח), ואיך נמדוד הצלחה.
+- לעבור על כל התחומים, אחד אחד, בכל קמפיין ובכל סט - ולהציע בכל תחום שיש בו מה לשפר:
+  1. תקציב: איך הכסף מתחלק בין קמפיינים / סטים מול עלות לתור; להגדיל את מה שמביא תורים זולים, להקטין / לעצור את מה שלא.
+  2. גיל ומגדר: לפי ageGenderLast60 (עלות לליד ולתור לכל קבוצת גיל × מגדר) - האם לצמצם / להרחיב את טווח הגיל של סט, או לשנות מגדר. לתת את הטווח המדויק.
+  3. מיקום: regionsLast60 + crmLeadsByCityLast60 - יישובים / רדיוס שמביאים לקוחות מול כאלה שלא; להוסיף / להוריד מקומות.
+  4. מיקומי מודעה וכללי ערך: placementsLast30 - איפה הכסף הולך ומה מביא לידים; כללי ערך (valueRuleSetsInAccount).
+  5. עייפות: תדירות, CTR יורד, מודעה ותיקה.
+  6. כל מודעה: מה לעצור, מה להפעיל, טקסט שכדאי לשכתב (קופירייטר), מדיה / מידה חסרה - 9:16, סרטון (קריאייטיב).
+  7. מבנה: למידה מוגבלת, יותר מדי סטים לתקציב, קהלים מותאמים / דומים, קמפיין חדש שכדאי לבדוק.
+- להציע 8-14 הצעות כשיש נתונים - מגוונות, לא רק טקסטים ותמונות. הצעה עמוקה = מה בדיוק, על מה, באיזה ערך, ולמה לפי המספרים.
+- לכל הצעה לדרג: impact = חשיבות 1-5 (5 = ישפיע הכי הרבה על עלות לתור / מספר התורים), risk = הסיכון: "low" (קל לבטל, לא נוגע במה שעובד), "medium", "high" (נוגע בסט / מודעה שמביאים תורים, מאפס למידה, שינוי גדול בתקציב), riskWhy = משפט אחד למה, expected = מה צפוי לקרות ובאיזה טווח זמן.
+- הצעה שאפשר לבצע ישירות - להוסיף change עם action מהרשימה, ומזהים אמיתיים מהנתונים בלבד (התקציב במטבע החשבון, עד ±50% מהקיים):
+  pause_campaign / activate_campaign, pause_adset / activate_adset, pause_ad / activate_ad (targetId), set_adset_daily_budget { dailyBudget } / set_campaign_daily_budget { dailyBudget }, set_adset_age { ageMin, ageMax } (18-65; עם Advantage+ מינימום עד 25), set_adset_genders { genders: "all" | "female" | "male" }, set_adset_places { places: [{ name: "יישוב בעברית", radiusKm }] } (מחליף את המקומות של הסט), apply_value_rule_set { valueRuleSetId }.
+  הצעה של טקסטים / מדיה / קמפיין חדש - בלי change (היא עוברת לסוכן).
+- brief קצר ומעשי (עד 4 משפטים), why עם המספרים (עד 2 משפטים).
 - אם הכל תקין - לומר את זה ולא להמציא הצעות.
 
 החזר JSON בלבד, בעברית:
@@ -285,8 +302,8 @@ const SYSTEM = `אתה האנליסט הבכיר של הקמפיינים הממ�
  "health": "good" | "ok" | "bad",
  "campaigns": [ { "campaignId": "...", "verdict": "good" | "ok" | "bad", "headline": "שורה אחת", "notes": ["הערה עם מספרים", ...] (2-6), "winners": ["מה עובד - מודעה / טקסט / מדיה", ...], "losers": ["מה לא עובד", ...] } ],
  "recommendations": [
-   { "agent": "copywriter" | "creative" | "campaign_planner" | "optimizer", "priority": 1 | 2 | 3, "campaignId": "...", "targetIds": ["מזהי מודעות / סטים"], "title": "קצר", "why": "למה, עם המספרים", "brief": "ההנחיה המלאה לסוכן", "successMetric": "איך נדע שזה עבד (למשל עלות לתור מתחת ל-₪X תוך 7 ימים)" }
- ] (0-10, החשובות קודם; priority 1 = דחוף)
+   { "agent": "copywriter" | "creative" | "campaign_planner" | "optimizer", "priority": 1 | 2 | 3, "impact": 1-5, "risk": "low" | "medium" | "high", "riskWhy": "...", "expected": "מה צפוי ומתי", "campaignId": "...", "targetIds": ["מזהי מודעות / סטים"], "title": "קצר", "why": "למה, עם המספרים", "brief": "ההנחיה לסוכן", "successMetric": "איך נדע שזה עבד (למשל עלות לתור מתחת ל-₪X תוך 7 ימים)", "change": { "action": "...", "targetId": "...", "targetIds": ["..."], "targetName": "...", "params": { } } או null }
+ ] (0-14, החשובות קודם; priority 1 = דחוף)
 }`;
 
 function aiInput(data: any, brand: any) {
@@ -296,9 +313,21 @@ function aiInput(data: any, brand: any) {
       id: c.id, name: c.name, status: c.status, objective: c.objective, kpis: c.kpis, alerts: c.alerts.map((a: any) => `[${a.level}] ${a.targetName}: ${a.text}`),
       weeks: (c.weeks || []).map((w: any) => ({ from: w.since, to: w.until, maturity: w.maturity, spendIls: w.spendIls, leads: w.leads, booked: w.booked, buyers: w.buyers, revenue: w.revenue })),
       ads: c.ads.map((a: any) => ({ id: a.id, adsetId: a.adsetId, name: a.name, status: a.status, created: a.created, kind: a.kind, bodies: a.bodies.map((t: string) => t.slice(0, 600)), titles: a.titles, descriptions: a.descriptions, cards: a.cards, callToAction: a.callToAction, link: a.link, media: a.media, last7: a.m7, last30: a.m30, crm30: a.crm30 })),
-      details: { campaign: c.forAi.campaign, adsets: c.forAi.adsets.map((s: any) => ({ ...s, crm: undefined })), placementsLast30: c.forAi.placementsLast30, ageGenderLast60: c.forAi.ageGenderLast60, regionsLast60: c.forAi.regionsLast60, crmLeadsByCityLast60: c.forAi.crmLeadsByCityLast60 },
+      details: { campaign: c.forAi.campaign, adsets: c.forAi.adsets.map((s: any) => ({ ...s, crm: undefined })), placementsLast30: c.forAi.placementsLast30, ageGenderLast60: c.forAi.ageGenderLast60, regionsLast60: c.forAi.regionsLast60, crmLeadsByCityLast60: c.forAi.crmLeadsByCityLast60, valueRuleSetsInAccount: c.forAi.valueRuleSetsInAccount, budgetLevel: c.forAi.campaign?.budgetLevel },
     })),
   };
+}
+
+// a recommendation the analyst says can be carried out directly: cleaned like a planner change; an
+// action that can't be executed as given (no target, no budget…) is left out — the card then goes to its agent
+export function recChange(r: any, known: Set<string>) {
+  const c = r?.change;
+  if (!c || typeof c !== 'object' || !c.action) return null;
+  const ch = cleanChange({ ...c, campaignId: c.campaignId || r.campaignId, what: r.title, why: r.why }, 0);
+  if (!DIRECT.includes(ch.action)) return null;
+  if (!ch.campaignId || !known.has(ch.campaignId)) return null;
+  const { id: _i, status: _s, result: _r, ...rest } = ch;
+  return rest;
 }
 
 export async function think(id: number): Promise<any> {
@@ -313,7 +342,7 @@ export async function think(id: number): Promise<any> {
     return rowOut((await p.query(`SELECT * FROM mk_analyst_reports WHERE id = $1`, [id])).rows[0]);
   }
   const brand = await brandForAi().catch(() => null);
-  const ai = await aiJson(SYSTEM, JSON.stringify(aiInput(data, brand)), 'אנליסט קמפיינים', `${data.campaigns.length} קמפיינים`);
+  const ai = await aiJson(SYSTEM, JSON.stringify(aiInput(data, brand)), 'אנליסט קמפיינים', `${data.campaigns.length} קמפיינים`, { maxTokens: 20000, timeoutMs: 52000 });
   const parsed = ai.text ? parseJson(ai.text) : null;
   if (!parsed) {
     const error = ai.text ? 'ה-AI החזיר תשובה לא קריאה' : `ה-AI לא ענה: ${ai.error}`;
@@ -329,21 +358,75 @@ export async function think(id: number): Promise<any> {
       notes: (c.notes || []).map(String).slice(0, 8), winners: (c.winners || []).map(String).slice(0, 5), losers: (c.losers || []).map(String).slice(0, 5),
     })),
   };
-  const recommendations = (Array.isArray(parsed.recommendations) ? parsed.recommendations : []).filter((r: any) => r?.title && r?.brief).slice(0, 10).map((r: any, i: number) => ({
+  const recommendations = (Array.isArray(parsed.recommendations) ? parsed.recommendations : []).filter((r: any) => r?.title && r?.brief).slice(0, 14).map((r: any, i: number) => ({
     id: `r${i + 1}`,
+    impact: Math.min(5, Math.max(1, Math.round(Number(r?.impact) || 3))),
+    risk: ['low', 'medium', 'high'].includes(r?.risk) ? r.risk : 'medium',
+    riskWhy: String(r?.riskWhy || '').slice(0, 300), expected: String(r?.expected || '').slice(0, 400),
+    change: recChange(r, known),
     agent: (Object.keys(AGENTS) as AgentId[]).includes(r?.agent) ? r.agent : 'campaign_planner',
     priority: [1, 2, 3].includes(Number(r?.priority)) ? Number(r.priority) : 2,
     campaignId: known.has(String(r?.campaignId)) ? String(r.campaignId) : null,
     targetIds: (Array.isArray(r?.targetIds) ? r.targetIds : []).map(String).slice(0, 10),
     title: String(r?.title || 'הצעה').slice(0, 200), why: String(r?.why || '').slice(0, 1000),
     brief: String(r?.brief || '').slice(0, 2500), successMetric: String(r?.successMetric || '').slice(0, 400),
-    status: 'open' as 'open' | 'queued' | 'dismissed', decidedBy: null as string | null, decidedAt: null as string | null,
+    status: 'open' as 'open' | 'queued' | 'dismissed' | 'running' | 'done', decidedBy: null as string | null, decidedAt: null as string | null, result: null as any,
   }));
   await p.query(
     `UPDATE mk_analyst_reports SET status = 'done', report = $2::jsonb, recommendations = $3::jsonb, thought_at = now(), error = NULL WHERE id = $1`,
     [id, JSON.stringify(report), JSON.stringify(recommendations)],
   );
   return rowOut((await p.query(`SELECT * FROM mk_analyst_reports WHERE id = $1`, [id])).rows[0]);
+}
+
+// ---------- 3. an opinion on a manual change ----------
+
+const OPINION_SYSTEM = `אתה האנליסט הבכיר של הקמפיינים הממומנים של העסק. בעל העסק רוצה לבצע שינוי ידני בקמפיין, ולפני שהוא לוחץ - הוא מבקש את דעתך.
+קיבלת: את השינוי (action, היעד, הערך הנוכחי current והערך החדש params), את המספרים של הקמפיין (kpis - חושבו בקוד; costPerBookedIls = עלות לתור, המדד החשוב ביותר), את הסטים עם הקהל והתוצאות, גיל × מגדר, אזורים, ערי הלידים ב-CRM, מיקומי מודעה, והערות האנליסט מהבוקר.
+תן חוות דעת כנה וקצרה, על סמך המספרים בלבד:
+- verdict: "agree" (מסכים), "caution" (אפשר, עם הסתייגות), "disagree" (לא מומלץ).
+- risk: "low" | "medium" | "high" - כמה זה עלול לפגוע במה שמביא תורים (איפוס למידה, עצירת מה שעובד, קפיצה גדולה בתקציב).
+- why: 2-3 משפטים עם המספרים (₪).
+- expected: מה צפוי לקרות ותוך כמה זמן.
+- alternative: אם יש דרך טובה יותר - במשפט אחד, אחרת "".
+- suggestedParams: אם ערך אחר עדיף - באותו מבנה של params (תקציב במטבע החשבון), אחרת null.
+אם אין מספיק נתונים - לומר את זה ולא לנחש. החזר JSON בלבד, בעברית.`;
+
+function currentOf(camp: any, setup: any, ch: any) {
+  const set = camp.adsets?.find((s: any) => s.id === ch.targetId);
+  const ad = camp.ads?.find((a: any) => a.id === ch.targetId);
+  const tg = setup?.adsets?.find((s: any) => String(s.id) === ch.targetId)?.targeting;
+  switch (ch.action) {
+    case 'set_campaign_daily_budget': return { dailyBudget: camp.dailyBudget };
+    case 'set_adset_daily_budget': return { dailyBudget: set?.dailyBudget ?? null, adset: set?.name };
+    case 'set_adset_age': return { age: tg?.age, advantageAudience: tg?.advantageAudience, adset: set?.name };
+    case 'set_adset_genders': return { genders: tg?.genders, adset: set?.name };
+    case 'set_adset_places': return { places: tg?.places, adset: set?.name };
+    case 'apply_value_rule_set': return { valueRuleSet: set?.valueRuleSet ?? null, adset: set?.name };
+    default: return { status: (set || ad || camp)?.status, name: (set || ad || camp)?.name };
+  }
+}
+
+async function opinionOn(row: any, camp: any, ch: any, note: string) {
+  const f = camp.forAi || {};
+  const input = {
+    currency: row.data?.currency, ilsPerCurrencyUnit: row.data?.ilsRate,
+    change: { action: ch.action, target: ch.targetName || ch.targetId, current: currentOf(camp, { adsets: f.adsets }, ch), params: ch.params, ownerNote: note || undefined },
+    campaign: { name: camp.name, status: camp.status, dailyBudget: camp.dailyBudget, budgetLevel: f.campaign?.budgetLevel, kpis: camp.kpis, alerts: (camp.alerts || []).map((a: any) => `${a.targetName}: ${a.text}`) },
+    analystNotes: (row.report?.campaigns || []).find((x: any) => x.campaignId === camp.id) || null,
+    adsets: (f.adsets || []).map((s: any) => ({ id: s.id, name: s.name, status: s.status, dailyBudget: s.dailyBudget, learning: s.learning, targeting: s.targeting, last7: s.last7, last30: s.last30, crm: s.crm })),
+    ads: (f.ads || []).map((a: any) => ({ id: a.id, adsetId: a.adsetId, name: a.name, status: a.status, last30: a.last30, crm: a.crm })),
+    ageGenderLast60: f.ageGenderLast60, regionsLast60: f.regionsLast60, crmLeadsByCityLast60: f.crmLeadsByCityLast60, placementsLast30: f.placementsLast30,
+  };
+  const ai = await aiJson(OPINION_SYSTEM, JSON.stringify(input), 'חוות דעת על שינוי ידני', ch.action, { maxTokens: 4000, timeoutMs: 40000 });
+  const o = ai.text ? parseJson(ai.text) : null;
+  if (!o) return { verdict: 'unknown', risk: 'medium', why: `לא הצלחנו לקבל חוות דעת (${ai.error || 'תשובה לא קריאה'}). אפשר לבצע בכל זאת.`, expected: '', alternative: '', suggestedParams: null };
+  return {
+    verdict: ['agree', 'caution', 'disagree'].includes(o.verdict) ? o.verdict : 'caution',
+    risk: ['low', 'medium', 'high'].includes(o.risk) ? o.risk : 'medium',
+    why: String(o.why || '').slice(0, 800), expected: String(o.expected || '').slice(0, 400), alternative: String(o.alternative || '').slice(0, 400),
+    suggestedParams: o.suggestedParams && typeof o.suggestedParams === 'object' ? o.suggestedParams : null,
+  };
 }
 
 // what the screen gets (without the AI's raw input)
@@ -354,7 +437,16 @@ function rowOut(r: any) {
     id: Number(r.id), day: r.day, trigger: r.trigger, createdBy: r.created_by, createdAt: r.created_at, thoughtAt: r.thought_at,
     status: r.status, error: r.error, report: r.report, recommendations: r.recommendations || [],
     currency: data.currency, ilsRate: data.ilsRate, failed: data.failed || [],
-    campaigns: (data.campaigns || []).map(({ forAi: _f, ...c }: any) => c),
+    campaigns: (data.campaigns || []).map(({ forAi: f, ...c }: any) => ({
+      ...c,
+      // what the manual change form needs: each ad set's current audience, the account's value rule sets
+      setup: f ? {
+        budgetLevel: f.campaign?.budgetLevel || null,
+        adsets: (f.adsets || []).map((s: any) => ({ id: String(s.id), targeting: s.targeting || null, valueRuleSet: s.valueRuleSet || null })),
+        valueRuleSets: f.valueRuleSetsInAccount || [],
+      } : null,
+    })),
+    manualChanges: r.manual_changes || [],
   };
 }
 
@@ -490,6 +582,69 @@ export function registerAnalystRoutes(app: express.Express) {
       const r = (await p.query(`SELECT * FROM mk_analyst_reports WHERE id = $1 AND tenant_id = $2`, [Number(req.params.id), currentTenant()])).rows[0];
       res.json({ success: !!r, report: rowOut(r), error: r ? undefined : 'לא נמצא' });
     } catch (e: any) { res.json({ success: false, error: e?.message }); }
+  });
+
+  // ✅ carry out a recommendation that has a direct change (its value may be edited on the card)
+  app.post('/api/analyst/reports/:id/recommendations/:recId/execute', async (req, res) => {
+    if (!db()) return res.json({ success: false, error: 'צריך מסד נתונים' });
+    const p = await ensureAnalystTables();
+    const id = Number(req.params.id), recId = String(req.params.recId);
+    let rec: any = null;
+    const c = await p.connect();
+    try {
+      await c.query('BEGIN');
+      const r = (await c.query(`SELECT recommendations FROM mk_analyst_reports WHERE id = $1 AND tenant_id = $2 FOR UPDATE`, [id, currentTenant()])).rows[0];
+      const recs = r?.recommendations || [];
+      rec = recs.find((x: any) => x.id === recId);
+      if (!rec?.change) { await c.query('ROLLBACK'); return res.json({ success: false, error: 'להצעה הזו אין שינוי לביצוע ישיר' }); }
+      if (!['open', 'queued'].includes(rec.status)) { await c.query('ROLLBACK'); return res.json({ success: false, error: 'ההצעה כבר בוצעה או בביצוע' }); }
+      rec.status = 'running';
+      await c.query(`UPDATE mk_analyst_reports SET recommendations = $2::jsonb WHERE id = $1`, [id, JSON.stringify(recs)]);
+      await c.query('COMMIT');
+    } catch (e: any) { await c.query('ROLLBACK').catch(() => {}); c.release(); return res.json({ success: false, error: e?.message }); }
+    c.release();
+    const out = await executeChange(rec.change, req.body?.params, `הצעת האנליסט: ${rec.title}`);
+    const r = (await p.query(`SELECT recommendations FROM mk_analyst_reports WHERE id = $1`, [id])).rows[0];
+    const recs = (r.recommendations || []).map((x: any) => x.id !== recId ? x : {
+      ...x, status: out.success ? 'done' : 'open', decidedBy: who(), decidedAt: new Date().toISOString(),
+      result: { ok: !!out.success, error: out.error || null, note: out.note || null, by: who(), at: new Date().toISOString(), params: req.body?.params || null },
+    });
+    await p.query(`UPDATE mk_analyst_reports SET recommendations = $2::jsonb WHERE id = $1`, [id, JSON.stringify(recs)]);
+    res.json({ success: !!out.success, error: out.error, note: out.note, recommendations: recs });
+  });
+
+  // 🤔 the analyst's opinion on a change the person wants to make by hand — before it is made
+  app.post('/api/analyst/reports/:id/opinion', async (req, res) => {
+    try {
+      const p = await ensureAnalystTables();
+      const row = (await p.query(`SELECT data, report FROM mk_analyst_reports WHERE id = $1 AND tenant_id = $2`, [Number(req.params.id), currentTenant()])).rows[0];
+      if (!row) return res.json({ success: false, error: 'הדו"ח לא נמצא' });
+      const ch = cleanChange(req.body?.change || {}, 0);
+      const camp = (row.data?.campaigns || []).find((x: any) => x.id === ch.campaignId);
+      if (!camp || !DIRECT.includes(ch.action)) return res.json({ success: false, error: 'השינוי לא שלם' });
+      const opinion = await opinionOn(row, camp, ch, String(req.body?.note || ''));
+      res.json({ success: true, opinion });
+    } catch (e: any) { res.json({ success: false, error: e?.message || 'שגיאה' }); }
+  });
+
+  // ✅ a manual change (after the opinion), kept on the report
+  app.post('/api/analyst/reports/:id/manual', async (req, res) => {
+    if (!db()) return res.json({ success: false, error: 'צריך מסד נתונים' });
+    const p = await ensureAnalystTables();
+    const id = Number(req.params.id);
+    const row = (await p.query(`SELECT data FROM mk_analyst_reports WHERE id = $1 AND tenant_id = $2`, [id, currentTenant()])).rows[0];
+    if (!row) return res.json({ success: false, error: 'הדו"ח לא נמצא' });
+    const ch = cleanChange(req.body?.change || {}, 0);
+    if (!DIRECT.includes(ch.action)) return res.json({ success: false, error: 'השינוי לא שלם - חסר יעד או ערך' });
+    if (!(row.data?.campaigns || []).some((x: any) => x.id === ch.campaignId)) return res.json({ success: false, error: 'הקמפיין לא בניתוח' });
+    const out = await executeChange(ch, null, `שינוי ידני: ${ch.what || ch.action}`);
+    const entry = {
+      at: new Date().toISOString(), by: who(), action: ch.action, campaignId: ch.campaignId, targetIds: ch.targetIds, targetName: ch.targetName, params: ch.params, what: ch.what,
+      opinion: req.body?.opinion ? { verdict: String(req.body.opinion.verdict || ''), risk: String(req.body.opinion.risk || '') } : null,
+      ok: !!out.success, error: out.error || null, note: out.note || null,
+    };
+    const upd = await p.query(`UPDATE mk_analyst_reports SET manual_changes = COALESCE(manual_changes, '[]'::jsonb) || $2::jsonb WHERE id = $1 RETURNING manual_changes`, [id, JSON.stringify([entry])]);
+    res.json({ success: !!out.success, error: out.error, note: out.note, manualChanges: upd.rows[0].manual_changes });
   });
 
   // step 1 (the screen calls step 2 right after)

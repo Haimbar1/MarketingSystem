@@ -1,13 +1,15 @@
 // 🧠 האנליסט (Haim, 2026-12-11): the whole ad account, every morning - the numbers per campaign
 // (cost per lead / per booked exam / per buyer, ROAS of the matured period), alerts, the analyst's
 // notes and recommendations addressed to the agents of the next stage. Data: server/analyst.ts.
-// Nothing here changes anything at Meta - a recommendation is only marked "להעביר לסוכן" / "לא רלוונטי".
+// A recommendation with a direct change (budget, age, gender, places, pause…) is carried out by "✅ בצע עכשיו"
+// after a confirm; the rest go to their agent. The manual tab (ManualChangePanel) asks the analyst's opinion first.
 import React, { useEffect, useState } from 'react';
 import { Loader2, RefreshCw, ChevronDown, ChevronLeft } from 'lucide-react';
 import WeeklyTrend from './WeeklyTrend';
 import CopywriterPanel from './CopywriterPanel';
 import CreativePanel from './CreativePanel';
 import PlannerPanel from './PlannerPanel';
+import ManualChangePanel, { RISK_HE } from './ManualChangePanel';
 
 const AGENTS: Record<string, { label: string; cls: string }> = {
   copywriter: { label: '✍️ קופירייטר', cls: 'bg-purple-50 border-purple-200' },
@@ -107,7 +109,10 @@ export default function AnalystView({ onBack, onOpenCampaign, onOpenDraft }: { o
   const [error, setError] = useState('');
   const [openCamp, setOpenCamp] = useState<Record<string, boolean>>({});
   const [showDone, setShowDone] = useState(false);
-  const [tab, setTab] = useState<'status' | 'recs' | 'details'>('status');
+  const [tab, setTab] = useState<'status' | 'recs' | 'manual' | 'details'>('status');
+  const [recFilter, setRecFilter] = useState<'all' | 'impact' | 'safe' | 'direct'>('all');
+  const [edit, setEdit] = useState<Record<string, any>>({});
+  const [execMsg, setExecMsg] = useState<Record<string, string>>({});
   const [openBrief, setOpenBrief] = useState<Record<string, boolean>>({});
   const [agentRun, setAgentRun] = useState<any>(null);
 
@@ -148,7 +153,23 @@ export default function AnalystView({ onBack, onOpenCampaign, onOpenDraft }: { o
   const runAgent = (agent: string, start: any) => setAgentRun({ agent, start });
   const allRecs = rep?.recommendations || [];
   const openRecs = allRecs.filter((r: any) => r.status === 'open' || r.status === 'queued');
-  const recs = [...(showDone ? allRecs : openRecs)].sort((a: any, b: any) => (a.priority || 3) - (b.priority || 3));
+  const RISK_ORDER: Record<string, number> = { low: 0, medium: 1, high: 2 };
+  const recs = [...(showDone ? allRecs : openRecs)]
+    .filter((r: any) => recFilter === 'all' || (recFilter === 'impact' && (r.impact || 3) >= 4) || (recFilter === 'safe' && r.risk === 'low') || (recFilter === 'direct' && r.change))
+    .sort((a: any, b: any) => (b.impact || 3) - (a.impact || 3) || (a.priority || 3) - (b.priority || 3) || (RISK_ORDER[a.risk] ?? 1) - (RISK_ORDER[b.risk] ?? 1));
+  const CHANGE_HE: Record<string, string> = {
+    pause_campaign: 'לעצור את הקמפיין', activate_campaign: 'להפעיל את הקמפיין', pause_adset: 'לעצור את הסט', activate_adset: 'להפעיל את הסט',
+    pause_ad: 'לעצור את המודעה', activate_ad: 'להפעיל את המודעה', set_adset_daily_budget: 'תקציב יומי לסט', set_campaign_daily_budget: 'תקציב יומי לקמפיין',
+    set_adset_age: 'טווח גיל', set_adset_genders: 'מגדר', set_adset_places: 'מיקומים', apply_value_rule_set: 'כללי ערך',
+  };
+  const execRec = async (r: any) => {
+    const params = edit[r.id] || null;
+    if (!window.confirm(`לבצע עכשיו במטא?\n${CHANGE_HE[r.change.action] || r.change.action} — ${r.change.targetName || ''}\n\nאפשר לבטל אחר כך ממסך הקמפיין.`)) return;
+    setExecMsg(m => ({ ...m, [r.id]: '…' }));
+    const d = await fetch(`/api/analyst/reports/${rep.id}/recommendations/${r.id}/execute`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ params }) }).then(x => x.json()).catch(() => null);
+    if (d?.recommendations) setRep({ ...rep, recommendations: d.recommendations });
+    setExecMsg(m => ({ ...m, [r.id]: d?.success ? '' : (d?.error || 'השינוי נכשל') }));
+  };
   const campName = (id: string) => rep?.campaigns?.find((c: any) => c.id === id)?.name || '';
   const allAlerts = (rep?.campaigns || []).flatMap((c: any) => c.alerts || []);
   // each recommendation has ONE action: the agent that carries it out. Optimizer suggestions (budget,
@@ -164,7 +185,7 @@ export default function AnalystView({ onBack, onOpenCampaign, onOpenDraft }: { o
   const openDetails = (id: string) => { setOpenCamp(o => ({ ...o, [id]: true })); setTab('details'); };
 
   const Tab = ({ id, n, label, count }: { id: typeof tab; n: number; label: string; count?: number }) => (
-    <button onClick={() => setTab(id)} className={`flex-1 rounded-lg px-2 py-2 text-sm font-bold border ${tab === id ? 'bg-[#075E54] text-white border-[#075E54]' : 'bg-white text-gray-700 border-gray-200 hover:bg-gray-50'}`}>
+    <button onClick={() => setTab(id)} className={`flex-1 rounded-lg px-1.5 py-2 text-xs sm:text-sm font-bold border ${tab === id ? 'bg-[#075E54] text-white border-[#075E54]' : 'bg-white text-gray-700 border-gray-200 hover:bg-gray-50'}`}>
       <span className="opacity-70">{n} · </span>{label}{count != null && count > 0 ? <span className={`mr-1 text-xs rounded-full px-1.5 ${tab === id ? 'bg-white/25' : 'bg-red-100 text-red-700'}`}>{count}</span> : null}
     </button>
   );
@@ -185,8 +206,9 @@ export default function AnalystView({ onBack, onOpenCampaign, onOpenDraft }: { o
         {rep?.report && (
           <div className="flex gap-2">
             <Tab id="status" n={1} label="מצב" />
-            <Tab id="recs" n={2} label="הצעות לביצוע" count={openRecs.length} />
-            <Tab id="details" n={3} label="פרטים" />
+            <Tab id="recs" n={2} label="הצעות" count={openRecs.length} />
+            <Tab id="manual" n={3} label="שינוי ידני" />
+            <Tab id="details" n={4} label="פרטים" />
           </div>
         )}
       </div>
@@ -256,7 +278,13 @@ export default function AnalystView({ onBack, onOpenCampaign, onOpenDraft }: { o
               <p className="text-xs text-gray-600">כל הצעה מוכנה לביצוע. הלחיצה מכינה את השינוי, ואתם מאשרים לפני שמשהו משתנה במטא. מודעות חדשות עולות מושהות.</p>
               <label className="text-xs text-gray-600 flex items-center gap-1 whitespace-nowrap"><input type="checkbox" checked={showDone} onChange={e => setShowDone(e.target.checked)} /> גם שטופלו</label>
             </div>
-            {!recs.length && <p className="text-sm text-gray-600 bg-green-50 rounded-lg p-3">✅ אין הצעות פתוחות.</p>}
+            <div className="flex flex-wrap gap-1.5 text-xs">
+              {([['all', 'הכל'], ['impact', '⭐ חשיבות גבוהה'], ['safe', '🟢 סיכון נמוך'], ['direct', '⚡ ביצוע מיידי']] as const).map(([id, l]) => (
+                <button key={id} onClick={() => setRecFilter(id)} className={`rounded-full px-2.5 py-1 border ${recFilter === id ? 'bg-gray-800 text-white border-gray-800' : 'bg-white border-gray-300 text-gray-700'}`}>{l}</button>
+              ))}
+              <span className="text-gray-400 self-center">ממוין לפי חשיבות, אחר כך דחיפות וסיכון</span>
+            </div>
+            {!recs.length && <p className="text-sm text-gray-600 bg-green-50 rounded-lg p-3">✅ אין הצעות {recFilter === 'all' ? 'פתוחות' : 'בסינון הזה'}.</p>}
             <div className="space-y-2">
               <button onClick={() => { const t = window.prompt('מה לבקש? (למשל: "להעביר תקציב לקהל שמביא תורים זולים" או "תוכנית לחודש הבא ב-150 ש\"ח ליום")'); if (t?.trim()) runAgent('campaign_planner', { reportId: rep.id, instruction: t.trim() }); }} className="w-full border-2 border-dashed border-sky-300 text-sky-800 rounded-xl py-2 text-sm font-bold hover:bg-sky-50">➕ לבקש שינוי משלי</button>
               {recs.map((r: any) => {
@@ -265,26 +293,51 @@ export default function AnalystView({ onBack, onOpenCampaign, onOpenDraft }: { o
                 return (
                   <div key={r.id} className={`rounded-xl border p-3 space-y-2 ${done ? 'bg-green-50 border-green-200' : dismissed ? 'opacity-50 border-gray-200' : r.priority === 1 ? 'border-red-200' : 'border-gray-200'}`}>
                     <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                      <span title="חשיבות" className="text-amber-500 tracking-tight">{'★'.repeat(r.impact || 3)}<span className="text-gray-300">{'★'.repeat(5 - (r.impact || 3))}</span></span>
+                      {r.risk && <span title={r.riskWhy || ''} className={`rounded px-1.5 ${(RISK_HE[r.risk] || RISK_HE.medium)[1]}`}>{(RISK_HE[r.risk] || RISK_HE.medium)[0]}</span>}
                       {r.priority === 1 && <span className="bg-red-100 text-red-700 font-bold rounded px-1.5">דחוף</span>}
                       <span className={`rounded px-1.5 border ${AGENTS[r.agent]?.cls || ''}`}>{AGENTS[r.agent]?.label || r.agent}</span>
                       {r.campaignId && <span className="text-gray-500 truncate">{campName(r.campaignId)}</span>}
                     </div>
                     <div className="font-bold">{r.title}</div>
                     <p className="text-sm text-gray-700">{r.why}</p>
+                    {r.expected && <p className="text-xs text-gray-600">📈 {r.expected}</p>}
+                    {r.riskWhy && <p className="text-xs text-gray-500">⚠️ {r.riskWhy}</p>}
                     {r.successMetric && <p className="text-xs text-gray-500">🎯 {r.successMetric}</p>}
+                    {r.change && !done && !dismissed && (() => {
+                      const ch = r.change, e = edit[r.id] || {}, set = (k: string, v: any) => setEdit(x => ({ ...x, [r.id]: { ...(x[r.id] || {}), [k]: v } }));
+                      return (
+                        <div className="rounded-lg bg-amber-50 border border-amber-200 p-2 text-xs space-y-1">
+                          <div><b>⚡ השינוי:</b> {CHANGE_HE[ch.action] || ch.action} — {ch.targetName || ch.targetId}</div>
+                          {/daily_budget/.test(ch.action) && <label className="flex items-center gap-1">תקציב יומי ({cur}): <input type="number" className="border rounded px-1 w-24" value={e.dailyBudget ?? ch.params.dailyBudget ?? ''} onChange={x => set('dailyBudget', Number(x.target.value))} />{rep.ilsRate ? <span className="text-gray-500">≈ ₪{Math.round((e.dailyBudget ?? ch.params.dailyBudget) * rep.ilsRate)}</span> : null}</label>}
+                          {ch.action === 'set_adset_age' && <label className="flex items-center gap-1">גיל: <input type="number" className="border rounded px-1 w-14" value={e.ageMin ?? ch.params.ageMin ?? ''} onChange={x => set('ageMin', Number(x.target.value))} /> עד <input type="number" className="border rounded px-1 w-14" value={e.ageMax ?? ch.params.ageMax ?? ''} onChange={x => set('ageMax', Number(x.target.value))} /></label>}
+                          {ch.action === 'set_adset_genders' && <div>מגדר: {ch.params.genders === 'female' ? 'נשים' : ch.params.genders === 'male' ? 'גברים' : 'כולם'}</div>}
+                          {ch.action === 'set_adset_places' && <div>מקומות: {ch.params.places.map((p: any) => `${p.name}${p.radiusKm ? ` +${p.radiusKm} ק״מ` : ''}`).join(' · ')}</div>}
+                          {execMsg[r.id] && execMsg[r.id] !== '…' && <div className="text-red-700">{execMsg[r.id]}</div>}
+                        </div>
+                      );
+                    })()}
+                    {done && r.result && <p className="text-xs text-green-800">{r.result.note || ''}</p>}
                     <button onClick={() => setOpenBrief(o => ({ ...o, [r.id]: !o[r.id] }))} className="text-xs text-blue-700 hover:underline">{openBrief[r.id] ? 'הסתר' : 'מה בדיוק ייעשה'}</button>
                     {openBrief[r.id] && <p className="text-xs text-gray-800 whitespace-pre-wrap bg-gray-50 rounded p-2">{r.brief}</p>}
                     <div className="flex flex-wrap items-center gap-2">
                       {done ? (
                         <>
-                          <span className="text-sm text-green-800 font-bold">✔️ בוצע</span>
+                          <span className="text-sm text-green-800 font-bold">✔️ בוצע{r.result?.by ? ` · ${r.result.by.split('@')[0]}` : ''}</span>
                           {r.jobId && <button onClick={() => runAgent(a.agent, { jobId: r.jobId })} className="text-xs text-blue-700 hover:underline">מה נעשה</button>}
                         </>
                       ) : dismissed ? (
                         <button onClick={() => decide(r.id, 'open')} className="text-xs text-blue-700 hover:underline">החזר</button>
                       ) : (
                         <>
-                          <button onClick={() => runAgent(a.agent, { reportId: rep.id, recId: r.id })} className={`${a.cls} text-white font-bold rounded-lg px-3 py-2 text-sm`}>{a.label}</button>
+                          {r.change ? (
+                            <>
+                              <button onClick={() => execRec(r)} disabled={execMsg[r.id] === '…' || r.status === 'running'} className="bg-[#075E54] hover:bg-[#064d45] text-white font-bold rounded-lg px-3 py-2 text-sm disabled:opacity-50">{execMsg[r.id] === '…' ? 'מבצע…' : '✅ בצע עכשיו'}</button>
+                              <button onClick={() => runAgent('campaign_planner', { reportId: rep.id, recId: r.id })} className="text-xs text-sky-700 hover:underline">או: תוכנית מלאה</button>
+                            </>
+                          ) : (
+                            <button onClick={() => runAgent(a.agent, { reportId: rep.id, recId: r.id })} className={`${a.cls} text-white font-bold rounded-lg px-3 py-2 text-sm`}>{a.label}</button>
+                          )}
                           <button onClick={() => decide(r.id, 'dismissed')} className="text-xs text-gray-600 hover:underline">לא רלוונטי</button>
                         </>
                       )}
@@ -296,7 +349,12 @@ export default function AnalystView({ onBack, onOpenCampaign, onOpenDraft }: { o
           </>
         )}
 
-        {/* ---------- 3. details ---------- */}
+        {/* ---------- 3. manual change, with the analyst's opinion first ---------- */}
+        {rep?.report && tab === 'manual' && (
+          <ManualChangePanel rep={rep} onChanged={mc => setRep({ ...rep, manualChanges: mc })} onAgent={(agent, start) => runAgent(agent, start)} />
+        )}
+
+        {/* ---------- 4. details ---------- */}
         {rep?.report && tab === 'details' && (
           <>
             {allAlerts.length > 0 && (

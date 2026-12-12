@@ -101,6 +101,38 @@ export function cleanChange(c: any, i: number) {
   };
 }
 
+// carry out ONE cleaned change (cleanChange's shape) — shared by the planner and the analyst's
+// recommendations / manual changes. The same checks as the optimizer: manualChange re-reads the target,
+// refuses a budget beyond ±50%, never pauses the last active ad / ad set; places are matched to Meta's
+// list first and nothing changes when a name isn't found. Everything is logged in mk_changes.
+export async function executeChange(ch: any, override: any, title: string): Promise<{ success: boolean; error?: string; note?: string; results?: any[] }> {
+  if (!DIRECT.includes(ch.action)) return { success: false, error: 'השינוי הזה לא מבוצע מכאן' };
+  try {
+    const params = { ...ch.params, ...(override && typeof override === 'object' ? override : {}) };
+    const campaignId = ch.campaignId || '';
+    if (ch.action === 'set_adset_places' || ch.action === 'set_adset_genders') {
+      const creds = await adsCredsForCurrentBusiness();
+      if (!creds) throw new Error('חסר טוקן פרסום של פייסבוק בפורטל');
+      let places: Place[] | null = null; const missing: string[] = [];
+      if (ch.action === 'set_adset_places') {
+        places = [];
+        for (const pl of params.places || []) {
+          if (pl.key) { places.push(pl); continue; }
+          const hits = await searchPlaces(creds.token, pl.name);
+          const hit = hits.find(h => h.type === 'city') || hits[0];
+          if (hit) places.push({ ...hit, radiusKm: hit.type === 'city' ? (pl.radiusKm ?? null) : null }); else missing.push(pl.name);
+        }
+        if (missing.length) throw new Error(`לא מצאנו במטא: ${missing.join(', ')} - לא בוצע שינוי`);
+        if (!places.length) throw new Error('אין מקומות - לא בוצע שינוי');
+      }
+      const ids = ch.targetIds?.length ? ch.targetIds : [ch.targetId];
+      const rs = await editAdsetsTargeting(await ensureTables(), creds, campaignId, ids, places, ch.action === 'set_adset_genders' ? params.genders : null);
+      return { success: rs.some((r: any) => r.ok), results: rs, error: rs.filter((r: any) => !r.ok).map((r: any) => `${r.name}: ${r.error}`).join(' · ') || undefined };
+    }
+    return await manualChange(campaignId, { action: ch.action, targetId: ch.targetId, params, title }) as any;
+  } catch (e: any) { return { success: false, error: e?.message || 'שגיאה' }; }
+}
+
 // keep the AI's plan inside what the builder can do
 export function cleanPlan(raw: any, bases: { id: string; name: string }[], fallbackBase: string | null) {
   const ids = new Set(bases.map(b => b.id));
@@ -226,30 +258,7 @@ export function registerPlannerRoutes(app: express.Express) {
       [id, currentTenant(), cid],
     );
     if (!claim.rowCount) return res.json({ success: false, error: 'השינוי כבר בוצע או בביצוע' });
-    let out: any;
-    try {
-      const params = { ...ch.params, ...(req.body?.params && typeof req.body.params === 'object' ? req.body.params : {}) };
-      const campaignId = ch.campaignId || '';
-      if (ch.action === 'set_adset_places' || ch.action === 'set_adset_genders') {
-        const creds = await adsCredsForCurrentBusiness();
-        if (!creds) throw new Error('חסר טוקן פרסום של פייסבוק בפורטל');
-        let places: Place[] | null = null; const missing: string[] = [];
-        if (ch.action === 'set_adset_places') {
-          places = [];
-          for (const pl of params.places || []) {
-            if (pl.key) { places.push(pl); continue; }
-            const hits = await searchPlaces(creds.token, pl.name);
-            const hit = hits.find(h => h.type === 'city') || hits[0];
-            if (hit) places.push({ ...hit, radiusKm: hit.type === 'city' ? (pl.radiusKm ?? null) : null }); else missing.push(pl.name);
-          }
-          if (missing.length) throw new Error(`לא מצאנו במטא: ${missing.join(', ')} - לא בוצע שינוי`);
-        }
-        const rs = await editAdsetsTargeting(await ensureTables(), creds, campaignId, ch.targetIds, places, ch.action === 'set_adset_genders' ? params.genders : null);
-        out = { success: rs.some((r: any) => r.ok), results: rs, error: rs.filter((r: any) => !r.ok).map((r: any) => `${r.name}: ${r.error}`).join(' · ') || undefined };
-      } else {
-        out = await manualChange(campaignId, { action: ch.action, targetId: ch.targetId, params, title: ch.what || 'שינוי מתוכנית הקמפיינים' });
-      }
-    } catch (e: any) { out = { success: false, error: e?.message || 'שגיאה' }; }
+    const out: any = await executeChange(ch, req.body?.params, ch.what || 'שינוי מתוכנית הקמפיינים');
     const cur = (await p.query(`SELECT output FROM mk_agent_jobs WHERE id = $1`, [id])).rows[0].output;
     for (const c of cur.changes) if (c.id === cid) { c.status = out?.success ? 'done' : 'failed'; c.result = { ok: !!out?.success, error: out?.error || null, note: out?.note || null, by: who(), at: new Date().toISOString() }; }
     await p.query(`UPDATE mk_agent_jobs SET output = $2::jsonb${out?.success ? `, status = 'applied', applied_by = $3, applied_at = now()` : ''} WHERE id = $1`, out?.success ? [id, JSON.stringify(cur), who()] : [id, JSON.stringify(cur)]);
