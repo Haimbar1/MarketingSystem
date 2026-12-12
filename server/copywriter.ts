@@ -212,7 +212,7 @@ export function jobOut(r: any) {
     appliedAt: r.applied_at, appliedBy: r.applied_by, result: r.result,
     analyst: r.input?.analyst || null, instruction: r.input?.instruction || null,
     current: r.input?.current || [], output: r.output,
-    input: { currency: r.input?.currency || null, ilsPerCurrencyUnit: r.input?.ilsPerCurrencyUnit ?? null, weekReview: r.input?.weekReview || null, ads: (r.input?.ads || []).map((a: any) => ({ adId: a.adId, name: a.name, kind: a.kind })) },
+    input: { currency: r.input?.currency || null, ilsPerCurrencyUnit: r.input?.ilsPerCurrencyUnit ?? null, weekReview: r.input?.weekReview || null, ads: (r.input?.ads || []).map((a: any) => ({ adId: a.adId, name: a.name, kind: a.kind, placementRules: !!a.placementRules })) },
   };
 }
 

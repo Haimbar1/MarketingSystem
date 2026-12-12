@@ -171,8 +171,8 @@ function ResizeBox({ jobId, onOutput, onMade, onAttach, attachCount }: { jobId: 
       </>}
       {made > 0 && !progress && (
         <div className="bg-green-50 border border-green-200 rounded p-2 space-y-1.5">
-          <p>✅ נוצרו {made} תמונות והן מסומנות (מופיעות למטה עם ✓). אפשר להוסיף עוד מהסוכן, ובסוף לצרף הכל יחד:</p>
-          <button onClick={onAttach} disabled={!attachCount} className="w-full bg-[#075E54] hover:bg-[#064d45] text-white text-sm font-bold rounded-lg px-3 py-2 disabled:opacity-50">➕ צרף עכשיו למודעות ({attachCount})</button>
+          <p>✅ נוצרו {made} תמונות והן מסומנות. למטה רואים בדיוק מה יעלה ולאיזו מודעה, ומשם מצרפים:</p>
+          <button onClick={onAttach} disabled={!attachCount} className="w-full bg-[#075E54] hover:bg-[#064d45] text-white text-sm font-bold rounded-lg px-3 py-2 disabled:opacity-50">👇 לראות מה יעלה ולצרף ({attachCount})</button>
         </div>
       )}
       {err && <p className="text-red-700">{err}</p>}
@@ -222,6 +222,25 @@ export default function CreativePanel({ start, onBack, onOpenCampaign }: { start
     ...(job?.output?.videoIdeas || []).filter((v: any) => v.video?.state === 'ready' && picked[`video:${v.id}`]).map((v: any) => ({ videoIdeaId: v.id, adId: v.adId })),
   ];
 
+  // what will be uploaded, with its picture, the ad it goes into and what happens there (Haim, 2026-12-12 —
+  // "as a user I don't understand which 3 pictures go up")
+  const preview = () => {
+    const ads = new Map<string, any>((job?.input?.ads || []).map((a: any) => [String(a.adId), a]));
+    const fate = (adId: string, video = false) => {
+      const ad = ads.get(String(adId));
+      if (ad?.kind === 'carousel') return { text: 'לא תעלה - מודעת קרוסלה (כרטיס מוסיפים ידנית ב"🖼️ מדיה")', cls: 'text-gray-500' };
+      if (mode === 'new_ad') return { text: 'מודעה חדשה מושהית לצדה', cls: 'text-sky-800' };
+      if (ad?.kind === 'flexible' && !ad?.placementRules) return { text: `${video ? 'הסרטון' : 'התמונה'} מתווספת למודעה - מטא בוחרת מה להציג`, cls: 'text-green-800' };
+      return { text: ad?.placementRules ? 'במודעה יש התאמה לפי מיקום → מודעה חדשה מושהית' : 'מודעה של תמונה / סרטון יחיד → מודעה חדשה מושהית', cls: 'text-sky-800' };
+    };
+    return [
+      ...(job?.output?.concepts || []).flatMap((c: any) => (c.images || []).filter((i: any) => picked[`${c.id}:${i.hash}`]).map((i: any) => ({ key: `${c.id}:${i.hash}`, hash: i.hash, url: i.url, title: c.title, aspect: c.aspect, adId: c.adId, adName: c.adName, ...fate(c.adId) }))),
+      ...(job?.output?.galleryPicks || []).filter((g: any) => picked[`gal:${g.hash}:${g.adId}`]).map((g: any) => ({ key: `gal:${g.hash}:${g.adId}`, hash: g.hash, url: g.url, title: 'מהגלריה', aspect: g.aspect, adId: g.adId, adName: g.adName, ...fate(g.adId) })),
+      ...(job?.output?.videoIdeas || []).filter((v: any) => v.video?.state === 'ready' && picked[`video:${v.id}`]).map((v: any) => ({ key: `video:${v.id}`, url: v.video.thumb, title: `🎬 ${v.title}`, aspect: v.aspect, adId: v.adId, adName: v.adName, ...fate(v.adId, true) })),
+    ];
+  };
+  const goToAttach = () => document.getElementById('mk-attach')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+
   const apply = async () => {
     const list = items();
     if (!list.length) return;
@@ -270,7 +289,7 @@ export default function CreativePanel({ start, onBack, onOpenCampaign }: { start
 
         {job && <GalleryPicks job={job} picked={picked} setPicked={setPicked} disabled={!!result || job.status !== 'draft'} onOutput={o => setJob((j: any) => ({ ...j, output: o }))} />}
 
-        {job?.status === 'draft' && !result && <ResizeBox jobId={job.id} onOutput={o => setJob((j: any) => ({ ...j, output: o }))} onMade={keys => setPicked(p => ({ ...p, ...Object.fromEntries(keys.map(k => [k, true])) }))} onAttach={apply} attachCount={items().length} />}
+        {job?.status === 'draft' && !result && <ResizeBox jobId={job.id} onOutput={o => setJob((j: any) => ({ ...j, output: o }))} onMade={keys => setPicked(p => ({ ...p, ...Object.fromEntries(keys.map(k => [k, true])) }))} onAttach={goToAttach} attachCount={items().length} />}
 
         {(out?.concepts || []).map((c: any) => (
           <div key={c.id} className="border border-gray-200 rounded-lg p-3 space-y-2 text-xs">
@@ -316,7 +335,27 @@ export default function CreativePanel({ start, onBack, onOpenCampaign }: { start
         )}
 
         {job && !result && job.status === 'draft' && (
-          <div className="border-t border-gray-100 pt-3 space-y-2">
+          <div id="mk-attach" className="border-t border-gray-100 pt-3 space-y-2">
+            {(() => {
+              const list = preview();
+              return list.length ? (
+                <div className="rounded-xl border-2 border-[#075E54]/30 bg-green-50/40 p-2.5 space-y-2 text-xs">
+                  <b className="text-sm">מה יעלה ({list.length}):</b>
+                  {list.map(x => (
+                    <div key={x.key} className="flex items-center gap-2 bg-white rounded-lg border border-gray-200 p-1.5">
+                      {x.url ? <img src={x.url} alt="" className="h-16 w-12 object-cover rounded border" /> : x.hash ? <SourceThumb hash={x.hash} /> : <span className="h-16 w-12 bg-gray-100 rounded" />}
+                      <div className="min-w-0 flex-1">
+                        <div className="font-bold truncate">{x.title} {x.aspect && <span className="bg-gray-100 rounded px-1 font-normal">{x.aspect}</span>}</div>
+                        <div className="text-gray-600 truncate">← {x.adName || 'מודעה'}</div>
+                        <div className={x.cls}>{x.text}</div>
+                      </div>
+                      <button onClick={() => setPicked(p => ({ ...p, [x.key]: false }))} title="להוציא מהרשימה" className="text-gray-400 hover:text-red-600 px-1 text-base">✕</button>
+                    </div>
+                  ))}
+                  <p className="text-gray-500">כל מה שנכנס לאותה מודעה עולה בשינוי אחד. המודעה חוזרת לבדיקה קצרה של מטא. אפשר לבטל אחר כך בטאב "שינויים".</p>
+                </div>
+              ) : <p className="text-xs text-gray-500">עוד לא סומנו תמונות או סרטונים להעלאה.</p>;
+            })()}
             <div className="text-xs space-y-1">
               <label className="flex items-start gap-1.5"><input type="radio" checked={mode === 'in_ad'} onChange={() => setMode('in_ad')} className="mt-0.5" /><span><b>➕ להוסיף למודעה הקיימת (מומלץ)</b> - התמונה מצטרפת לתמונות של המודעה ומטא בוחרת מה להציג לכל אחד. בקרוסלה - כרטיס נוסף.</span></label>
               <label className="flex items-start gap-1.5"><input type="radio" checked={mode === 'new_ad'} onChange={() => setMode('new_ad')} className="mt-0.5" /><span><b>🆕 מודעה חדשה מושהית</b> לצד הקיימת - כדי להשוות ביניהן; לא רצה עד שמפעילים.</span></label>
