@@ -41,7 +41,12 @@ export async function listVoices() {
   const key = await elKey();
   const r = await fetch(`${EL}/v1/voices`, { headers: { 'xi-api-key': key }, signal: AbortSignal.timeout(15000) });
   const d: any = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(`ElevenLabs: ${d?.detail?.message || d?.detail || r.status}`);
+  if (!r.ok) {
+    const msg = String(d?.detail?.message || d?.detail || r.status);
+    const perm = /missing the permission (\w+)/.exec(msg)?.[1];
+    if (perm) throw new Error(`למפתח של ElevenLabs חסרה הרשאה (${perm}). ב-ElevenLabs: הגדרות ← API Keys ← לערוך את המפתח (או ליצור חדש) ולתת: Voices - קריאה וכתיבה, Text to Speech - גישה. מפתח חדש מכניסים בפורטל ← מזהים וחיבורים.`);
+    throw new Error(`ElevenLabs: ${msg}`);
+  }
   const own = (d.voices || []).map((v: any) => ({ id: v.voice_id, name: v.name, preview: v.preview_url || '', labels: v.labels || {}, own: true }));
   const list = [...own];
   // נמרוד / מיכל not in the account's voices → look for them in ElevenLabs' shared library (Hebrew)

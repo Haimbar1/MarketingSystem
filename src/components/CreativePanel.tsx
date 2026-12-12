@@ -235,6 +235,14 @@ export default function CreativePanel({ start, onBack, onOpenCampaign }: { start
     if (!d?.success) setError(d?.error || 'ההעלאה נכשלה');
   };
 
+  const retryFailed = async () => {
+    setBusy('מנסה שוב…'); setError('');
+    const d = await post(`/api/agents/jobs/${job.id}/retry-failed`);
+    setBusy('');
+    if (d?.results) setResult((r: any) => ({ ...(r || {}), results: d.results }));
+    if (!d?.success) setError(d?.error || 'לא הצליח');
+  };
+
   const activate = async (adId: string) => {
     const d = await post(`/api/meta-ads/campaigns/${job.campaignId}/manual-change`, { action: 'activate_ad', targetId: adId });
     window.alert(d?.success ? 'המודעה הופעלה' : `ההפעלה נכשלה: ${d?.error || 'שגיאה'}`);
@@ -324,11 +332,14 @@ export default function CreativePanel({ start, onBack, onOpenCampaign }: { start
             <b className="text-sm">תוצאה</b>
             {(result.results || []).map((r: any, i: number) => (
               <div key={i} className={`rounded p-2 ${r.ok ? 'bg-green-50' : 'bg-red-50'}`}>
-                {r.ok ? '✅' : '❌'} {r.name}{r.conceptId?.startsWith?.('g:') ? ' (מהגלריה)' : r.videoIdeaId ? ' (סרטון)' : ''}: {r.ok ? (r.inAd ? 'התמונה נוספה למודעה (חוזרת לבדיקה קצרה של מטא)' : 'נוצרה מודעה חדשה מושהית') : r.error}
+                {r.ok ? '✅' : '❌'} {r.name}{r.conceptId?.startsWith?.('g:') ? ' (מהגלריה)' : r.videoIdeaId ? ' (סרטון)' : ''}: {r.ok ? (r.inAd ? 'התמונה נוספה למודעה (חוזרת לבדיקה קצרה של מטא)' : 'נוצרה מודעה חדשה מושהית') : /#613/.test(String(r.error)) ? 'מטא מרשה שינוי אחד למודעה כל 30 שניות - לא נוסף. לחצו "לנסות שוב" למטה' : r.error}
                 {r.note && <div className="text-amber-700">{r.note}</div>}
                 {r.ok && r.newAdId && <button onClick={() => activate(r.newAdId)} className="mr-2 bg-green-600 text-white rounded px-2 py-0.5">▶️ להפעיל</button>}
               </div>
             ))}
+            {(result.results || []).some((r: any) => !r.ok) && (
+              <button onClick={retryFailed} disabled={!!busy} className="w-full bg-amber-600 hover:bg-amber-700 text-white text-sm font-bold rounded-lg px-3 py-2 disabled:opacity-50">🔁 לנסות שוב את מה שנכשל ({(result.results || []).filter((r: any) => !r.ok).length}) - כל המדיה של מודעה בשינוי אחד</button>
+            )}
             {onOpenCampaign && job?.campaignId && <button onClick={() => onOpenCampaign({ id: job.campaignId, name: job.campaignName })} className="text-blue-700 hover:underline">פתח את הקמפיין</button>}
           </div>
         )}

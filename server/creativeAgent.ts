@@ -353,61 +353,98 @@ export function registerCreativeRoutes(app: express.Express) {
       await ensureJobs();
       const claim = (await p.query(`UPDATE mk_agent_jobs SET status = 'applying' WHERE id = $1 AND tenant_id = $2 AND agent = 'creative' AND status = 'draft' RETURNING *`, [Number(req.params.id), currentTenant()])).rows[0];
       if (!claim) return res.json({ success: false, error: 'המשימה כבר הוחלה או בוטלה' });
-      const ads = new Map<string, any>((claim.input?.ads || []).map((a: any) => [String(a.adId), a]));
-      const results: any[] = [];
-      // in_ad (default, Haim 2026-12-12): the picture is ADDED to the existing ad - a flexible ad gets one more
-      // picture and Meta picks what to show; a carousel gets a card. Where adding isn't possible in place (a single
-      // picture / video ad, or placement rules that allow only a replace) a new paused ad is made instead.
       const wantInAd = req.body?.mode !== 'new_ad';
-      // placement rules and pictures as they are in Meta now (the job's copy may be older)
-      const credsLive = await adsCredsForCurrentBusiness();
-      const live = new Map<string, any>();
-      const liveOf = async (ad: any) => {
-        if (ad.kind !== 'flexible' || !credsLive) return ad;
-        if (!live.has(ad.adId)) {
-          const r = await gget(ad.adId, credsLive.token, { fields: 'creative{asset_feed_spec}' });
-          const afs = r.data?.creative?.asset_feed_spec;
-          live.set(ad.adId, afs ? { ...ad, placementRules: Array.isArray(afs.asset_customization_rules) && afs.asset_customization_rules.length > 0, imageHashes: (afs.images || []).map((x: any) => x.hash) } : ad);
-        }
-        return live.get(ad.adId);
-      };
-      for (const it of (Array.isArray(req.body?.items) ? req.body.items : []).slice(0, 8)) {
-        const vIdea = it?.videoIdeaId ? claim.output?.videoIdeas?.find((x: any) => x.id === String(it.videoIdeaId)) : null;
-        if (it?.videoIdeaId) {
-          const vad0 = ads.get(String(it?.adId || vIdea?.adId));
-          const vad = vad0 ? await liveOf(vad0) : vad0;
-          if (!vIdea || vIdea.video?.state !== 'ready' || !vad) { results.push({ ok: false, error: 'הסרטון לא מוכן או מודעה לא מוכרת', videoIdeaId: it.videoIdeaId }); continue; }
-          // a video goes into a flexible ad next to the others, a carousel as a card; placement rules allow a
-          // video only in place of a video → there and in a single ad, a new paused ad
-          const canAdd = !vad.placementRules && (vad.kind === 'flexible' || vad.kind === 'carousel');
-          const inAd = wantInAd && canAdd;
-          const target = vad.kind === 'carousel' ? { kind: 'card', action: 'add' } : vad.kind === 'flexible' && !vad.placementRules ? { kind: 'feed', action: 'add' } : {};
-          const note = wantInAd && !canAdd ? (vad.placementRules ? 'במודעה יש התאמה לפי מיקום - נוצרה מודעה חדשה מושהית (בלי ההתאמה, מטא בוחרת מה להציג)' : 'מודעה של תמונה / סרטון יחיד - אי אפשר להוסיף לה סרטון, לכן נוצרה מודעה חדשה') : undefined;
-          const vTarget = vad.placementRules ? { kind: 'feed', action: 'add', dropRules: true } : target;
-          const r = await applyMediaToAd(vad.adId, { mode: inAd ? 'replace' : 'new_ad', media: { type: 'video', id: vIdea.video.videoId }, target: vTarget, newAdName: `${vad.name} · 🎬 ${vIdea.title}`.slice(0, 200) });
-          results.push({ ok: !!r.success, name: vad.name, videoIdeaId: vIdea.id, inAd, note, adId: vad.adId, newAdId: r.success && !inAd ? r.adId : undefined, error: r.success ? undefined : r.error });
-          continue;
-        }
-        const gp = it?.galleryHash ? (claim.output?.galleryPicks || []).find((x: any) => x.hash === String(it.galleryHash) && x.adId === String(it.adId)) : null;
-        const concept = gp ? { id: `g:${gp.hash}`, title: 'מהגלריה', adId: gp.adId, images: [{ hash: gp.hash }] } : claim.output?.concepts?.find((c: any) => c.id === String(it?.conceptId));
-        const image = gp ? concept?.images[0] : concept?.images?.find((x: any) => x.hash === String(it?.hash));
-        const ad0 = ads.get(String(it?.adId || concept?.adId));
-        const ad = ad0 ? await liveOf(ad0) : ad0;
-        if (!concept || !image || !ad) { results.push({ ok: false, error: 'תמונה או מודעה לא מוכרות', conceptId: it?.conceptId }); continue; }
-        // an ad with placement rules: the new picture takes a live picture's place (read now)
-        let target: any = targetFor(ad);
-        if (target === null) target = { kind: 'feed', action: 'add', dropRules: true }; // no picture to replace in place → a new ad without the rules
-        const canAdd = target?.action === 'add' && (ad.kind === 'flexible' || ad.kind === 'carousel');
-        const inAd = wantInAd && canAdd;
-        const note = wantInAd && !canAdd ? (ad.placementRules ? 'במודעה יש התאמה לפי מיקום - נוצרה מודעה חדשה מושהית (בלי ההתאמה, מטא בוחרת מה להציג)' : 'מודעה של תמונה / סרטון יחיד - אי אפשר להוסיף לה תמונה, לכן נוצרה מודעה חדשה') : undefined;
-        if (!inAd && ad.placementRules && ad.kind === 'flexible') target = { kind: 'feed', action: 'add', dropRules: true };
-        const r = await applyMediaToAd(ad.adId, { mode: inAd ? 'replace' : 'new_ad', media: { type: 'image', hash: image.hash }, target, newAdName: `${ad.name} · 🎨 ${concept.title}`.slice(0, 200) });
-        results.push({ ok: !!r.success, name: ad.name, conceptId: concept.id, inAd, note, adId: ad.adId, newAdId: r.success && !inAd ? r.adId : undefined, error: r.success ? undefined : r.error });
-      }
+      const results = await runApply(claim, (Array.isArray(req.body?.items) ? req.body.items : []).slice(0, 12), wantInAd);
       const ok = results.some(r => r.ok);
       await p.query(`UPDATE mk_agent_jobs SET status = $2, applied_by = $3, applied_at = now(), result = $4::jsonb WHERE id = $1`, [claim.id, ok ? 'applied' : 'draft', who(), JSON.stringify({ mode: wantInAd ? 'in_ad' : 'new_ad', results })]);
       if (ok) await markRec(p, claim.report_id ? Number(claim.report_id) : null, claim.rec_id, Number(claim.id));
       res.json({ success: ok, results, error: ok ? undefined : results.map(r => r.error).filter(Boolean).join(' · ') || 'לא נבחרו תמונות' });
     } catch (e: any) { res.json({ success: false, error: e?.message || 'שגיאה' }); }
   });
+
+  // 🔁 what failed in an applied job, again (Haim, 2026-12-12 - 6 of 8 pictures were refused by Meta's
+  // "one change to an ad per 30 seconds"; now they go in one change per ad)
+  app.post('/api/agents/jobs/:id/retry-failed', async (req, res) => {
+    if (!db()) return res.json({ success: false, error: 'צריך מסד נתונים' });
+    try {
+      const p = await ensureTables();
+      await ensureJobs();
+      const claim = (await p.query(`UPDATE mk_agent_jobs SET status = 'applying' WHERE id = $1 AND tenant_id = $2 AND agent = 'creative' AND status = 'applied' RETURNING *`, [Number(req.params.id), currentTenant()])).rows[0];
+      if (!claim) return res.json({ success: false, error: 'המשימה לא במצב שאפשר לנסות שוב' });
+      const prev: any[] = claim.result?.results || [];
+      const failed = prev.filter(r => !r.ok);
+      const items = failed.map(r => r.item || (String(r.conceptId || '').startsWith('g:')
+        ? { galleryHash: String(r.conceptId).slice(2), adId: r.adId }
+        : r.videoIdeaId ? { videoIdeaId: r.videoIdeaId, adId: r.adId }
+        : { conceptId: r.conceptId, hash: claim.output?.concepts?.find((c: any) => c.id === r.conceptId)?.images?.[0]?.hash, adId: r.adId }));
+      const wantInAd = claim.result?.mode !== 'new_ad';
+      const again = items.length ? await runApply(claim, items, wantInAd) : [];
+      const results = [...prev.filter(r => r.ok), ...again];
+      await p.query(`UPDATE mk_agent_jobs SET status = 'applied', result = $2::jsonb WHERE id = $1`, [claim.id, JSON.stringify({ ...(claim.result || {}), results })]);
+      res.json({ success: again.some(r => r.ok), results, error: again.some(r => r.ok) ? undefined : again.map(r => r.error).filter(Boolean)[0] || 'אין מה לנסות שוב' });
+    } catch (e: any) { res.json({ success: false, error: e?.message || 'שגיאה' }); }
+  });
+}
+
+// what each picked item is, then: everything added INTO one ad goes in one change (one new creative, one swap);
+// new paused ads are made one per item
+async function runApply(claim: any, rawItems: any[], wantInAd: boolean): Promise<any[]> {
+  const ads = new Map<string, any>((claim.input?.ads || []).map((a: any) => [String(a.adId), a]));
+  const results: any[] = [];
+  const credsLive = await adsCredsForCurrentBusiness();
+  const live = new Map<string, any>();
+  // placement rules and pictures as they are in Meta now (the job's copy may be older)
+  const liveOf = async (ad: any) => {
+    if (ad.kind !== 'flexible' || !credsLive) return ad;
+    if (!live.has(ad.adId)) {
+      const r = await gget(ad.adId, credsLive.token, { fields: 'creative{asset_feed_spec}' });
+      const afs = r.data?.creative?.asset_feed_spec;
+      live.set(ad.adId, afs ? { ...ad, placementRules: Array.isArray(afs.asset_customization_rules) && afs.asset_customization_rules.length > 0, imageHashes: (afs.images || []).map((x: any) => x.hash) } : ad);
+    }
+    return live.get(ad.adId);
+  };
+  const plans: any[] = [];
+  for (const it of rawItems) {
+    if (it?.videoIdeaId) {
+      const vIdea = claim.output?.videoIdeas?.find((x: any) => x.id === String(it.videoIdeaId));
+      const vad0 = ads.get(String(it?.adId || vIdea?.adId));
+      const vad = vad0 ? await liveOf(vad0) : vad0;
+      if (!vIdea || vIdea.video?.state !== 'ready' || !vad) { results.push({ ok: false, error: 'הסרטון לא מוכן או מודעה לא מוכרת', videoIdeaId: it.videoIdeaId, item: it }); continue; }
+      const canAdd = !vad.placementRules && (vad.kind === 'flexible' || vad.kind === 'carousel');
+      const inAd = wantInAd && canAdd;
+      const target = vad.kind === 'carousel' ? { kind: 'card', action: 'add' } : vad.kind === 'flexible' && !vad.placementRules ? { kind: 'feed', action: 'add' } : {};
+      const note = wantInAd && !canAdd ? (vad.placementRules ? 'במודעה יש התאמה לפי מיקום - נוצרה מודעה חדשה מושהית (בלי ההתאמה, מטא בוחרת מה להציג)' : 'מודעה של תמונה / סרטון יחיד - אי אפשר להוסיף לה סרטון, לכן נוצרה מודעה חדשה') : undefined;
+      plans.push({ it, ad: vad, inAd, note, target: vad.placementRules ? { kind: 'feed', action: 'add', dropRules: true } : target, media: { type: 'video', id: vIdea.video.videoId }, label: `🎬 ${vIdea.title}`, res: { videoIdeaId: vIdea.id } });
+      continue;
+    }
+    const gp = it?.galleryHash ? (claim.output?.galleryPicks || []).find((x: any) => x.hash === String(it.galleryHash) && x.adId === String(it.adId)) : null;
+    const concept = gp ? { id: `g:${gp.hash}`, title: 'מהגלריה', adId: gp.adId, images: [{ hash: gp.hash }] } : claim.output?.concepts?.find((c: any) => c.id === String(it?.conceptId));
+    const image = gp ? concept?.images[0] : concept?.images?.find((x: any) => x.hash === String(it?.hash));
+    const ad0 = ads.get(String(it?.adId || concept?.adId));
+    const ad = ad0 ? await liveOf(ad0) : ad0;
+    if (!concept || !image || !ad) { results.push({ ok: false, error: 'תמונה או מודעה לא מוכרות', conceptId: it?.conceptId, item: it }); continue; }
+    let target: any = targetFor(ad);
+    if (target === null) target = { kind: 'feed', action: 'add', dropRules: true };
+    const canAdd = target?.action === 'add' && (ad.kind === 'flexible' || ad.kind === 'carousel');
+    const inAd = wantInAd && canAdd;
+    const note = wantInAd && !canAdd ? (ad.placementRules ? 'במודעה יש התאמה לפי מיקום - נוצרה מודעה חדשה מושהית (בלי ההתאמה, מטא בוחרת מה להציג)' : 'מודעה של תמונה / סרטון יחיד - אי אפשר להוסיף לה תמונה, לכן נוצרה מודעה חדשה') : undefined;
+    if (!inAd && ad.placementRules && ad.kind === 'flexible') target = { kind: 'feed', action: 'add', dropRules: true };
+    plans.push({ it, ad, inAd, note, target, media: { type: 'image', hash: image.hash }, label: `🎨 ${concept.title}`, res: { conceptId: concept.id } });
+  }
+  // into an existing ad: grouped per ad (and target), one change each
+  const groups = new Map<string, any[]>();
+  for (const pl of plans.filter(x => x.inAd)) {
+    const k = `${pl.ad.adId}|${JSON.stringify(pl.target)}`;
+    groups.set(k, [...(groups.get(k) || []), pl]);
+  }
+  for (const g of groups.values()) {
+    const ad = g[0].ad;
+    const r = await applyMediaToAd(ad.adId, { mode: 'replace', mediaList: g.map(x => x.media), target: g[0].target });
+    for (const pl of g) results.push({ ok: !!r.success, name: ad.name, ...pl.res, inAd: true, adId: ad.adId, item: pl.it, error: r.success ? undefined : r.error });
+  }
+  for (const pl of plans.filter(x => !x.inAd)) {
+    const r = await applyMediaToAd(pl.ad.adId, { mode: 'new_ad', media: pl.media, target: pl.target, newAdName: `${pl.ad.name} · ${pl.label}`.slice(0, 200) });
+    results.push({ ok: !!r.success, name: pl.ad.name, ...pl.res, inAd: false, note: pl.note, adId: pl.ad.adId, item: pl.it, newAdId: r.success ? r.adId : undefined, error: r.success ? undefined : r.error });
+  }
+  return results;
 }

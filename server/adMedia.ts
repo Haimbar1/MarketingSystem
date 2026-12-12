@@ -217,29 +217,42 @@ export async function applyMediaToAd(adIdIn: string, b: any): Promise<any> {
     if (!ad.ok) return ({ success: false, error: metaErr(ad.data) });
     if (String(ad.data?.account_id || '') && `act_${ad.data.account_id}` !== creds.accountId) return ({ success: false, error: 'המודעה לא שייכת לחשבון המודעות של העסק' });
 
-    const m = b.media || (b.videoId ? { type: 'video', id: b.videoId } : null);
     const target: Target = b.target || (b.videoId ? { action: b.feed === 'replace' ? 'replace' : 'add', replaceId: b.replaceVideoId } : {});
+    const resolve = async (m: any): Promise<Media | { error: string } | null> => {
+      if (m?.type === 'video') {
+        const videoId = String(m.id || '').replace(/\D/g, '');
+        const v = await gget(videoId, creds.token, { fields: 'status,picture,thumbnails{uri,is_preferred}' });
+        const thumbs: any[] = v.data?.thumbnails?.data || [];
+        const thumb = (thumbs.find(t => t.is_preferred) || thumbs[0])?.uri || v.data?.picture || '';
+        if (!v.ok || v.data?.status?.video_status !== 'ready' || !thumb) return { error: 'הסרטון עוד בעיבוד אצל מטא - נסו שוב בעוד דקה' };
+        return { type: 'video', id: videoId, thumb };
+      }
+      if (m?.type === 'image') {
+        const hash = String(m.hash || '').replace(/[^\w]/g, '');
+        return hash ? { type: 'image', hash } : { error: 'התמונה לא הועלתה' };
+      }
+      return null;
+    };
+    // several pictures / videos into one ad = ONE new creative and ONE swap (Meta allows one change to an ad
+    // every 30 seconds - #613/4841018 - so adding them one by one failed from the second on)
+    const list: any[] = Array.isArray(b.mediaList) && b.mediaList.length ? b.mediaList : [b.media || (b.videoId ? { type: 'video', id: b.videoId } : null)];
     let media: Media | null = null;
-    if (m?.type === 'video') {
-      const videoId = String(m.id || '').replace(/\D/g, '');
-      const v = await gget(videoId, creds.token, { fields: 'status,picture,thumbnails{uri,is_preferred}' });
-      const thumbs: any[] = v.data?.thumbnails?.data || [];
-      const thumb = (thumbs.find(t => t.is_preferred) || thumbs[0])?.uri || v.data?.picture || '';
-      if (!v.ok || v.data?.status?.video_status !== 'ready' || !thumb) return ({ success: false, error: 'הסרטון עוד בעיבוד אצל מטא - נסו שוב בעוד דקה' });
-      media = { type: 'video', id: videoId, thumb };
-    } else if (m?.type === 'image') {
-      const hash = String(m.hash || '').replace(/[^\w]/g, '');
-      if (!hash) return ({ success: false, error: 'התמונה לא הועלתה' });
-      media = { type: 'image', hash };
-    } else if (target.action !== 'remove') return ({ success: false, error: 'לא נבחרה מדיה' });
-
-    const spec = creativeWithMedia(ad.data.creative, media, target);
-    if ('error' in spec) return ({ success: false, error: spec.error });
+    let cur: any = ad.data.creative;
+    let spec: any = null;
+    for (const m of list) {
+      const r = await resolve(m);
+      if (r && 'error' in r) return { success: false, error: r.error };
+      if (!r && target.action !== 'remove') return { success: false, error: 'לא נבחרה מדיה' };
+      media = r as Media | null;
+      spec = creativeWithMedia(cur, media, target);
+      if ('error' in spec) return { success: false, error: spec.error };
+      cur = { ...cur, ...spec };
+    }
     if ((spec as any).asset_feed_spec) fixAssetRules((spec as any).asset_feed_spec);
     const igOss = ad.data.creative?.object_story_spec;
     const ig = await instagramIdFor(creds.token, { oss: [igOss], creativeIds: [String(ad.data.creative?.id || '')], pageId: String(igOss?.page_id || '') });
     if (body0(spec)) withInstagram(spec, ig);
-    const what = target.action === 'remove' ? 'הסרת כרטיס' : media?.type === 'image' ? 'תמונה' : 'סרטון';
+    const what = target.action === 'remove' ? 'הסרת כרטיס' : list.length > 1 ? `${list.length} פריטי מדיה` : media?.type === 'image' ? 'תמונה' : 'סרטון';
     const body: Record<string, string> = { name: `${ad.data.creative?.name || ad.data.name} · ${what} ${new Date().toLocaleDateString('he-IL')}`.slice(0, 200) };
     for (const [k, val] of Object.entries(spec)) if (val != null) body[k] = typeof val === 'string' ? val : JSON.stringify(val);
     const cr = await postCreative(metaPost, `${creds.accountId}/adcreatives`, creds.token, body);
