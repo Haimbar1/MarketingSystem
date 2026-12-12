@@ -46,7 +46,9 @@ function VeoCheck() {
       <b>המפתח:</b> {r.keySource === 'business' ? `של העסק (מהפורטל, מסתיים ב-${r.keyTail})` : r.keySource === 'platform' ? `הכללי של SmartEsek (מסתיים ב-${r.keyTail}) - לעסק אין מפתח Gemini בפורטל` : 'אין מפתח'}<br />
       {!r.listOk ? <>❌ גוגל לא ענה לרשימת המודלים: {r.listError}</> : <>
         גוגל מראה למפתח הזה {r.models} מודלים. <b>Veo:</b> {r.veo.length ? r.veo.join(', ') : 'אף אחד'}<br />
-        {!r.veo.length && <>כשגוגל לא מראה אף Veo, הפרויקט של המפתח ב-Google AI Studio לא ב-Paid tier. מנוי Gemini / Google One לא נחשב - צריך חיוב (Billing) על הפרויקט של המפתח עצמו ב-aistudio.google.com ← API keys.</>}
+        {!r.veo.length && <>גוגל לא פותח את Veo למפתח הזה. זה קורה גם בפרויקט ב-Paid tier - למשל בחיוב מראש (Prepaid) או ב-Tier 1 - ואז צריך לבדוק ב-AI Studio את ה-Tier של הפרויקט ואת המכסה (Rate limits) של Veo, או לפנות לגוגל. מנוי Gemini / Google One לא נחשב.</>}
+        {!!r.videoLike?.length && <><br /><b>מודלים של וידאו שגוגל כן מראה:</b> {r.videoLike.join(', ')}</>}
+        {!!r.all?.length && <details className="mt-1"><summary className="cursor-pointer">כל {r.all.length} המודלים</summary><span dir="ltr" className="block text-[11px] text-gray-600 break-words">{r.all.join(', ')}</span></details>}
       </>}
     </span>
   );

@@ -102,7 +102,7 @@ export function veoUnavailableText(fromVault: boolean, attempts: { model: string
 }
 
 // A free check: list the key's models (no paid call) — which key, and whether it sees any Veo model
-export async function veoCheck(): Promise<{ keySource: 'business' | 'platform' | 'none'; keyTail?: string; listOk: boolean; listError?: string; models: number; veo: string[]; imageModels: string[] }> {
+export async function veoCheck(): Promise<{ keySource: 'business' | 'platform' | 'none'; keyTail?: string; listOk: boolean; listError?: string; models: number; veo: string[]; imageModels: string[]; videoLike?: string[]; all?: string[] }> {
   const { key, fromVault } = await geminiKey();
   if (!key) return { keySource: 'none', listOk: false, models: 0, veo: [], imageModels: [] };
   const base = { keySource: (fromVault ? 'business' : 'platform') as 'business' | 'platform', keyTail: key.slice(-4) };
@@ -111,7 +111,7 @@ export async function veoCheck(): Promise<{ keySource: 'business' | 'platform' |
     const d: any = await r.json().catch(() => ({}));
     if (!r.ok) return { ...base, listOk: false, listError: d?.error?.message || `HTTP ${r.status}`, models: 0, veo: [], imageModels: [] };
     const names: string[] = (d.models || []).map((m: any) => String(m.name || '').replace(/^models\//, ''));
-    return { ...base, listOk: true, models: names.length, veo: names.filter(n => /^veo/.test(n)), imageModels: names.filter(n => /image|imagen/.test(n) && !/embedding/.test(n)) };
+    return { ...base, listOk: true, models: names.length, veo: names.filter(n => /^veo/.test(n)), imageModels: names.filter(n => /image|imagen/.test(n) && !/embedding/.test(n)), videoLike: names.filter(n => /veo|video|omni/i.test(n)), all: names };
   } catch (e: any) { return { ...base, listOk: false, listError: e?.message || 'network', models: 0, veo: [], imageModels: [] }; }
 }
 
