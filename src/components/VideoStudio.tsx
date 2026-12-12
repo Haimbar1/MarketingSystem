@@ -10,6 +10,22 @@ import { uploadMedia } from '../utils/mediaUpload';
 
 const post = (url: string, body?: any, method = 'POST') => fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) }).then(r => r.json()).catch(() => ({ success: false, error: 'שגיאת רשת' }));
 
+// ▶️ one clear play / stop button for a scene's narration (the browser's own audio bar looked like a broken picture)
+function PlayAudio({ id }: { id: string }) {
+  const ref = useRef<HTMLAudioElement | null>(null);
+  const [state, setState] = useState<'idle' | 'loading' | 'playing'>('idle');
+  useEffect(() => () => { ref.current?.pause(); if (ref.current?.src) URL.revokeObjectURL(ref.current.src); }, [id]);
+  const toggle = async () => {
+    if (state === 'playing') { ref.current?.pause(); if (ref.current) ref.current.currentTime = 0; setState('idle'); return; }
+    try {
+      setState('loading');
+      if (!ref.current) { const a = new Audio(URL.createObjectURL(await loadAsset(id))); a.onended = () => setState('idle'); ref.current = a; }
+      await ref.current.play(); setState('playing');
+    } catch { setState('idle'); }
+  };
+  return <button onClick={toggle} className="bg-purple-600 hover:bg-purple-700 text-white rounded px-2 py-1 font-bold">{state === 'playing' ? '⏹️ עצור' : state === 'loading' ? '⏳ טוען…' : '▶️ השמע'}</button>;
+}
+
 function AssetMedia({ id, kind, className }: { id: string; kind: 'audio' | 'image' | 'video'; className?: string }) {
   const [url, setUrl] = useState('');
   useEffect(() => { let u = ''; loadAsset(id).then(b => { u = URL.createObjectURL(b); setUrl(u); }).catch(() => {}); return () => { if (u) URL.revokeObjectURL(u); }; }, [id]);
@@ -212,8 +228,8 @@ export default function VideoStudio({ jobId, idea, disabled, onOutput }: { jobId
             </label>
             {!dirty && (
               <div className="flex flex-wrap items-center gap-2 pt-1">
-                {s.audio ? <AssetMedia id={s.audio.assetId} kind="audio" /> : null}
-                <button disabled={disabled || !!busy || !idea.voice} title={!idea.voice ? 'קודם בוחרים קול למעלה' : busy ? 'מחכה שהפעולה הנוכחית תסתיים' : ''} onClick={() => voiceOne(s.id)} className="bg-white border border-purple-300 hover:bg-purple-50 rounded px-2 py-1 disabled:opacity-40 disabled:cursor-not-allowed">🔊 {s.audio ? 'הקרא שוב' : 'הקרא'}</button>
+                {s.audio ? <PlayAudio key={s.audio.assetId} id={s.audio.assetId} /> : null}
+                <button disabled={disabled || !!busy || !idea.voice} title={!idea.voice ? 'קודם בוחרים קול למעלה' : busy ? 'מחכה שהפעולה הנוכחית תסתיים' : ''} onClick={() => voiceOne(s.id)} className="bg-white border border-purple-300 hover:bg-purple-50 rounded px-2 py-1 disabled:opacity-40 disabled:cursor-not-allowed">{s.audio ? '🔄 הקרא מחדש' : '🔊 הקרא'}</button>
                 {s.visualAsset ? <AssetMedia id={s.visualAsset.assetId} kind={s.visualAsset.kind} /> : null}
                 {s.clip?.state === 'generating'
                   ? <span className="flex items-center gap-1 text-purple-700"><Loader2 className="w-3 h-3 animate-spin" /> הקליפ בהכנה…</span>

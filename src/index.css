@@ -3,3 +3,7 @@
 body {
   font-family: system-ui, -apple-system, "Segoe UI", Arial, sans-serif;
 }
+
+/* Tailwind 4 no longer gives buttons the hand cursor (Haim, 2026-12-12 — "it's clickable but the cursor doesn't look clickable") */
+button:not(:disabled), [role="button"]:not([aria-disabled="true"]), label[for], select { cursor: pointer; }
+button:disabled { cursor: not-allowed; }
