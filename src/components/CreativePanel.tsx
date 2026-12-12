@@ -91,52 +91,90 @@ function SourceThumb({ hash }: { hash: string }) {
 
 // 📐 the sizes an ad lacks, made from its own pictures (no new picture needed)
 const SIZE: Record<string, [number, number]> = { '4:5': [1080, 1350], '9:16': [1080, 1920], '1:1': [1080, 1080] };
-function ResizeBox({ jobId, onOutput }: { jobId: number; onOutput: (o: any) => void }) {
+function ResizeBox({ jobId, onOutput, onMade, onAttach, attachCount }: { jobId: number; onOutput: (o: any) => void; onMade: (keys: string[]) => void; onAttach: () => void; attachCount: number }) {
   const [ads, setAds] = useState<any[] | null>(null);
   const [err, setErr] = useState('');
-  const [busy, setBusy] = useState('');
-  const load = () => fetch(`/api/agents/jobs/${jobId}/resize-sources`).then(r => r.json()).then(d => d?.success ? setAds(d.ads) : setErr(d?.error || 'שגיאה')).catch(() => setErr('שגיאת רשת'));
+  const [sel, setSel] = useState<Record<string, boolean>>({});
+  const [progress, setProgress] = useState('');
+  const [made, setMade] = useState(0);
+  const load = () => fetch(`/api/agents/jobs/${jobId}/resize-sources`).then(r => r.json()).then(d => {
+    if (!d?.success) return setErr(d?.error || 'שגיאה');
+    setAds(d.ads);
+    // every missing size of every picture is ticked to start with
+    const s: Record<string, boolean> = {};
+    for (const a of d.ads) for (const i of a.images.slice(0, 4)) for (const asp of a.missing) s[`${a.adId}|${i.hash}|${asp}`] = true;
+    setSel(s);
+  }).catch(() => setErr('שגיאת רשת'));
   useEffect(() => { load(); }, [jobId]);
-  const make = async (ad: any, hash: string, aspect: string) => {
-    setBusy(`${ad.adId}:${aspect}`); setErr('');
-    try {
-      const blob = await fetch(`/api/agents/source-image/${hash}`).then(r => { if (!r.ok) throw new Error('לא הצלחתי לקרוא את התמונה הקיימת'); return r.blob(); });
-      const img = await createImageBitmap(blob);
-      const c = document.createElement('canvas'); c.width = img.width; c.height = img.height; c.getContext('2d')!.drawImage(img, 0, 0);
-      const el = new Image(); el.src = c.toDataURL('image/jpeg', 0.95); await el.decode();
-      const [w, h] = SIZE[aspect];
-      const out = await renderFormat(el, w, h, null);
-      const m = await uploadMedia(new File([out], `resize-${aspect.replace(':', 'x')}-${hash.slice(0, 6)}.jpg`, { type: 'image/jpeg' }), () => {});
-      if (m.type !== 'image') throw new Error('ההעלאה נכשלה');
-      const d = await post(`/api/agents/jobs/${jobId}/resized`, { adId: ad.adId, aspect, hash: m.hash, url: m.thumb.startsWith('blob:') ? null : m.thumb, fromHash: hash });
-      if (!d?.success) throw new Error(d?.error || 'שגיאה');
-      onOutput(d.output); load();
-    } catch (e: any) { setErr(e?.message || 'שגיאה'); }
-    setBusy('');
+  const makeOne = async (ad: any, hash: string, aspect: string) => {
+    const blob = await fetch(`/api/agents/source-image/${hash}`).then(r => { if (!r.ok) throw new Error('לא הצלחתי לקרוא את התמונה הקיימת'); return r.blob(); });
+    const img = await createImageBitmap(blob);
+    const c = document.createElement('canvas'); c.width = img.width; c.height = img.height; c.getContext('2d')!.drawImage(img, 0, 0);
+    const el = new Image(); el.src = c.toDataURL('image/jpeg', 0.95); await el.decode();
+    const [w, h] = SIZE[aspect];
+    const out = await renderFormat(el, w, h, null);
+    const m = await uploadMedia(new File([out], `resize-${aspect.replace(':', 'x')}-${hash.slice(0, 6)}.jpg`, { type: 'image/jpeg' }), () => {});
+    if (m.type !== 'image') throw new Error('ההעלאה נכשלה');
+    const d = await post(`/api/agents/jobs/${jobId}/resized`, { adId: ad.adId, aspect, hash: m.hash, url: m.thumb.startsWith('blob:') ? null : m.thumb, fromHash: hash });
+    if (!d?.success) throw new Error(d?.error || 'שגיאה');
+    onOutput(d.output);
+    const concept = (d.output?.concepts || []).find((x: any) => x.resized && (x.images || []).some((i: any) => i.hash === m.hash));
+    return concept ? `${concept.id}:${m.hash}` : '';
+  };
+  const makeAll = async () => {
+    const todo = (ads || []).flatMap(a => a.images.slice(0, 4).flatMap((i: any) => a.missing.filter((asp: string) => sel[`${a.adId}|${i.hash}|${asp}`]).map((asp: string) => ({ a, hash: i.hash, asp }))));
+    if (!todo.length) return;
+    setErr(''); const keys: string[] = []; const fails: string[] = [];
+    for (let n = 0; n < todo.length; n++) {
+      setProgress(`יוצר ${n + 1} מתוך ${todo.length}…`);
+      try { const k = await makeOne(todo[n].a, todo[n].hash, todo[n].asp); if (k) keys.push(k); }
+      catch (e: any) { fails.push(`${todo[n].asp}: ${e?.message || 'שגיאה'}`); }
+    }
+    setProgress('');
+    if (keys.length) { onMade(keys); setMade(m => m + keys.length); }
+    if (fails.length) setErr(`לא נוצרו ${fails.length}: ${fails.join(' · ')}`);
+    load();
   };
   if (!ads) return err ? <p className="text-xs text-red-700">{err}</p> : null;
   const need = ads.filter(a => a.missing.length && a.images.length);
-  if (!need.length) return null;
+  if (!need.length && !made) return null;
+  const count = Object.values(sel).filter(Boolean).length;
+  const setAll = (v: boolean) => setSel(s => Object.fromEntries(Object.keys(s).map(k => [k, v])));
   return (
     <div className="border border-sky-200 bg-sky-50 rounded-lg p-3 space-y-2 text-xs">
-      <b className="text-sm">📐 מידות חסרות - התאמה מהתמונות הקיימות</b>
-      <p className="text-gray-600">לא צריך תמונה חדשה בשביל מידה: התמונה שכבר רצה נכנסת שלמה למידה החסרה (על רקע מטושטש שלה). אחר כך מסמנים אותה למטה ומוסיפים למודעה - מטא תציג אותה במיקום המתאים.</p>
-      {need.map(a => (
-        <div key={a.adId} className="bg-white rounded p-2 space-y-1">
-          <b>{a.adName}</b> <span className="text-gray-500">יש: {[...new Set(a.images.map((i: any) => i.aspect))].join(', ') || '—'} · חסר: {a.missing.join(', ')}</span>
-          {a.images.slice(0, 4).map((i: any) => (
-            <div key={i.hash} className="flex flex-wrap items-center gap-1.5">
-              <SourceThumb hash={i.hash} />
-              <span className="text-gray-500">{i.aspect}</span>
-              {a.missing.map((asp: string) => (
-                <button key={asp} disabled={!!busy} onClick={() => make(a, i.hash, asp)} className="bg-sky-600 hover:bg-sky-700 text-white rounded px-2 py-1 disabled:opacity-50 flex items-center gap-1">
-                  {busy === `${a.adId}:${asp}` && <Loader2 className="w-3 h-3 animate-spin" />}📐 {asp}
-                </button>
-              ))}
-            </div>
-          ))}
+      <b className="text-sm">📐 מידות חסרות - מהתמונות הקיימות</b>
+      {need.length > 0 && <>
+        <p className="text-gray-600"><b>1.</b> סמנו אילו מידות ליצור (כולן מסומנות). <b>2.</b> לחצו "צור". <b>3.</b> לחצו "צרף למודעות". כל תמונה נכנסת שלמה למידה החסרה, על רקע מטושטש שלה, ומטא מציגה אותה במיקום המתאים.</p>
+        <div className="flex gap-3"><button onClick={() => setAll(true)} className="text-blue-700 hover:underline">סמן הכל</button><button onClick={() => setAll(false)} className="text-blue-700 hover:underline">נקה</button></div>
+        {need.map(a => (
+          <div key={a.adId} className="bg-white rounded p-2 space-y-1">
+            <b>{a.adName}</b> <span className="text-gray-500">יש: {[...new Set(a.images.map((i: any) => i.aspect))].join(', ') || '—'} · חסר: {a.missing.join(', ')}</span>
+            {a.images.slice(0, 4).map((i: any) => (
+              <div key={i.hash} className="flex flex-wrap items-center gap-2">
+                <SourceThumb hash={i.hash} />
+                <span className="text-gray-500 w-8">{i.aspect}</span>
+                {a.missing.map((asp: string) => {
+                  const k = `${a.adId}|${i.hash}|${asp}`;
+                  return (
+                    <label key={asp} className={`flex items-center gap-1 rounded-lg border-2 px-2 py-1 cursor-pointer hover:shadow ${sel[k] ? 'border-sky-600 bg-sky-100 font-bold' : 'border-gray-200 text-gray-500'}`}>
+                      <input type="checkbox" checked={!!sel[k]} onChange={e => setSel(s => ({ ...s, [k]: e.target.checked }))} disabled={!!progress} /> {asp}
+                    </label>
+                  );
+                })}
+              </div>
+            ))}
+          </div>
+        ))}
+        <button onClick={makeAll} disabled={!!progress || !count} className="w-full bg-sky-600 hover:bg-sky-700 text-white text-sm font-bold rounded-lg px-3 py-2 disabled:opacity-50 flex items-center justify-center gap-1.5">
+          {progress ? <><Loader2 className="w-4 h-4 animate-spin" /> {progress}</> : `📐 צור ${count} מידות שסומנו`}
+        </button>
+      </>}
+      {made > 0 && !progress && (
+        <div className="bg-green-50 border border-green-200 rounded p-2 space-y-1.5">
+          <p>✅ נוצרו {made} תמונות והן מסומנות (מופיעות למטה עם ✓). אפשר להוסיף עוד מהסוכן, ובסוף לצרף הכל יחד:</p>
+          <button onClick={onAttach} disabled={!attachCount} className="w-full bg-[#075E54] hover:bg-[#064d45] text-white text-sm font-bold rounded-lg px-3 py-2 disabled:opacity-50">➕ צרף עכשיו למודעות ({attachCount})</button>
         </div>
-      ))}
+      )}
       {err && <p className="text-red-700">{err}</p>}
     </div>
   );
@@ -224,7 +262,7 @@ export default function CreativePanel({ start, onBack, onOpenCampaign }: { start
 
         {job && <GalleryPicks job={job} picked={picked} setPicked={setPicked} disabled={!!result || job.status !== 'draft'} onOutput={o => setJob((j: any) => ({ ...j, output: o }))} />}
 
-        {job?.status === 'draft' && !result && <ResizeBox jobId={job.id} onOutput={o => setJob((j: any) => ({ ...j, output: o }))} />}
+        {job?.status === 'draft' && !result && <ResizeBox jobId={job.id} onOutput={o => setJob((j: any) => ({ ...j, output: o }))} onMade={keys => setPicked(p => ({ ...p, ...Object.fromEntries(keys.map(k => [k, true])) }))} onAttach={apply} attachCount={items().length} />}
 
         {(out?.concepts || []).map((c: any) => (
           <div key={c.id} className="border border-gray-200 rounded-lg p-3 space-y-2 text-xs">
