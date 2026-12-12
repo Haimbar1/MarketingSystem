@@ -105,7 +105,7 @@ function AdCard({ a, cur }: { a: any; cur: string }) {
   );
 }
 
-export default function AnalystView({ onBack, onOpenCampaign, onOpenDraft, initialTab, focusCampaign }: { onBack: () => void; onOpenCampaign: (c: { id: string; name: string }) => void; onOpenDraft?: (id: number) => void; initialTab?: 'status' | 'recs' | 'changes' | 'manual' | 'details' | 'campaign'; focusCampaign?: { id: string; name: string } | null }) {
+export default function AnalystView({ onBack, onOpenCampaign, onOpenDraft, initialTab, focusCampaign, allCampaigns }: { onBack: () => void; onOpenCampaign: (c: { id: string; name: string }) => void; onOpenDraft?: (id: number) => void; initialTab?: 'status' | 'recs' | 'changes' | 'manual' | 'details' | 'campaign'; focusCampaign?: { id: string; name: string } | null; allCampaigns?: { id: string; name: string; status: string }[] }) {
   const [rep, setRep] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState('');
@@ -275,6 +275,18 @@ export default function AnalystView({ onBack, onOpenCampaign, onOpenDraft, initi
               <div className="flex items-center gap-2"><b>המצב היום</b><Health h={rep.report.health} /></div>
               <p className="text-sm text-gray-800 whitespace-pre-wrap leading-relaxed">{rep.report.summary}</p>
             </div>
+            {/* the weeks compared (the CRM dashboard's bottom line = the whole account) — pick a week to find out
+                what made it good and go back to it (Haim, 2026-12-12: "don't lose the weeks comparison") */}
+            {(() => {
+              const weeks = (focus ? visible[0] : rep.campaigns?.find((c: any) => c.weeks?.length))?.weeks;
+              return weeks?.length ? (
+                <div className="rounded-xl border border-gray-200 p-3 space-y-1">
+                  <b>📈 השוואת שבועות - 60 יום{focus ? '' : ' (כל חשבון המודעות)'}</b>
+                  <p className="text-xs text-gray-500">בוחרים שבוע טוב ← האנליסט בודק מה גרם לו ומציע לחזור להגדרות שלו, לביצוע בלחיצה.</p>
+                  <TrendWithWeekPick weeks={weeks} onPick={w => runAgent('campaign_planner', { weekReview: { since: w.since, until: w.until, weeks, ...(focus ? { campaignId: focus.id } : {}) } })} />
+                </div>
+              ) : null;
+            })()}
             {visible.map((c: any) => {
               const note = rep.report?.campaigns?.find((x: any) => x.campaignId === c.id);
               const m = k30(c), w = k7(c);
@@ -315,6 +327,18 @@ export default function AnalystView({ onBack, onOpenCampaign, onOpenDraft, initi
                 </div>
               );
             })}
+            {!focus && (() => {
+              const inRep = new Set((rep.campaigns || []).map((c: any) => c.id));
+              const others = (allCampaigns || []).filter(c => !inRep.has(c.id) && !['DELETED', 'ARCHIVED'].includes(c.status));
+              return others.length ? (
+                <details className="rounded-xl border border-gray-200 p-3 text-xs">
+                  <summary className="cursor-pointer font-bold text-gray-700">קמפיינים נוספים שלא בניתוח ({others.length}) - מושהים / בלי הוצאה</summary>
+                  <div className="flex flex-wrap gap-1.5 mt-2">
+                    {others.map(c => <button key={c.id} onClick={() => openCampaign({ id: c.id, name: c.name })} className="border border-gray-300 rounded-lg px-2 py-1 hover:bg-gray-50">🧩 {c.name}</button>)}
+                  </div>
+                </details>
+              ) : null;
+            })()}
             {openRecs.length > 0 && (
               <button onClick={() => setTab('recs')} className="w-full bg-[#075E54] hover:bg-[#064d45] text-white font-bold rounded-xl py-3">
                 💡 {openRecs.length} הצעות מחכות לביצוע ←

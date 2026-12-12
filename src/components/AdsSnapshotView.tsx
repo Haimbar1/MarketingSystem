@@ -247,7 +247,7 @@ export default function AdsSnapshotView() {
 
   // the campaign's analysis opens in the page, in place of the list (Haim, 2026-11-19 - not a pop-up)
   if (optimizeFor) return <CampaignOptimizer campaign={optimizeFor} onBack={() => setOptimizeFor(null)} onOpenAnalyst={tab => { const c = optimizeFor; setOptimizeFor(null); setAnalyst({ tab, focus: c }); }} />;
-  if (analyst) return <AnalystView initialTab={analyst.tab} focusCampaign={analyst.focus || null} onBack={() => setAnalyst(false)} onOpenCampaign={c => setAnalyst({ tab: 'campaign', focus: c })} onOpenDraft={id => { setAnalyst(false); setBuilding(id); }} />;
+  if (analyst) return <AnalystView allCampaigns={(snap?.campaigns?.data || []).map((c: any) => ({ id: String(c.id), name: c.name, status: String(c.effective_status || '') }))} initialTab={analyst.tab} focusCampaign={analyst.focus || null} onBack={() => setAnalyst(false)} onOpenCampaign={c => setAnalyst({ tab: 'campaign', focus: c })} onOpenDraft={id => { setAnalyst(false); setBuilding(id); }} />;
   if (building) return <NewCampaignBuilder openDraftId={typeof building === 'number' ? building : null} onBack={() => { setBuilding(false); load(); }} />;
 
   return (
