@@ -27,7 +27,8 @@ export default function TrendWithWeekPick({ weeks, onPick }: { weeks: Week[]; on
             const cb = per(w.spendIls, w.booked), on = w.key === selected;
             return (
               <button key={w.key} onClick={() => setSelected(on ? null : w.key)} dir="rtl"
-                className={`text-[10px] leading-tight rounded-lg border px-1 py-1 text-center ${on ? 'bg-amber-100 border-amber-500 ring-2 ring-amber-400' : w.key === best ? 'bg-white border-amber-300' : 'bg-white border-gray-200 hover:bg-sky-100'}`}>
+                title={`לבחור את השבוע ${dd(w.since)}`}
+                className={`text-[10px] leading-tight rounded-lg border px-1 py-1 text-center cursor-pointer transition-all duration-150 hover:-translate-y-0.5 hover:shadow-md active:translate-y-0 ${on ? 'bg-amber-100 border-amber-500 ring-2 ring-amber-400' : w.key === best ? 'bg-white border-amber-300 hover:bg-amber-50 hover:border-amber-500' : 'bg-white border-gray-200 hover:bg-sky-100 hover:border-sky-400'}`}>
                 <div className="font-bold">{w.key === best ? '⭐' : ''}<span dir="ltr">{dd(w.since)}</span></div>
                 <div className="text-gray-600">{w.leads} לידים</div>
                 <div className="text-gray-600">{cb != null ? `₪${Math.round(cb)} לתור` : '—'}</div>
@@ -36,7 +37,7 @@ export default function TrendWithWeekPick({ weeks, onPick }: { weeks: Week[]; on
           })}
         </div>
         {sel ? (
-          <button onClick={() => onPick(sel)} className="w-full bg-sky-600 hover:bg-sky-700 text-white font-bold rounded-lg py-2 text-sm">
+          <button onClick={() => onPick(sel)} className="w-full bg-sky-600 hover:bg-sky-700 hover:shadow-md cursor-pointer transition-all text-white font-bold rounded-lg py-2 text-sm">
             🔍 לבדוק את השבוע <span dir="ltr">{dd(sel.since)}–{dd(sel.until)}</span> — מה רץ אז ואיך לחזור אליו
           </button>
         ) : <p className="text-[11px] text-gray-500">⭐ = השבוע עם התור הזול ביותר. לוחצים על שבוע כדי לסמן אותו בגרף.</p>}
