@@ -7,4 +7,8 @@ import { startVersionCheck } from './versionCheck';
 
 startVersionCheck();
 
-createRoot(document.getElementById('root')!).render(<React.StrictMode><App /></React.StrictMode>);
+import FilmReview from './components/FilmReview';
+
+// 🎬 a film sent to the business owner for approval: /?review=<token> — no login, no app around it
+const reviewToken = new URLSearchParams(location.search).get('review');
+createRoot(document.getElementById('root')!).render(<React.StrictMode>{reviewToken ? <FilmReview token={reviewToken} /> : <App />}</React.StrictMode>);

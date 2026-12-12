@@ -22,6 +22,7 @@ import { registerAnalystCron, registerAnalystRoutes } from './server/analyst.js'
 import { registerCopywriterRoutes } from './server/copywriter.js';
 import { registerCreativeRoutes } from './server/creativeAgent.js';
 import { registerVideoStudioRoutes } from './server/videoStudio.js';
+import { registerVideoReviewRoutes, registerVideoReviewPublicRoutes } from './server/videoReview.js';
 import { registerGalleryRoutes } from './server/gallery.js';
 import { registerActivityRoutes } from './server/activity.js';
 import { registerPlannerRoutes } from './server/campaignPlanner.js';
@@ -54,6 +55,8 @@ export async function createApp({ serveFrontend }: { serveFrontend: boolean }) {
   registerOrganicPublicRoutes(app);
   // the analyst's daily run (Vercel cron)
   registerAnalystCron(app);
+  // 🎬 the owner approves a film from a signed link (no login)
+  registerVideoReviewPublicRoutes(app);
 
   app.use('/api', (req, res, next) => {
     const claims = verifySession(String(req.headers[SESSION_HEADER] || '').trim());
@@ -88,6 +91,7 @@ export async function createApp({ serveFrontend }: { serveFrontend: boolean }) {
   // 🎨 the creative agent: picture concepts → AI pictures in the right sizes → new paused ads
   registerCreativeRoutes(app);
   registerVideoStudioRoutes(app);
+  registerVideoReviewRoutes(app);
   registerGalleryRoutes(app);
   registerActivityRoutes(app);
   registerPlannerRoutes(app);

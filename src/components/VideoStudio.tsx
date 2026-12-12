@@ -18,6 +18,24 @@ const MUSIC_MOODS: [string, string][] = [
 ];
 const sceneSec = (s: any) => Math.max(Number(s.seconds) || 4, s.line ? s.line.split(/\s+/).length / 2.5 + 0.6 : 0);
 
+// 💾 the joined film is kept on the server (server/videoReview.ts) — so it survives a refresh and can be sent for approval
+async function saveFilm(base: string, blob: Blob, seconds: number, onPct: (p: number) => void) {
+  const st = await post(`${base}/film/start`, { size: blob.size, mime: blob.type });
+  if (!st?.success) throw new Error(st?.error || 'שמירת הסרטון נכשלה');
+  const PIECE = 3 * 1024 * 1024;
+  let pos = 0;
+  while (pos < blob.size) {
+    const r = await fetch(`${base}/film/chunk?uploadId=${st.uploadId}&pos=${pos}`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: blob.slice(pos, pos + PIECE) }).then(x => x.json()).catch(() => null);
+    if (r?.success) pos = r.position;
+    else if (typeof r?.position === 'number') pos = r.position;
+    else throw new Error(r?.error || 'שמירת הסרטון נכשלה (רשת)');
+    onPct(Math.round((pos / blob.size) * 100));
+  }
+  const f = await post(`${base}/film/finish`, { uploadId: st.uploadId, size: blob.size, seconds });
+  if (!f?.success) throw new Error(f?.error || 'שמירת הסרטון נכשלה');
+  return f;
+}
+
 const post = (url: string, body?: any, method = 'POST') => fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) }).then(r => r.json()).catch(() => ({ success: false, error: 'שגיאת רשת' }));
 
 // ▶️ one clear play / stop button for a scene's narration (the browser's own audio bar looked like a broken picture)
@@ -81,6 +99,15 @@ export default function VideoStudio({ jobId, idea, disabled, onOutput }: { jobId
   const [autoJoin, setAutoJoin] = useState(false);
   const [onScene, setOnScene] = useState<{ sid: string; err?: string } | null>(null);
   const [needVoice, setNeedVoice] = useState(false);
+  const [filmSave, setFilmSave] = useState<{ state: 'saving' | 'saved' | 'failed'; pct?: number; err?: string } | null>(null);
+  const [share, setShare] = useState<{ url: string; copied?: boolean } | null>(null);
+  // the saved film comes back after a refresh / from another device
+  useEffect(() => {
+    if (film || !idea.film?.assetId) return;
+    let off = false;
+    loadAsset(idea.film.assetId).then(b => { if (!off) setFilm(f => f || { blob: b, url: URL.createObjectURL(b) }); }).catch(() => {});
+    return () => { off = true; };
+  }, [idea.film?.assetId]);
   const [musicPrompt, setMusicPrompt] = useState<string>(idea.musicPrompt || '');
   useEffect(() => { setMusicPrompt(idea.musicPrompt || ''); }, [idea.musicPrompt]);
   const musicOn = idea.musicOn !== false;
@@ -151,6 +178,8 @@ export default function VideoStudio({ jobId, idea, disabled, onOutput }: { jobId
       const blob = await composeVideo(list, idea.aspect === '16:9' ? '16:9' : '9:16', setPct, { style: capStyle, brand: capStyle === 'brand' ? colors : undefined }, { music, colors });
       if (film) URL.revokeObjectURL(film.url);
       setFilm({ blob, url: URL.createObjectURL(blob) });
+      setShare(null);
+      keepFilm(blob);
     } catch (e: any) { setErr(e?.message || 'החיבור נכשל'); }
   });
   // 🎬 one button for everything after the script (Haim, 2026-12-12 — "no clear place to tell it to make the video
@@ -179,6 +208,27 @@ export default function VideoStudio({ jobId, idea, disabled, onOutput }: { jobId
   };
   useEffect(() => { if (autoJoin && ready && !busy) { setAutoJoin(false); join(); } }, [autoJoin, ready, busy]);
   const voiced = scenes.filter(s => !s.line || s.audio).length, shown = scenes.filter(hasVisual).length;
+
+  const keepFilm = async (blob: Blob) => {
+    setFilmSave({ state: 'saving', pct: 0 });
+    try {
+      const f = await saveFilm(base, blob, Math.round(scenes.reduce((a, s) => a + sceneSec(s), 0)), p => setFilmSave({ state: 'saving', pct: p }));
+      onOutput(f.output); setFilmSave({ state: 'saved' });
+    } catch (e: any) { setFilmSave({ state: 'failed', err: e?.message || 'שמירה נכשלה' }); }
+  };
+  const makeLink = () => run('מכין קישור…', async () => {
+    const d = await post(`${base}/film/share`);
+    if (!d?.success) { setErr(d?.error || 'שגיאה'); return; }
+    let copied = false;
+    try { await navigator.clipboard.writeText(d.url); copied = true; } catch { /* no clipboard */ }
+    setShare({ url: d.url, copied });
+  });
+  const checkAnswer = () => run('בודק אם יש תשובה…', async () => {
+    const d = await fetch(`/api/agents/jobs/${jobId}`).then(r => r.json()).catch(() => null);
+    if (d?.job?.output) onOutput(d.job.output);
+  });
+  const review = idea.film && idea.review?.assetId === idea.film.assetId ? idea.review : null;
+  const fmt = (iso: string) => new Date(iso).toLocaleString('he-IL', { day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit' });
 
   const upload = () => run('מעלה לספריית הסרטונים של מטא…', async () => {
     if (!film) return;
@@ -357,6 +407,30 @@ export default function VideoStudio({ jobId, idea, disabled, onOutput }: { jobId
           {film && (
             <div className="space-y-2">
               <video src={film.url} controls playsInline className="max-h-96 rounded border" />
+              <div className="text-gray-700">
+                {filmSave?.state === 'saving' ? <span className="text-purple-800">💾 שומר את הסרטון… {filmSave.pct || 0}%</span>
+                  : filmSave?.state === 'failed' ? <span className="text-red-700">❌ הסרטון לא נשמר: {filmSave.err} <button onClick={() => keepFilm(film.blob)} className="underline font-bold">נסה שוב</button></span>
+                  : idea.film ? <span>💾 הסרטון שמור במערכת ({fmt(idea.film.at)}) - נשאר גם אחרי רענון, בלי להעלות למטא.</span> : null}
+              </div>
+              {idea.film && filmSave?.state !== 'saving' && (
+                <div className="bg-white border border-purple-200 rounded p-2 space-y-1.5">
+                  <b>👀 אישור של בעל העסק</b>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button onClick={makeLink} disabled={!!busy} className="bg-purple-700 hover:bg-purple-800 text-white rounded px-3 py-1.5 font-bold">🔗 קישור לאישור</button>
+                    {share && <>
+                      <a href={`https://wa.me/?text=${encodeURIComponent(`היי, הכנו סרטון למודעה "${idea.title || ''}" 🎬\nאפשר לצפות ולאשר (או לבקש שינויים) כאן:\n${share.url}`)}`} target="_blank" rel="noreferrer" className="bg-[#25D366] text-white rounded px-3 py-1.5 font-bold">שלח בוואטסאפ</a>
+                      <a href={share.url} target="_blank" rel="noreferrer" className="underline">פתח את הדף</a>
+                      <span className="text-gray-500">{share.copied ? '✔️ הקישור הועתק' : ''}</span>
+                    </>}
+                    <button onClick={checkAnswer} disabled={!!busy} className="mr-auto text-purple-800 underline">🔄 בדוק תשובה</button>
+                  </div>
+                  {share && <input readOnly value={share.url} onFocus={e => e.target.select()} dir="ltr" className="w-full border border-gray-200 rounded p-1 text-[11px] text-gray-600" />}
+                  {!review || review.state === 'pending' ? <p className="text-gray-500">⏳ עוד לא התקבלה תשובה. הקישור תמיד מראה את הגרסה האחרונה ששמרתם (בתוקף 60 יום).</p>
+                    : review.state === 'approved' ? <p className="bg-green-50 text-green-800 rounded p-2 font-bold">✅ אושר{review.name ? ` ע"י ${review.name}` : ''} · {fmt(review.at)}</p>
+                    : <div className="bg-amber-50 text-amber-900 rounded p-2"><b>✏️ ביקש/ה שינויים{review.name ? ` (${review.name})` : ''} · {fmt(review.at)}</b><p className="whitespace-pre-wrap">{review.note}</p>
+                      <button onClick={() => setInstruction(review.note)} className="underline mt-1">✨ להעביר את הבקשה ל"שנה לפי הוראה"</button></div>}
+                </div>
+              )}
               {idea.video?.state === 'processing' ? <p className="text-purple-800">⏳ מטא מעבדת את הסרטון…</p>
                 : idea.video?.state === 'ready' ? null
                 : <button onClick={upload} disabled={!!busy} className="bg-[#075E54] text-white rounded-lg px-4 py-2 font-bold">⬆️ מאשר - העלה לספריית מטא</button>}
