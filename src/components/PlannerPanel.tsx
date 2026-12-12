@@ -62,7 +62,7 @@ export default function PlannerPanel({ start, onBack, onOpenCampaign, onOpenDraf
       <div className="p-4 border-b border-gray-100">
         <button onClick={onBack} className="text-xs text-blue-700 hover:underline">← חזרה לאנליסט</button>
         <h3 className="font-bold text-gray-800">🧭 סוכן תכנון הקמפיין</h3>
-        <p className="text-xs text-gray-500">מכין תוכנית למבנה החשבון ולקמפיינים חדשים. קמפיין חדש נבנה כטיוטה בבונה הקמפיינים, נבדק אצלכם ועולה מושהה - שום דבר לא רץ עד שמפעילים.</p>
+        <p className="text-xs text-gray-500">שינוי בקמפיין קיים (גיל, מגדר, מיקום, תקציב, עצירה) מבוצע על הסט או המודעה הקיימים, בלחיצה על "✅ בצע". קמפיין חדש מוצע רק כשמבקשים קמפיין חדש, נבנה כטיוטה ועולה מושהה.</p>
       </div>
       <div className="p-4 space-y-4">
         {busy && <p className="text-sm text-gray-600 bg-gray-50 rounded-lg p-3 flex items-center gap-2"><Loader2 className="w-4 h-4 animate-spin" /> {busy}</p>}
