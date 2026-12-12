@@ -362,6 +362,31 @@ export function registerCreativeRoutes(app: express.Express) {
     catch (e: any) { res.json({ success: false, error: e?.message || 'שגיאה' }); }
   });
 
+  // ➕ a finished video into its ad, on its own (Haim, 2026-12-12 — the studio's buttons were locked once the job's
+  // pictures had been applied: a video is now added by itself, whatever the job's state, once per video)
+  app.post('/api/agents/jobs/:id/videos/:vid/apply', async (req, res) => {
+    if (!db()) return res.json({ success: false, error: 'צריך מסד נתונים' });
+    try {
+      const jobId = Number(req.params.id), vid = String(req.params.vid);
+      const claim = await editIdea(jobId, vid, idea => {
+        if (idea.video?.state !== 'ready' || idea.applying || idea.appliedAt) return false;
+        idea.applying = true;
+      });
+      if (!claim.changed) return res.json({ success: false, error: claim.idea?.appliedAt ? 'הסרטון כבר נוסף למודעה' : claim.idea?.applying ? 'הסרטון כבר בתהליך הוספה' : 'הסרטון עוד לא מוכן בספריית מטא' });
+      const p = await ensureTables();
+      const row = (await p.query(`SELECT * FROM mk_agent_jobs WHERE id = $1 AND tenant_id = $2`, [jobId, currentTenant()])).rows[0];
+      let results: any[] = [];
+      try { results = await runApply(row, [{ videoIdeaId: vid, adId: String(req.body?.adId || claim.idea.adId) }], req.body?.mode !== 'new_ad'); }
+      finally {
+        const ok = results.some(r => r.ok);
+        await editIdea(jobId, vid, idea => { delete idea.applying; if (ok) idea.appliedAt = new Date().toISOString(); idea.applyResult = results[0] || { ok: false, error: 'לא בוצע' }; });
+      }
+      if (results.some(r => r.ok)) await markRec(p, row.report_id ? Number(row.report_id) : null, row.rec_id, jobId).catch(() => {});
+      const out = (await p.query(`SELECT output FROM mk_agent_jobs WHERE id = $1`, [jobId])).rows[0]?.output;
+      res.json({ success: results.some(r => r.ok), results, output: out, error: results.find(r => !r.ok)?.error });
+    } catch (e: any) { res.json({ success: false, error: e?.message || 'שגיאה' }); }
+  });
+
   app.post('/api/agents/jobs/:id/apply-creative', async (req, res) => {
     if (!db()) return res.json({ success: false, error: 'צריך מסד נתונים' });
     try {

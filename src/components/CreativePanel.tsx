@@ -182,6 +182,33 @@ function ResizeBox({ jobId, onOutput, onMade, onAttach, attachCount }: { jobId: 
 
 const post = (url: string, body?: any) => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) }).then(r => r.json()).catch(() => ({ success: false, error: 'שגיאת רשת' }));
 
+// ➕ one finished video into its ad (its own request — works after the job's pictures were applied)
+function VideoApply({ job, v, onOutput }: { job: any; v: any; onOutput: (o: any) => void }) {
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  const ad = (job.input?.ads || []).find((a: any) => a.adId === v.adId);
+  const carousel = ad?.kind === 'carousel';
+  const go = async (mode: 'in_ad' | 'new_ad') => {
+    if (!window.confirm(mode === 'in_ad' ? `להוסיף את הסרטון למודעה "${v.adName}"? המודעה חוזרת לבדיקה קצרה של מטא, ומטא בוחרת מה להציג.` : `ליצור מודעה חדשה מושהית עם הסרטון, ליד "${v.adName}"?`)) return;
+    setBusy(true); setErr('');
+    const d = await fetch(`/api/agents/jobs/${job.id}/videos/${v.id}/apply`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode }) }).then(r => r.json()).catch(() => ({ success: false, error: 'שגיאת רשת' }));
+    setBusy(false);
+    if (d?.output) onOutput(d.output);
+    if (!d?.success) setErr(d?.error || 'שגיאה');
+  };
+  if (v.appliedAt) return <p className="text-xs text-green-800 bg-green-50 rounded p-2">✅ הסרטון נוסף{v.applyResult?.inAd ? ` למודעה "${v.adName}"` : ' כמודעה חדשה מושהית'} - אפשר לראות ולבטל בלשונית "שינויים".</p>;
+  return (
+    <div className="flex flex-wrap items-center gap-2 text-xs bg-green-50 border border-green-200 rounded-lg p-2">
+      {v.video.thumb && <img src={v.video.thumb} alt="" className="h-14 rounded" />}
+      <span className="font-bold">הסרטון מוכן בספריית מטא</span>
+      {!carousel && <button onClick={() => go('in_ad')} disabled={busy} className="bg-[#075E54] hover:bg-[#064d45] text-white font-bold rounded-lg px-3 py-1.5 disabled:opacity-50">{busy ? '⏳ מוסיף…' : `➕ הוסף למודעה "${v.adName}"`}</button>}
+      {carousel ? <span className="text-gray-700">"{v.adName}" היא מודעת קרוסלה - את הסרטון מוסיפים ידנית ב-"🖼️ מדיה" של המודעה (בלשונית "סטים ומודעות").</span>
+        : <button onClick={() => go('new_ad')} disabled={busy} className="bg-white border border-gray-300 rounded-lg px-3 py-1.5 disabled:opacity-50">🆕 מודעה חדשה מושהית</button>}
+      {err && <span className="text-red-700 w-full">{/#613/.test(err) ? 'מטא מרשה שינוי אחד למודעה כל 30 שניות - נסו שוב בעוד דקה' : err}</span>}
+    </div>
+  );
+}
+
 export default function CreativePanel({ start, onBack, onOpenCampaign }: { start: { reportId?: number; recId?: string; campaignId?: string; instruction?: string; jobId?: number; videoId?: string }; onBack: () => void; onOpenCampaign?: (c: { id: string; name: string }) => void }) {
   const [job, setJob] = useState<any>(null);
   const [busy, setBusy] = useState('');
@@ -220,7 +247,6 @@ export default function CreativePanel({ start, onBack, onOpenCampaign }: { start
   const items = () => [
     ...(job?.output?.concepts || []).flatMap((c: any) => (c.images || []).filter((i: any) => picked[`${c.id}:${i.hash}`]).map((i: any) => ({ conceptId: c.id, hash: i.hash, adId: c.adId }))),
     ...(job?.output?.galleryPicks || []).filter((g: any) => picked[`gal:${g.hash}:${g.adId}`]).map((g: any) => ({ galleryHash: g.hash, adId: g.adId })),
-    ...(job?.output?.videoIdeas || []).filter((v: any) => v.video?.state === 'ready' && picked[`video:${v.id}`]).map((v: any) => ({ videoIdeaId: v.id, adId: v.adId })),
   ];
 
   // what will be uploaded, with its picture, the ad it goes into and what happens there (Haim, 2026-12-12 —
@@ -237,7 +263,6 @@ export default function CreativePanel({ start, onBack, onOpenCampaign }: { start
     return [
       ...(job?.output?.concepts || []).flatMap((c: any) => (c.images || []).filter((i: any) => picked[`${c.id}:${i.hash}`]).map((i: any) => ({ key: `${c.id}:${i.hash}`, hash: i.hash, url: i.url, title: c.title, aspect: c.aspect, adId: c.adId, adName: c.adName, ...fate(c.adId) }))),
       ...(job?.output?.galleryPicks || []).filter((g: any) => picked[`gal:${g.hash}:${g.adId}`]).map((g: any) => ({ key: `gal:${g.hash}:${g.adId}`, hash: g.hash, url: g.url, title: 'מהגלריה', aspect: g.aspect, adId: g.adId, adName: g.adName, ...fate(g.adId) })),
-      ...(job?.output?.videoIdeas || []).filter((v: any) => v.video?.state === 'ready' && picked[`video:${v.id}`]).map((v: any) => ({ key: `video:${v.id}`, url: v.video.thumb, title: `🎬 ${v.title}`, aspect: v.aspect, adId: v.adId, adName: v.adName, ...fate(v.adId, true) })),
     ];
   };
   const goToAttach = () => document.getElementById('mk-attach')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -323,13 +348,8 @@ export default function CreativePanel({ start, onBack, onOpenCampaign }: { start
             <b className="text-sm">🎬 סרטונים - בונים יחד: תסריט, קריינות ותמונות</b>
             {out.videoIdeas.map((v: any) => (
               <div key={v.id} id={`vid-${v.id}`} className="space-y-1">
-                <VideoStudio jobId={job.id} idea={v} disabled={!!result || job.status !== 'draft'} onOutput={o => setJob((j: any) => ({ ...j, output: o }))} />
-                {v.video?.state === 'ready' && !result && (
-                  <label className={`flex items-center gap-2 text-xs border-2 rounded-lg p-1.5 w-fit cursor-pointer ${picked[`video:${v.id}`] ? 'border-green-600' : 'border-transparent'}`}>
-                    {v.video.thumb && <img src={v.video.thumb} alt="" className="h-16 rounded" />}
-                    <input type="checkbox" checked={!!picked[`video:${v.id}`]} onChange={e => setPicked(p => ({ ...p, [`video:${v.id}`]: e.target.checked }))} /> להשתמש בסרטון במודעה "{v.adName}"
-                  </label>
-                )}
+                <VideoStudio jobId={job.id} idea={v} disabled={!!v.appliedAt || !!v.applying} onOutput={o => setJob((j: any) => ({ ...j, output: o }))} />
+                {v.video?.state === 'ready' && <VideoApply job={job} v={v} onOutput={o => setJob((j: any) => ({ ...j, output: o }))} />}
               </div>
             ))}
           </div>

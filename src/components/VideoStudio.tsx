@@ -185,11 +185,11 @@ export default function VideoStudio({ jobId, idea, disabled, onOutput }: { jobId
             {!dirty && (
               <div className="flex flex-wrap items-center gap-2 pt-1">
                 {s.audio ? <AssetMedia id={s.audio.assetId} kind="audio" /> : null}
-                <button disabled={disabled || !!busy || !idea.voice} onClick={() => voiceOne(s.id)} className="bg-white border border-purple-300 rounded px-2 py-1">🔊 {s.audio ? 'הקרא שוב' : 'הקרא'}</button>
+                <button disabled={disabled || !!busy || !idea.voice} title={!idea.voice ? 'קודם בוחרים קול למעלה' : busy ? 'מחכה שהפעולה הנוכחית תסתיים' : ''} onClick={() => voiceOne(s.id)} className="bg-white border border-purple-300 hover:bg-purple-50 rounded px-2 py-1 disabled:opacity-40 disabled:cursor-not-allowed">🔊 {s.audio ? 'הקרא שוב' : 'הקרא'}</button>
                 {s.visualAsset ? <AssetMedia id={s.visualAsset.assetId} kind={s.visualAsset.kind} /> : null}
                 {s.clip?.state === 'generating'
                   ? <span className="flex items-center gap-1 text-purple-700"><Loader2 className="w-3 h-3 animate-spin" /> הקליפ בהכנה…</span>
-                  : <button disabled={disabled || !!busy} onClick={() => visualOne(s)} className="bg-white border border-purple-300 rounded px-2 py-1">{s.kind === 'video' ? '🎬' : '🖼️'} {s.visualAsset ? 'צור שוב' : 'צור'}</button>}
+                  : <button disabled={disabled || !!busy} title={busy ? 'מחכה שהפעולה הנוכחית תסתיים' : ''} onClick={() => visualOne(s)} className="bg-white border border-purple-300 hover:bg-purple-50 rounded px-2 py-1 disabled:opacity-40 disabled:cursor-not-allowed">{s.kind === 'video' ? '🎬' : '🖼️'} {s.visualAsset ? 'צור שוב' : 'צור'}</button>}
                 {s.clip?.state === 'failed' && <span className="text-red-700">{s.clip.error}</span>}
                 {s.clip?.state === 'fallback' && <span className="text-amber-800">ℹ️ {s.clip.error}</span>}
               </div>
