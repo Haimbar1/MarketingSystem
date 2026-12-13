@@ -197,8 +197,8 @@ function AdMediaStrip({ creative, info, adId, onWatch, perf }: { creative: any; 
           <div className="text-[10px] leading-tight">
             {all && !all.onlyShared
               ? <div className={`font-bold ${all.winner ? 'text-amber-700' : 'text-gray-700'}`} title="סה״כ בכל המודעות, 30 יום">{all.winner ? '🏆' : ''}סה״כ {all.leads} לידים{all.cplIls ? <span className="font-normal text-gray-500"> · ₪{all.cplIls}</span> : null}</div>
-              : <div className="text-gray-400">{!all ? 'לא רץ ב-30 יום' : p?.unmatched ? 'לא שויך' : 'ללא פירוק'}</div>}
-            <div className="text-gray-500">במודעה: {!p ? '0' : p.unmatched ? 'לא שויך' : p.shared ? 'ללא פירוק' : p.leads}</div>
+              : <div className="text-gray-400" title={p?.unmatched ? 'מטא החזירה את תוצאות המודעה מפוצלות לפי סרטון/תמונה, אבל בלי מזהה שאפשר להתאים לקובץ - לכן לא ידוע כמה לידים הביא הקובץ הזה במודעה (זה לא אפס)' : undefined}>{!all ? 'לא רץ ב-30 יום' : p?.unmatched ? 'לידים: לא ידוע ⓘ' : 'ללא פירוק'}</div>}
+            <div className="text-gray-500" title={p?.unmatched ? 'מטא החזירה את תוצאות המודעה מפוצלות לפי סרטון/תמונה, אבל בלי מזהה שאפשר להתאים לקובץ - לכן לא ידוע כמה לידים הביא הקובץ הזה במודעה (זה לא אפס)' : undefined}>במודעה: {!p ? '0' : p.unmatched ? 'לא ידוע ⓘ' : p.shared ? 'ללא פירוק' : p.leads}</div>
           </div>
         );
         // which one it is: size, length, name (two versions of the same clip look alike)

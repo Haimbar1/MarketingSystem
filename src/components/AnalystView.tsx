@@ -106,7 +106,7 @@ function AdMediaGrid({ media, adId, perf }: { media: any[] | undefined; adId?: s
               {(() => {
                 const p = perf?.get(`${adId}|${m.type === 'video' ? `vid:${m.id}` : `img:${m.hash}`}`);
                 if (!p) return null;
-                if (p.shared) return <div className="text-gray-400">{p.unmatched ? 'לא שויך' : 'ללא פירוק'}</div>;
+                if (p.shared) return <div className="text-gray-400" title={p.unmatched ? 'מטא החזירה את תוצאות המודעה מפוצלות לפי סרטון/תמונה, אבל בלי מזהה שאפשר להתאים לקובץ - לכן לא ידוע כמה לידים הביא הקובץ הזה במודעה (זה לא אפס)' : undefined}>{p.unmatched ? 'לידים: לא ידוע ⓘ' : 'ללא פירוק'}</div>;
                 return <div className={`font-bold ${p.winner ? 'text-amber-700' : 'text-gray-700'}`}>{p.winner ? '🏆 ' : ''}{p.leads} לידים{p.cplIls ? ` · ₪${p.cplIls}` : ''}</div>;
               })()}
             </div>
