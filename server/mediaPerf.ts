@@ -283,32 +283,89 @@ async function readPerformance(since: string, until: string, campaignId?: string
   return { since, until, accountId: creds.accountId.replace(/\D/g, ''), currency, avgCplIls: avgCpl, totalLeads: totLeads, totalSpendIls: totSpend, items: list, breakdownMissing: !byImage.ok || !byVideo.ok };
 }
 
-export async function attachMedia(b: any) {
+// What can be done with a picture / video in this ad (Haim, 2026-12-13 — attaching a winning video failed:
+// "Cannot have more than one ad in given Dynamic Creative Ad Set" (#100/1885553). The ad had placement
+// rules, so a new paused ad was made — and a Dynamic Creative ad set allows ONE ad). Options:
+//   add        — a flexible ad without placement rules: one more asset, Meta picks
+//   replace    — swap one asset of the same kind (keeps placement rules valid); a single-media ad: its media
+//   drop_rules — a flexible ad with placement rules: add it and remove the per-placement customisation (Meta picks)
+//   new_ad     — a new PAUSED ad in the same set — never in a Dynamic Creative ad set
+async function readAdForAttach(adIdIn: string) {
   const creds = await adsCredsForCurrentBusiness();
-  if (!creds) return { success: false, error: 'חסר טוקן פרסום של פייסבוק בפורטל' };
-  const adId = String(b?.adId || '').replace(/\D/g, '');
+  if (!creds) return { error: 'חסר טוקן פרסום של פייסבוק בפורטל' } as const;
+  const adId = String(adIdIn || '').replace(/\D/g, '');
+  if (!adId) return { error: 'חסרה מודעה' } as const;
+  let ad = await gget(adId, creds.token, { fields: 'id,name,account_id,effective_status,adset{id,is_dynamic_creative},creative{asset_feed_spec,object_story_spec,video_id,thumbnail_url}' });
+  if (!ad.ok && !isThrottled(ad)) ad = await gget(adId, creds.token, { fields: 'id,name,account_id,effective_status,creative{asset_feed_spec,object_story_spec,video_id,thumbnail_url}' });
+  if (!ad.ok) return { error: isThrottled(ad) ? THROTTLE_HE : (ad.data?.error?.message || 'המודעה לא נקראה ממטא') } as const;
+  if (String(ad.data?.account_id || '') && `act_${ad.data.account_id}` !== creds.accountId) return { error: 'המודעה לא שייכת לחשבון המודעות של העסק' } as const;
+  return { creds, adId, ad: ad.data, md: mediaOf(ad.data.creative), dynamic: !!ad.data?.adset?.is_dynamic_creative };
+}
+
+function optionsFor(md: ReturnType<typeof mediaOf>, dynamic: boolean, type: 'image' | 'video') {
+  const opts: { id: string; label: string; why?: string }[] = [];
+  const sameKind = type === 'video' ? md.videos : md.hashes;
+  if (md.kind === 'carousel') return { opts, blocked: 'מודעת קרוסלה - כרטיס מוסיפים ידנית ב"🖼️ מדיה" של המודעה' };
+  if (md.kind === 'flexible' && !md.placementRules) opts.push({ id: 'add', label: 'להוסיף בתוך המודעה (מומלץ)', why: 'עוד מדיה במודעה, מטא בוחרת מתי להציג. המודעה חוזרת לבדיקה של מטא לזמן קצר.' });
+  if (md.kind === 'flexible' && sameKind.length) opts.push({ id: 'replace', label: `להחליף ${type === 'video' ? 'סרטון קיים' : 'תמונה קיימת'} במודעה`, why: md.placementRules ? 'במודעה יש התאמה לפי מיקום - מטא מרשה בה רק החלפה של אותו סוג. ההתאמה נשמרת.' : 'המדיה שתבחרו יוצאת מהמודעה והחדשה נכנסת במקומה.' });
+  if (md.kind === 'flexible' && md.placementRules) opts.push({ id: 'drop_rules', label: 'להוסיף ולבטל את ההתאמה לפי מיקום', why: 'כל המדיה נשארת והחדשה מתווספת, ומטא בוחרת לבד מה להציג בכל מיקום (במקום מה שנקבע לכל מיקום).' });
+  if (md.kind !== 'flexible') opts.push({ id: 'replace', label: `להחליף את ה${md.videos.length ? 'סרטון' : 'תמונה'} של המודעה`, why: 'מודעה של תמונה / סרטון יחיד - המדיה שלה מוחלפת בזו. הטקסט והכפתור נשארים.' });
+  if (!dynamic) opts.push({ id: 'new_ad', label: 'מודעה חדשה מושהית באותו סט', why: 'כדי להשוות. המודעה הקיימת לא משתנה.' });
+  return { opts, blocked: opts.length ? undefined : 'אין דרך לצרף למודעה הזו' };
+}
+
+export async function attachOptions(adIdIn: string, type: 'image' | 'video') {
+  const r = await readAdForAttach(adIdIn);
+  if ('error' in r) return { success: false, error: r.error };
+  const { md, dynamic, creds, ad } = r;
+  const { opts, blocked } = optionsFor(md, dynamic, type);
+  // the ad's current pictures / videos of that kind, to choose which one to replace
+  const thumbs = creativeVideoThumbs(ad.creative);
+  let current: any[] = [];
+  if (type === 'video') {
+    const info = await videoDetails(creds.token, md.videos);
+    current = md.videos.map(id => ({ type: 'video', id, thumb: info.get(id)?.thumb || thumbs.get(id) || null, name: info.get(id)?.name || '', lengthSec: info.get(id)?.lengthSec || null }));
+  } else {
+    const info = await imageDetails(creds.token, creds.accountId, md.hashes);
+    current = md.hashes.map(hash => ({ type: 'image', hash, thumb: info.get(hash)?.thumb || null, name: info.get(hash)?.name || '' }));
+  }
+  return { success: true, kind: md.kind, placementRules: md.placementRules, dynamic, options: opts, blocked, current,
+    note: dynamic ? 'הסט הוא "קריאייטיב דינמי" - מטא מרשה בו מודעה אחת בלבד, לכן אי אפשר ליצור מודעה חדשה.' : undefined };
+}
+
+export async function attachMedia(b: any) {
   const m = b?.media || {};
   const media = m.type === 'video' ? { type: 'video', id: String(m.id || '').replace(/\D/g, '') } : { type: 'image', hash: String(m.hash || '').replace(/[^\w]/g, '') };
-  if (!adId || (media.type === 'video' ? !media.id : !media.hash)) return { success: false, error: 'חסרה מודעה או מדיה' };
-  const ad = await gget(adId, creds.token, { fields: 'id,name,account_id,effective_status,creative{asset_feed_spec,object_story_spec,video_id}' });
-  if (!ad.ok) return { success: false, error: ad.data?.error?.message || 'המודעה לא נקראה ממטא' };
-  if (String(ad.data?.account_id || '') && `act_${ad.data.account_id}` !== creds.accountId) return { success: false, error: 'המודעה לא שייכת לחשבון המודעות של העסק' };
-  const md = mediaOf(ad.data.creative);
-  if (md.kind === 'carousel') return { success: false, error: 'מודעת קרוסלה - כרטיס מוסיפים ידנית ב"🖼️ מדיה" של המודעה' };
+  if (media.type === 'video' ? !media.id : !media.hash) return { success: false, error: 'חסרה מדיה' };
+  const r = await readAdForAttach(b?.adId);
+  if ('error' in r) return { success: false, error: r.error };
+  const { adId, ad, md, dynamic } = r;
   if (media.type === 'image' ? md.hashes.includes(media.hash!) : md.videos.includes(media.id!)) return { success: false, error: 'המדיה הזאת כבר נמצאת במודעה' };
-  const canAdd = md.kind === 'flexible' && !md.placementRules;
-  const inAd = b?.mode !== 'new_ad' && canAdd;
-  const note = b?.mode !== 'new_ad' && !canAdd
-    ? (md.placementRules ? 'במודעה יש התאמה לפי מיקום - נוצרה מודעה חדשה מושהית (בלי ההתאמה, מטא בוחרת מה להציג)' : 'מודעה של תמונה / סרטון יחיד - אי אפשר להוסיף לה מדיה, לכן נוצרה מודעה חדשה מושהית')
-    : undefined;
-  const target = md.kind === 'flexible' ? { kind: 'feed', action: 'add', ...(md.placementRules ? { dropRules: true } : {}) } : {};
+  const { opts, blocked } = optionsFor(md, dynamic, media.type as 'image' | 'video');
+  if (blocked) return { success: false, error: blocked };
+  // the old values: in_ad = the first in-ad option, new_ad = new_ad
+  const want = b?.mode === 'in_ad' ? opts[0]?.id : b?.mode;
+  const opt = opts.find(o => o.id === want);
+  if (!opt) return { success: false, error: want === 'new_ad' && dynamic ? 'הסט הוא "קריאייטיב דינמי" - מטא מרשה בו מודעה אחת בלבד, לכן אי אפשר ליצור מודעה חדשה. בחרו להחליף או להוסיף בתוך המודעה.' : 'הדרך שנבחרה לא אפשרית במודעה הזו', options: opts };
+  let target: any = {};
+  let mode: 'replace' | 'new_ad' = 'replace';
+  if (opt.id === 'add') target = { kind: 'feed', action: 'add' };
+  else if (opt.id === 'drop_rules') target = { kind: 'feed', action: 'add', dropRules: true };
+  else if (opt.id === 'replace') {
+    if (md.kind === 'flexible') {
+      const pool = media.type === 'video' ? md.videos : md.hashes;
+      const rid = String(b?.replaceId || pool[0] || '');
+      if (!pool.includes(rid)) return { success: false, error: 'המדיה להחלפה לא נמצאה במודעה' };
+      target = { kind: 'feed', action: 'replace', replaceId: rid };
+    } else target = {};
+  } else { mode = 'new_ad'; target = md.kind === 'flexible' ? { kind: 'feed', action: 'add', ...(md.placementRules ? { dropRules: true } : {}) } : {}; }
   const label = media.type === 'video' ? '🎬 מדיה מנצחת' : '🖼️ מדיה מנצחת';
-  const r = inAd
+  const res = mode === 'replace'
     ? await applyMediaToAd(adId, { mode: 'replace', media, target })
-    : await applyMediaToAd(adId, { mode: 'new_ad', media, target, newAdName: `${ad.data.name} · ${label}`.slice(0, 200) });
+    : await applyMediaToAd(adId, { mode: 'new_ad', media, target, newAdName: `${ad.name} · ${label}`.slice(0, 200) });
   for (const k of [...cache.keys()]) if (k.startsWith(`${currentTenant()}|`)) cache.delete(k);
   try { const p = await kv(); if (p) await p.query(`DELETE FROM mk_stats_cache WHERE tenant_id = $1 AND key LIKE 'media:perf:%'`, [currentTenant()]); } catch { /* ignore */ }
-  return r.success ? { success: true, inAd, note, newAdId: inAd ? undefined : r.adId, adName: ad.data.name } : { success: false, error: r.error };
+  return res.success ? { success: true, how: opt.id, inAd: mode === 'replace', newAdId: mode === 'new_ad' ? res.adId : undefined, adName: ad.name } : { success: false, error: res.error };
 }
 
 export function registerMediaPerfRoutes(app: express.Express) {
@@ -361,6 +418,10 @@ export function registerMediaPerfRoutes(app: express.Express) {
       for (const [vid, v] of await videoDetails(creds.token, videoIds)) videos[vid] = v;
       res.json({ success: true, accountId: creds.accountId.replace(/\D/g, ''), images, videos });
     } catch (e: any) { res.json({ success: false, error: e?.message || 'שגיאה' }); }
+  });
+  app.get('/api/analyst/media/attach-options', async (req, res) => {
+    try { res.json(await attachOptions(String(req.query.adId || ''), req.query.type === 'video' ? 'video' : 'image')); }
+    catch (e: any) { res.json({ success: false, error: e?.message || 'שגיאה' }); }
   });
   app.post('/api/analyst/media/attach', async (req, res) => {
     try { res.json(await attachMedia(req.body || {})); }

@@ -84,7 +84,19 @@ export default function MediaPerformance({ perf, todaysAds, onChanged }: {
   const [filter, setFilter] = useState<'all' | 'today' | 'winners' | 'past'>('all');
   const [attachFor, setAttachFor] = useState<string | null>(null);
   const [adId, setAdId] = useState('');
-  const [mode, setMode] = useState<'in_ad' | 'new_ad'>('in_ad');
+  const [mode, setMode] = useState<string>('');
+  const [replaceId, setReplaceId] = useState('');
+  // what can be done in the chosen ad (add / replace / drop the placement rules / new ad) — asked from the server
+  const [opts, setOpts] = useState<any>(null);
+  const attachItem = (data?.items || []).find((x: any) => x.key === attachFor);
+  useEffect(() => {
+    setOpts(null); setMode(''); setReplaceId('');
+    if (!attachFor || !adId || !attachItem) return;
+    fetch(`/api/analyst/media/attach-options?adId=${adId}&type=${attachItem.type}`).then(r => r.json()).then(d => {
+      setOpts(d);
+      if (d?.success) { setMode(d.options?.[0]?.id || ''); setReplaceId(d.current?.[0]?.id || d.current?.[0]?.hash || ''); }
+    }).catch(() => setOpts({ success: false, error: 'החיבור נקטע' }));
+  }, [attachFor, adId]); // eslint-disable-line react-hooks/exhaustive-deps
   const [busy, setBusy] = useState(false);
   const [results, setResults] = useState<Record<string, { ok: boolean; text: string }>>({});
   const [watch, setWatch] = useState<any>(null);
@@ -95,13 +107,20 @@ export default function MediaPerformance({ perf, todaysAds, onChanged }: {
   const attach = async (it: any) => {
     const ad = todaysAds.find(a => a.id === adId);
     if (!ad) return;
-    const how = mode === 'in_ad' ? 'להוסיף אותה בתוך המודעה (מטא תבחר מתי להציג; המודעה תחזור לבדיקה של מטא לזמן קצר)' : 'ליצור מודעה חדשה מושהית עם המדיה הזאת';
-    if (!window.confirm(`לצרף את ה${it.type === 'video' ? 'סרטון' : 'תמונה'} למודעה "${ad.name}"?\n${how}`)) return;
+    const opt = opts?.options?.find((o: any) => o.id === mode);
+    if (!opt) return;
+    if (!window.confirm(`לצרף את ה${it.type === 'video' ? 'סרטון' : 'תמונה'} למודעה "${ad.name}"?\n${opt.label}\n${opt.why || ''}`)) return;
     setBusy(true);
-    const d = await fetch('/api/analyst/media/attach', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ adId, mode, media: { type: it.type, hash: it.hash, id: it.id } }) }).then(r => r.json()).catch(() => ({ success: false, error: 'החיבור נקטע' }));
+    const d = await fetch('/api/analyst/media/attach', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ adId, mode, replaceId: mode === 'replace' ? replaceId : undefined, media: { type: it.type, hash: it.hash, id: it.id } }) }).then(r => r.json()).catch(() => ({ success: false, error: 'החיבור נקטע' }));
     setBusy(false);
+    const DONE: Record<string, string> = {
+      add: `✅ נוסף למודעה "${d.adName}" - מטא תבחר מתי להציג.`,
+      replace: `✅ הוחלף במודעה "${d.adName}".`,
+      drop_rules: `✅ נוסף למודעה "${d.adName}" וההתאמה לפי מיקום בוטלה - מטא בוחרת מה להציג.`,
+      new_ad: `✅ נוצרה מודעה חדשה מושהית ליד "${d.adName}". מפעילים אותה ב"סטים ומודעות".`,
+    };
     setResults(r => ({ ...r, [it.key]: d.success
-      ? { ok: true, text: d.inAd ? `✅ נוסף למודעה "${d.adName}" - מטא תבחר מתי להציג. אפשר לבטל ב"שינויים".` : `✅ נוצרה מודעה חדשה מושהית ליד "${d.adName}"${d.note ? ` (${d.note})` : ''}. מפעילים אותה ב"סטים ומודעות".` }
+      ? { ok: true, text: `${DONE[d.how] || '✅ בוצע.'} המודעה חוזרת לבדיקה של מטא לזמן קצר. אפשר לבטל ב"שינויים".` }
       : { ok: false, text: `❌ ${d.error || 'לא בוצע'}` } }));
     if (d.success) { setAttachFor(null); onChanged?.(); }
   };
@@ -183,7 +202,7 @@ export default function MediaPerformance({ perf, todaysAds, onChanged }: {
 
               {results[it.key] && <p className={`mt-2 text-xs ${results[it.key].ok ? 'text-green-800' : 'text-red-700'}`}>{results[it.key].text}</p>}
               {attachFor !== it.key
-                ? <button onClick={() => { setAttachFor(it.key); setAdId(targets[0]?.id || ''); setMode('in_ad'); }} className="mt-2 text-xs font-bold text-[#075E54] hover:underline">➕ צרף למודעה של היום</button>
+                ? <button onClick={() => { setAttachFor(it.key); setAdId(targets[0]?.id || ''); }} className="mt-2 text-xs font-bold text-[#075E54] hover:underline">➕ צרף למודעה של היום</button>
                 : (
                   <div className="mt-2 bg-white border border-gray-200 rounded-lg p-2 space-y-2 text-xs">
                     {!targets.length
@@ -194,12 +213,36 @@ export default function MediaPerformance({ perf, todaysAds, onChanged }: {
                               {targets.map(a => <option key={a.id} value={a.id}>{a.name} · {a.campaignName} ({a.kind === 'flexible' ? 'גמישה' : a.kind === 'video' ? 'סרטון יחיד' : 'תמונה יחידה'})</option>)}
                             </select>
                           </label>
-                          <div className="space-y-1">
-                            <label className="flex items-start gap-1.5"><input type="radio" checked={mode === 'in_ad'} onChange={() => setMode('in_ad')} className="mt-0.5" /> <span><b>להוסיף בתוך המודעה</b> (מומלץ) - מטא בוחרת מתי להציג. במודעה של תמונה / סרטון יחיד, או עם התאמה לפי מיקום, תיווצר מודעה חדשה מושהית.</span></label>
-                            <label className="flex items-start gap-1.5"><input type="radio" checked={mode === 'new_ad'} onChange={() => setMode('new_ad')} className="mt-0.5" /> <span><b>מודעה חדשה מושהית</b> באותו סט - כדי להשוות.</span></label>
-                          </div>
+                          {!opts && <p className="text-gray-500 flex items-center gap-1"><Loader2 className="w-3.5 h-3.5 animate-spin" /> בודק מה אפשר לעשות במודעה הזו…</p>}
+                          {opts && !opts.success && <p className="text-red-700">{opts.error}</p>}
+                          {opts?.success && (
+                            <div className="space-y-1.5">
+                              {opts.note && <p className="text-amber-700">{opts.note}</p>}
+                              {opts.blocked && <p className="text-red-700">{opts.blocked}</p>}
+                              {(opts.options || []).map((o: any) => (
+                                <label key={o.id} className="flex items-start gap-1.5"><input type="radio" checked={mode === o.id} onChange={() => setMode(o.id)} className="mt-0.5" /> <span><b>{o.label}</b>{o.why ? ` - ${o.why}` : ''}</span></label>
+                              ))}
+                              {mode === 'replace' && opts.kind === 'flexible' && opts.current?.length > 0 && (
+                                <div>
+                                  <p className="text-gray-600 mb-1">איזה {it.type === 'video' ? 'סרטון' : 'תמונה'} להוציא מהמודעה?</p>
+                                  <div className="flex flex-wrap gap-2">
+                                    {opts.current.map((c: any) => {
+                                      const cid = c.id || c.hash;
+                                      const p = perf.byAd.get(`${adId}|${c.type === 'video' ? `vid:${c.id}` : `img:${c.hash}`}`);
+                                      return (
+                                        <button key={cid} type="button" onClick={() => setReplaceId(cid)} className={`w-16 text-center rounded border-2 p-0.5 ${replaceId === cid ? 'border-red-500' : 'border-transparent'}`}>
+                                          <div className="w-full aspect-square rounded overflow-hidden bg-gray-100">{c.thumb ? <img src={c.thumb} alt="" className="w-full h-full object-cover" /> : <div className="w-full h-full flex items-center justify-center">{c.type === 'video' ? '🎬' : '🖼️'}</div>}</div>
+                                          <div className="text-[10px] text-gray-600">{p && !p.shared ? `${p.leads} לידים` : c.lengthSec ? `${c.lengthSec}ש׳` : ''}</div>
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+                          )}
                           <div className="flex gap-2">
-                            <button onClick={() => attach(it)} disabled={busy || !adId} className="bg-[#075E54] text-white font-bold rounded px-3 py-1.5 disabled:opacity-50 flex items-center gap-1">{busy && <Loader2 className="w-3.5 h-3.5 animate-spin" />} ✅ צרף</button>
+                            <button onClick={() => attach(it)} disabled={busy || !adId || !opts?.success || !mode} className="bg-[#075E54] text-white font-bold rounded px-3 py-1.5 disabled:opacity-50 flex items-center gap-1">{busy && <Loader2 className="w-3.5 h-3.5 animate-spin" />} ✅ צרף</button>
                             <button onClick={() => setAttachFor(null)} className="text-gray-600">ביטול</button>
                           </div>
                         </>}
