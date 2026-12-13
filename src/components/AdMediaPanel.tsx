@@ -18,7 +18,7 @@ type Asset = {
   source?: string | null; created: string | null; perf: { spend: number; impressions: number; leads: number } | null;
 };
 type Card = { index: number; name: string; description: string; link: string; media: Asset };
-type AdInfo = { kind: 'video' | 'image' | 'flexible' | 'carousel' | 'other' | 'post'; assets: Asset[]; cards: Card[] | null; maxCards: number };
+type AdInfo = { dynamic?: boolean; placementRules?: number; kind: 'video' | 'image' | 'flexible' | 'carousel' | 'other' | 'post'; assets: Asset[]; cards: Card[] | null; maxCards: number };
 type Action = 'replace' | 'add' | 'remove';
 
 const mmss = (sec?: number | null) => (sec == null ? '' : `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`);
@@ -91,8 +91,9 @@ export default function AdMediaPanel({ ad, onDone, onClose, rate = null, currenc
     fetch(`/api/meta-ads/ads/${ad.id}/media`).then(r => r.json()).then(d => {
       if (!d?.success) { setError(d?.error || 'לא הצלחנו לקרוא את המודעה'); return; }
       const assets: Asset[] = d.assets || (d.videos || []).map((v: any) => ({ ...v, type: 'video' }));
-      setInfo({ kind: d.kind, assets, cards: d.cards || null, maxCards: d.maxCards || 10 });
-      setAction(d.kind === 'flexible' ? 'add' : d.kind === 'carousel' ? 'replace' : 'replace');
+      setInfo({ kind: d.kind, assets, cards: d.cards || null, maxCards: d.maxCards || 10, dynamic: !!d.dynamic, placementRules: d.placementRules || 0 });
+      setAction(d.kind === 'flexible' && !d.placementRules ? 'add' : 'replace');
+      if (d.dynamic) setMode('replace');
     }).catch(() => setError('שגיאת רשת'));
   }, [ad.id]);
 
@@ -248,9 +249,11 @@ export default function AdMediaPanel({ ad, onDone, onClose, rate = null, currenc
           )}
 
           {/* new ad or inside this ad */}
+          {(info as any)?.dynamic && <p className="text-amber-700 text-xs">הסט הוא "קריאייטיב דינמי" - מטא מרשה בו מודעה אחת בלבד, לכן השינוי נעשה בתוך המודעה הזו.</p>}
+          {(info as any)?.placementRules > 0 && <p className="text-amber-700 text-xs">במודעה יש התאמה לפי מיקום - אפשר רק להחליף סרטון בסרטון / תמונה בתמונה: בחרו למעלה את המדיה שיוצאת.</p>}
           <div className="space-y-1">
-            <label className="flex items-start gap-2"><input type="radio" checked={mode === 'new_ad'} onChange={() => setMode('new_ad')} disabled={busy} className="mt-0.5" />
-              <span><b>מודעה חדשה באותו סט</b> (מומלץ) - הישנה ממשיכה לרוץ; אחרי כמה ימים משהים את החלשה.</span></label>
+            {!(info as any)?.dynamic && <label className="flex items-start gap-2"><input type="radio" checked={mode === 'new_ad'} onChange={() => setMode('new_ad')} disabled={busy} className="mt-0.5" />
+              <span><b>מודעה חדשה באותו סט</b> (מומלץ) - הישנה ממשיכה לרוץ; אחרי כמה ימים משהים את החלשה.</span></label>}
             <label className="flex items-start gap-2"><input type="radio" checked={mode === 'replace'} onChange={() => setMode('replace')} disabled={busy} className="mt-0.5" />
               <span><b>לשנות בתוך המודעה הזו</b> - המודעה חוזרת לבדיקה של מטא, הלמידה והלייקים שלה מתחילים מחדש.</span></label>
           </div>

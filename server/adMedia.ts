@@ -395,7 +395,8 @@ export function registerAdMediaRoutes(app: express.Express) {
       const creds = await adsCredsForCurrentBusiness();
       if (!creds) return res.json({ success: false, error: 'חסר טוקן' });
       const adId = String(req.params.adId).replace(/\D/g, '');
-      const r = await gget(adId, creds.token, { fields: 'id,name,creative{object_type,object_story_spec,asset_feed_spec,effective_object_story_id,image_url,thumbnail_url}' });
+      let r = await gget(adId, creds.token, { fields: 'id,name,adset{id,is_dynamic_creative},creative{object_type,object_story_spec,asset_feed_spec,effective_object_story_id,image_url,thumbnail_url}' });
+      if (!r.ok) r = await gget(adId, creds.token, { fields: 'id,name,creative{object_type,object_story_spec,asset_feed_spec,effective_object_story_id,image_url,thumbnail_url}' });
       if (!r.ok) return res.json({ success: false, error: metaErr(r.data) });
       const c = r.data?.creative || {};
       const afs = c.asset_feed_spec;
@@ -471,6 +472,9 @@ export function registerAdMediaRoutes(app: express.Express) {
         : null;
       res.json({
         success: true, kind, assets, cards, maxCards: MAX_CARDS,
+        // a Dynamic Creative ad set allows ONE ad (#100/1885553) — no new ad there; placement rules = same-kind replace only
+        dynamic: !!r.data?.adset?.is_dynamic_creative,
+        placementRules: Array.isArray(afs?.asset_customization_rules) ? afs.asset_customization_rules.length : 0,
         // older screens read these
         videos: assets.filter(a => a.type === 'video'), images: assets.filter(a => a.type === 'image').length,
       });
