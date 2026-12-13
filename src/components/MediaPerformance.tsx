@@ -81,7 +81,7 @@ export default function MediaPerformance({ perf, todaysAds, onChanged }: {
   onChanged?: () => void;
 }) {
   const { days, setDays, data, loading, error, load, since, until } = perf;
-  const [filter, setFilter] = useState<'all' | 'winners' | 'past'>('all');
+  const [filter, setFilter] = useState<'all' | 'today' | 'winners' | 'past'>('all');
   const [attachFor, setAttachFor] = useState<string | null>(null);
   const [adId, setAdId] = useState('');
   const [mode, setMode] = useState<'in_ad' | 'new_ad'>('in_ad');
@@ -89,7 +89,7 @@ export default function MediaPerformance({ perf, todaysAds, onChanged }: {
   const [results, setResults] = useState<Record<string, { ok: boolean; text: string }>>({});
   const [watch, setWatch] = useState<any>(null);
 
-  const items = (data?.items || []).filter(it => filter === 'all' ? true : filter === 'winners' ? it.winner : it.activeAds === 0);
+  const items = (data?.items || []).filter(it => filter === 'all' ? true : filter === 'today' ? it.activeAds > 0 : filter === 'winners' ? it.winner : it.activeAds === 0);
   const hasMedia = (ad: any, it: any) => (ad.media || []).some((m: any) => (it.type === 'image' ? m.hash === it.hash : m.id === it.id));
 
   const attach = async (it: any) => {
@@ -120,7 +120,7 @@ export default function MediaPerformance({ perf, todaysAds, onChanged }: {
           <button onClick={() => load(true)} disabled={loading} className="mr-auto text-blue-700 flex items-center gap-1 disabled:opacity-50"><RefreshCw className="w-3.5 h-3.5" /> רענן</button>
         </div>
         <div className="flex flex-wrap gap-1.5 text-xs">
-          {([['all', 'הכל'], ['winners', '🏆 מנצחות'], ['past', '🕰️ לא רצות היום']] as const).map(([k, l]) => (
+          {([['all', 'הכל'], ['today', '📌 במודעות של היום'], ['winners', '🏆 מנצחות'], ['past', '🕰️ לא רצות היום']] as const).map(([k, l]) => (
             <button key={k} onClick={() => setFilter(k)} className={`rounded-full px-2.5 py-1 border ${filter === k ? 'bg-amber-500 text-white border-amber-500' : 'bg-white border-gray-200'}`}>{l}</button>
           ))}
         </div>
