@@ -128,6 +128,8 @@ export default function MediaPerformance({ perf, todaysAds, onChanged }: {
 
       {loading && <p className="text-gray-500 flex items-center gap-2"><Loader2 className="w-4 h-4 animate-spin" /> קורא ממטא את התוצאות לכל מדיה…</p>}
       {error && <p className="text-red-700 text-xs">{error}</p>}
+      {(data as any)?.throttled && <p className="text-amber-700 text-xs">{(data as any).throttled} מוצגים הנתונים השמורים מ-{new Date((data as any).savedAt).toLocaleString('he-IL')}.</p>}
+      {(data as any)?.savedAt && !(data as any)?.throttled && <p className="text-gray-400 text-[11px]">נכון ל-{new Date((data as any).savedAt).toLocaleString('he-IL')} (נשמר עד 3 שעות - "רענן" קורא שוב ממטא)</p>}
       {data && !loading && (
         <p className="text-xs text-gray-600">
           {data.items.length} תמונות וסרטונים רצו בתקופה · {data.totalLeads} לידים שאפשר לשייך למדיה · ממוצע {ils(data.avgCplIls)} לליד.

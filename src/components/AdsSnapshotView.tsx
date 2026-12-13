@@ -222,7 +222,7 @@ function PartError({ part, what }: { part?: Part; what: string }) {
   if (!part) return null;
   return (
     <>
-      {!part.ok && <p className="text-xs text-red-600 bg-red-50 rounded p-2">לא הצלחנו לקרוא {what}: {part.error}</p>}
+      {!part.ok && <p className="text-xs text-red-600 bg-red-50 rounded p-2">לא הצלחנו לקרוא {what}: {part.error}{/#(4|17|32|613)\b|too many|request limit/i.test(String(part.error || '')) ? <><br /><b>מה זה אומר:</b> מטא מגבילה זמנית את מספר הקריאות מחשבון המודעות (יותר מדי פניות בזמן קצר). זה עובר לבד - חכו כמה דקות ולחצו רענן.</> : null}</p>}
       {part.droppedFields?.length ? <p className="text-[11px] text-gray-400">שדות שמטא לא מכירה (דילגנו): {part.droppedFields.join(', ')}</p> : null}
     </>
   );
@@ -236,6 +236,8 @@ export default function AdsSnapshotView() {
   const [mediaPerf, setMediaPerf] = useState<Map<string, any> | null>(null);
   useEffect(() => {
     if (!(snap as any)?.ads?.data?.length) return;
+    // the account is being throttled by Meta (#17): don't add more calls on top
+    if ([(snap as any)?.adsets, (snap as any)?.ads, (snap as any)?.campaigns].some((p: any) => p && !p.ok && /#(4|17|32|613)\b|too many|request limit/i.test(String(p.error || '')))) return;
     fetch('/api/analyst/media').then(r => r.json()).then(d => {
       if (!d?.success) return;
       const m = new Map<string, any>();
@@ -247,6 +249,8 @@ export default function AdsSnapshotView() {
   useEffect(() => {
     const ads: any[] = (snap as any)?.ads?.data || [];
     if (!ads.length) return;
+    // the account is being throttled by Meta (#17): don't add more calls on top
+    if ([(snap as any)?.adsets, (snap as any)?.ads, (snap as any)?.campaigns].some((p: any) => p && !p.ok && /#(4|17|32|613)\b|too many|request limit/i.test(String(p.error || '')))) return;
     const refs = ads.flatMap(a => adMediaRefs(a.creative));
     const hashes = refs.filter(r => r.type === 'image').map(r => r.hash), videoIds = refs.filter(r => r.type === 'video').map(r => r.id);
     if (!hashes.length && !videoIds.length) return;

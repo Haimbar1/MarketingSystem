@@ -17,6 +17,42 @@ import { gget, metrics, ilsPerUnit, israelToday, shiftDay } from './campaignOpti
 import { creativeParts } from './analyst.js';
 import { applyMediaToAd } from './adMedia.js';
 import { aspectOf } from './gallery.js';
+import { db, ensureTables } from './db.js';
+
+// ---- saved between requests (Haim, 2026-12-13 — Meta answered "#17 Ad Account Has Too Many API Calls"
+// after the media reads were added to the opening page): every result is kept in mk_stats_cache, and a
+// throttled account is not called again until the throttle passes ----
+let cacheTable: Promise<void> | null = null;
+async function kv(): Promise<any | null> {
+  if (!db()) return null;
+  const p = await ensureTables();
+  if (!cacheTable) cacheTable = p.query(`CREATE TABLE IF NOT EXISTS mk_stats_cache (
+    tenant_id TEXT NOT NULL, key TEXT NOT NULL, data JSONB NOT NULL, computed_at TIMESTAMPTZ NOT NULL DEFAULT now(), PRIMARY KEY (tenant_id, key))`).then(() => undefined).catch((e: any) => { cacheTable = null; throw e; });
+  await cacheTable;
+  return p;
+}
+async function kvGet(key: string): Promise<{ data: any; at: number } | null> {
+  try {
+    const p = await kv(); if (!p) return null;
+    const r = await p.query(`SELECT data, computed_at FROM mk_stats_cache WHERE tenant_id = $1 AND key = $2`, [currentTenant(), key]);
+    return r.rows[0] ? { data: r.rows[0].data, at: new Date(r.rows[0].computed_at).getTime() } : null;
+  } catch { return null; }
+}
+async function kvSet(key: string, data: any) {
+  try {
+    const p = await kv(); if (!p) return;
+    await p.query(`INSERT INTO mk_stats_cache (tenant_id, key, data, computed_at) VALUES ($1, $2, $3::jsonb, now())
+      ON CONFLICT (tenant_id, key) DO UPDATE SET data = EXCLUDED.data, computed_at = now()`, [currentTenant(), key, JSON.stringify(data)]);
+  } catch (e: any) { console.warn('[mediaPerf] cache write failed:', e?.message); }
+}
+
+const THROTTLE_CODES = new Set([4, 17, 32, 613, 80000, 80004]);
+export const isThrottled = (r: { ok: boolean; data: any }) => !r.ok && THROTTLE_CODES.has(Number(r.data?.error?.code));
+export const THROTTLE_HE = 'מטא מגבילה כרגע את מספר הקריאות מחשבון המודעות (יותר מדי פניות בזמן קצר). זה עובר לבד - נסו שוב בעוד כמה דקות.';
+const throttledUntil = new Map<string, number>();
+const markThrottled = () => throttledUntil.set(currentTenant(), Date.now() + 5 * 60000);
+const stillThrottled = () => (throttledUntil.get(currentTenant()) || 0) > Date.now();
+
 
 type AdUse = { id: string; name: string; campaignId: string; campaignName: string; status: string; kind: string; spendIls: number; leads: number; shared?: boolean };
 type Item = {
@@ -50,31 +86,104 @@ const fbLink = (p: any) => (p ? (String(p).startsWith('http') ? String(p) : `htt
 
 // title / length / picture / link / size of each video. One request for many ids fails WHOLE when one video
 // can't be read (a Page's video the ads token can't see) — then each id is read on its own.
-export async function videoDetails(token: string, ids: string[]): Promise<Map<string, any>> {
+const DAY_MS = 24 * 3600000;
+export async function videoDetails(token: string, idsIn: string[]): Promise<Map<string, any>> {
   const out = new Map<string, any>();
+  // kept a day per video (a video's title / length / picture don't change); one that couldn't be read is
+  // kept as null so it isn't asked again every time
+  const saved = (await kvGet('media:videos'))?.data || {};
+  const now = Date.now();
+  const ids: string[] = [];
+  for (const id of [...new Set(idsIn)]) {
+    const c = saved[id];
+    if (c && now - Number(c.at || 0) < DAY_MS) { if (c.v) out.set(id, c.v); } else ids.push(id);
+  }
+  if (!ids.length || stillThrottled()) return out;
+  const fresh: Record<string, any> = {};
   const FULL = 'title,length,picture,permalink_url,format,created_time', MIN = 'title,length,picture,created_time';
   const take = (vid: string, v: any) => {
     if (!v || v.error) return;
     const f = (v.format || []).find((x: any) => x?.width && x?.height) || {};
-    out.set(vid, { thumb: v.picture || null, url: fbLink(v.permalink_url), lengthSec: v.length ? Math.round(Number(v.length) * 10) / 10 : null, name: v.title || '', created: v.created_time || null, width: Number(f.width) || null, height: Number(f.height) || null, aspect: aspectOf(Number(f.width), Number(f.height)) });
+    fresh[vid] = { thumb: v.picture || null, url: fbLink(v.permalink_url), lengthSec: v.length ? Math.round(Number(v.length) * 10) / 10 : null, name: v.title || '', created: v.created_time || null, width: Number(f.width) || null, height: Number(f.height) || null, aspect: aspectOf(Number(f.width), Number(f.height)) };
   };
-  for (let i = 0; i < ids.length; i += 40) {
+  let oneByOne = 8; // at most 8 single reads per call when a batch fails
+  let throttled = false;
+  for (let i = 0; i < ids.length && !throttled; i += 40) {
     const chunk = ids.slice(i, i + 40);
     const r = await gget('', token, { ids: chunk.join(','), fields: FULL });
     if (r.ok) { for (const [vid, v] of Object.entries<any>(r.data || {})) take(vid, v); continue; }
-    await Promise.all(chunk.map(async vid => {
+    if (isThrottled(r)) { throttled = true; break; }
+    for (const vid of chunk) {
+      if (oneByOne-- <= 0) break;
       let one = await gget(vid, token, { fields: FULL });
+      if (isThrottled(one)) { throttled = true; break; }
       if (!one.ok) one = await gget(vid, token, { fields: MIN });
-      if (one.ok) take(vid, one.data);
-    }));
+      if (one.ok) take(vid, one.data); else fresh[vid] = null;
+    }
+  }
+  if (throttled) markThrottled();
+  for (const [vid, v] of Object.entries(fresh)) { saved[vid] = { at: now, v }; if (v) out.set(vid, v); }
+  if (Object.keys(fresh).length) {
+    for (const k of Object.keys(saved)) if (now - Number(saved[k]?.at || 0) > 7 * DAY_MS) delete saved[k];
+    await kvSet('media:videos', saved);
+  }
+  return out;
+}
+
+// pictures' url / size from the ad account's library, kept a day per picture
+export async function imageDetails(token: string, accountId: string, hashesIn: string[]): Promise<Map<string, any>> {
+  const out = new Map<string, any>();
+  const saved = (await kvGet('media:images'))?.data || {};
+  const now = Date.now();
+  const hashes: string[] = [];
+  for (const h of [...new Set(hashesIn)]) {
+    const c = saved[h];
+    if (c && now - Number(c.at || 0) < DAY_MS) { if (c.v) out.set(h, c.v); } else hashes.push(h);
+  }
+  if (!hashes.length || stillThrottled()) return out;
+  let changed = false;
+  for (let i = 0; i < hashes.length; i += 50) {
+    const q = { hashes: JSON.stringify(hashes.slice(i, i + 50)) };
+    let r = await gget(`${accountId}/adimages`, token, { ...q, fields: 'hash,url,url_128,width,height,name' });
+    if (isThrottled(r)) { markThrottled(); break; }
+    if (!r.ok) r = await gget(`${accountId}/adimages`, token, { ...q, fields: 'hash,url,width,height,name' });
+    if (!r.ok) continue;
+    for (const x of r.data?.data || []) {
+      const v = { url: x.url || null, thumb: x.url_128 || x.url || null, width: Number(x.width) || null, height: Number(x.height) || null, aspect: aspectOf(Number(x.width), Number(x.height)), name: x.name || '' };
+      saved[String(x.hash)] = { at: now, v }; out.set(String(x.hash), v); changed = true;
+    }
+  }
+  if (changed) {
+    for (const k of Object.keys(saved)) if (now - Number(saved[k]?.at || 0) > 7 * DAY_MS) delete saved[k];
+    await kvSet('media:images', saved);
   }
   return out;
 }
 
 export async function mediaPerformance(since: string, until: string, campaignId?: string, force = false) {
   const key = `${currentTenant()}|${since}|${until}|${campaignId || ''}`;
+  const dbKey = `media:perf:${since}|${until}|${campaignId || ''}`;
   const hit = cache.get(key);
   if (!force && hit && Date.now() - hit.at < 15 * 60000) return hit.data;
+  const saved = await kvGet(dbKey);
+  // the numbers of a 30-day range hardly move within a few hours: kept 3 hours ("רענן" reads again)
+  if (!force && saved && Date.now() - saved.at < 3 * 3600000) { cache.set(key, { at: Date.now(), data: saved.data }); return { ...saved.data, savedAt: new Date(saved.at).toISOString() }; }
+  if (stillThrottled()) {
+    if (saved) return { ...saved.data, savedAt: new Date(saved.at).toISOString(), throttled: THROTTLE_HE };
+    throw new Error(THROTTLE_HE);
+  }
+  try {
+    const data = await readPerformance(since, until, campaignId);
+    cache.set(key, { at: Date.now(), data });
+    await kvSet(dbKey, data);
+    return data;
+  } catch (e: any) {
+    if (String(e?.message) === THROTTLE_HE && saved) return { ...saved.data, savedAt: new Date(saved.at).toISOString(), throttled: THROTTLE_HE };
+    throw e;
+  }
+}
+
+async function readPerformance(since: string, until: string, campaignId?: string) {
   const creds = await adsCredsForCurrentBusiness();
   if (!creds) throw new Error('חסר טוקן פרסום של פייסבוק בפורטל');
   const acct = await gget(creds.accountId, creds.token, { fields: 'currency' });
@@ -90,6 +199,7 @@ export async function mediaPerformance(since: string, until: string, campaignId?
     readEdge(`${creds.accountId}/insights`, creds.token, F, { level: 'ad', time_range, breakdowns: 'image_asset', limit: '500', ...filtering }),
     readEdge(`${creds.accountId}/insights`, creds.token, F, { level: 'ad', time_range, breakdowns: 'video_asset', limit: '500', ...filtering }),
   ]);
+  if ([ads, byAd, byImage, byVideo].some(x => !x.ok && /#(4|17|32|613|80000|80004)\b|too many|request limit|rate limit/i.test(String(x.error || '')))) { markThrottled(); throw new Error(THROTTLE_HE); }
   if (!byAd.ok) throw new Error(byAd.error || 'מטא לא החזירה תוצאות');
 
   const adRow = new Map<string, any>((byAd.data || []).map((r: any) => [String(r.ad_id), r]));
@@ -144,15 +254,8 @@ export async function mediaPerformance(since: string, until: string, campaignId?
   // pictures' / videos' look: thumbnail, link, size, length
   const list = [...items.values()];
   const hashes = list.filter(i => i.type === 'image').map(i => i.hash!);
-  for (let i = 0; i < hashes.length; i += 50) {
-    const q = { hashes: JSON.stringify(hashes.slice(i, i + 50)) };
-    let r = await gget(`${creds.accountId}/adimages`, creds.token, { ...q, fields: 'hash,url,url_128,width,height,name' });
-    if (!r.ok) r = await gget(`${creds.accountId}/adimages`, creds.token, { ...q, fields: 'hash,url,width,height,name' });
-    for (const x of r.data?.data || []) {
-      const it = items.get(`img:${x.hash}`); if (!it) continue;
-      Object.assign(it, { url: x.url || null, thumb: x.url_128 || x.url || null, width: Number(x.width) || null, height: Number(x.height) || null, aspect: aspectOf(Number(x.width), Number(x.height)), name: x.name || '' });
-    }
-  }
+  const iinfo = await imageDetails(creds.token, creds.accountId, hashes);
+  for (const h of hashes) { const v = iinfo.get(h); if (v) Object.assign(items.get(`img:${h}`)!, v); }
   const vids = list.filter(i => i.type === 'video').map(i => i.id!);
   const vinfo = await videoDetails(creds.token, vids);
   for (const vid of vids) {
@@ -177,9 +280,7 @@ export async function mediaPerformance(since: string, until: string, campaignId?
     if (a.leads && b.leads) return (a.cplIls || 1e9) - (b.cplIls || 1e9) || b.leads - a.leads;
     return b.spendIls - a.spendIls;
   });
-  const data = { since, until, accountId: creds.accountId.replace(/\D/g, ''), currency, avgCplIls: avgCpl, totalLeads: totLeads, totalSpendIls: totSpend, items: list, breakdownMissing: !byImage.ok || !byVideo.ok };
-  cache.set(key, { at: Date.now(), data });
-  return data;
+  return { since, until, accountId: creds.accountId.replace(/\D/g, ''), currency, avgCplIls: avgCpl, totalLeads: totLeads, totalSpendIls: totSpend, items: list, breakdownMissing: !byImage.ok || !byVideo.ok };
 }
 
 export async function attachMedia(b: any) {
@@ -206,6 +307,7 @@ export async function attachMedia(b: any) {
     ? await applyMediaToAd(adId, { mode: 'replace', media, target })
     : await applyMediaToAd(adId, { mode: 'new_ad', media, target, newAdName: `${ad.data.name} · ${label}`.slice(0, 200) });
   for (const k of [...cache.keys()]) if (k.startsWith(`${currentTenant()}|`)) cache.delete(k);
+  try { const p = await kv(); if (p) await p.query(`DELETE FROM mk_stats_cache WHERE tenant_id = $1 AND key LIKE 'media:perf:%'`, [currentTenant()]); } catch { /* ignore */ }
   return r.success ? { success: true, inAd, note, newAdId: inAd ? undefined : r.adId, adName: ad.data.name } : { success: false, error: r.error };
 }
 
@@ -254,12 +356,7 @@ export function registerMediaPerfRoutes(app: express.Express) {
       const hashes = [...new Set<string>((req.body?.hashes || []).map((h: any) => String(h).replace(/[^\w]/g, '')).filter(Boolean))].slice(0, 200);
       const videoIds = [...new Set<string>((req.body?.videoIds || []).map((v: any) => String(v).replace(/\D/g, '')).filter(Boolean))].slice(0, 100);
       const images: Record<string, any> = {};
-      for (let i = 0; i < hashes.length; i += 50) {
-        const q = { hashes: JSON.stringify(hashes.slice(i, i + 50)) };
-        let r = await gget(`${creds.accountId}/adimages`, creds.token, { ...q, fields: 'hash,url,url_128,width,height,name' });
-        if (!r.ok) r = await gget(`${creds.accountId}/adimages`, creds.token, { ...q, fields: 'hash,url,width,height,name' });
-        for (const x of r.data?.data || []) images[String(x.hash)] = { url: x.url || null, thumb: x.url_128 || x.url || null, width: Number(x.width) || null, height: Number(x.height) || null, aspect: aspectOf(Number(x.width), Number(x.height)), name: x.name || '' };
-      }
+      for (const [h, v] of await imageDetails(creds.token, creds.accountId, hashes)) images[h] = v;
       const videos: Record<string, any> = {};
       for (const [vid, v] of await videoDetails(creds.token, videoIds)) videos[vid] = v;
       res.json({ success: true, accountId: creds.accountId.replace(/\D/g, ''), images, videos });

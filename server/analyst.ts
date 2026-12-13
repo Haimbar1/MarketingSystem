@@ -23,7 +23,7 @@
 // for the next stage's agents) or "לא רלוונטי". Stored in mk_analyst_reports.
 import express from 'express';
 import { adsCredsForCurrentBusiness } from './metaAdsSnapshot.js';
-import { videoDetails, creativeVideoThumbs } from './mediaPerf.js';
+import { videoDetails, imageDetails, creativeVideoThumbs } from './mediaPerf.js';
 import { readCampaign, forAi, parseJson, gget, israelToday, shiftDay, type CampaignData } from './campaignOptimizer.js';
 import { aiJson } from './ai.js';
 import { db, ensureTables } from './db.js';
@@ -118,12 +118,7 @@ export function creativeParts(c: any) {
 // sizes of every picture (the ad account's image library) and every video (length + size)
 async function mediaInfo(token: string, accountId: string, hashes: string[], videoIds: string[]) {
   const images = new Map<string, any>(), videos = new Map<string, any>();
-  for (let i = 0; i < hashes.length; i += 50) {
-    const q = { hashes: JSON.stringify(hashes.slice(i, i + 50)) };
-    let r = await gget(`${accountId}/adimages`, token, { ...q, fields: 'hash,width,height,name,url,url_128' });
-    if (!r.ok) r = await gget(`${accountId}/adimages`, token, { ...q, fields: 'hash,width,height,name' });
-    (r.data?.data || []).forEach((x: any) => images.set(String(x.hash), { hash: String(x.hash), width: num(x.width), height: num(x.height), aspect: aspect(num(x.width), num(x.height)), name: x.name || '', url: x.url || null, thumb: x.url_128 || x.url || null }));
-  }
+  for (const [h, v] of await imageDetails(token, accountId, hashes)) images.set(h, { hash: h, width: v.width || 0, height: v.height || 0, aspect: aspect(v.width || 0, v.height || 0), name: v.name, url: v.url, thumb: v.thumb });
   const vd = await videoDetails(token, videoIds);
   for (const [id, v] of vd) videos.set(id, { lengthSec: v.lengthSec, width: v.width || 0, height: v.height || 0, aspect: aspect(v.width || 0, v.height || 0), title: v.name, created: v.created, thumb: v.thumb, url: v.url });
   return { images, videos };
