@@ -70,6 +70,42 @@ function KpiTable({ c, cur }: { c: any; cur: string }) {
   );
 }
 
+const KIND_HE: Record<string, string> = { flexible: 'מודעה גמישה', carousel: 'קרוסלה', video: 'סרטון', image: 'תמונה' };
+
+function mediaSummary(media: any[] | undefined) {
+  const imgs = (media || []).filter(m => m.type !== 'video').length, vids = (media || []).filter(m => m.type === 'video').length;
+  if (!imgs && !vids) return 'אין מדיה';
+  return [imgs ? `🖼️ ${imgs === 1 ? 'תמונה אחת' : `${imgs} תמונות`}` : '', vids ? `🎬 ${vids === 1 ? 'סרטון אחד' : `${vids} סרטונים`}` : ''].filter(Boolean).join(' · ');
+}
+
+// every picture / video the ad has, as small tiles: type, size (aspect), length
+function AdMediaGrid({ media }: { media: any[] | undefined }) {
+  if (!media?.length) return <p className="text-gray-500"><b>מדיה:</b> לא נמצאה מדיה במודעה (אולי מודעה שנבנתה מפוסט קיים)</p>;
+  return (
+    <div>
+      <b>המדיה במודעה ({mediaSummary(media)}):</b>
+      <div className="mt-1 grid grid-cols-3 sm:grid-cols-4 gap-2">
+        {media.map((m: any, i: number) => {
+          const tile = (
+            <div className="relative aspect-square rounded overflow-hidden bg-gray-100 border border-gray-200">
+              {m.thumb ? <img src={m.thumb} alt="" loading="lazy" className="w-full h-full object-cover" /> : <div className="w-full h-full flex items-center justify-center text-2xl">{m.type === 'video' ? '🎬' : '🖼️'}</div>}
+              <span className="absolute top-1 right-1 bg-black/60 text-white rounded px-1 text-[10px]">{m.type === 'video' ? `🎬${m.lengthSec ? ` ${m.lengthSec}ש׳` : ''}` : '🖼️'}</span>
+              {m.aspect && <span className={`absolute bottom-1 left-1 rounded px-1 text-[10px] ${m.aspect === '9:16' ? 'bg-green-600 text-white' : 'bg-white/80 text-gray-800'}`}>{m.aspect}</span>}
+            </div>
+          );
+          return (
+            <div key={i} className="text-[10px] text-gray-500 text-center">
+              {m.url ? <a href={m.url} target="_blank" rel="noreferrer" title="לפתוח בגודל מלא">{tile}</a> : tile}
+              <div className="mt-0.5 truncate" title={m.name || m.title || ''}>{m.width && m.height ? `${m.width}×${m.height}` : (m.type === 'video' ? 'סרטון' : 'תמונה')}</div>
+            </div>
+          );
+        })}
+      </div>
+      {!media.some(m => m.thumb) && <p className="text-gray-400 mt-1">התמונות הקטנות יופיעו מהניתוח הבא ("נתח עכשיו").</p>}
+    </div>
+  );
+}
+
 function AdCard({ a, cur }: { a: any; cur: string }) {
   const [open, setOpen] = useState(false);
   return (
@@ -79,8 +115,8 @@ function AdCard({ a, cur }: { a: any; cur: string }) {
         <div className="min-w-0 flex-1">
           <div className="font-bold truncate">{a.name}</div>
           <div className="text-gray-500">
-            {a.status === 'ACTIVE' ? 'פעילה' : a.status} · {a.kind}
-            {a.media?.length ? ` · ${a.media.map((m: any) => `${m.type === 'video' ? '🎬' : '🖼️'}${m.aspect || ''}${m.lengthSec ? ` ${m.lengthSec}ש׳` : ''}`).join(' ')}` : ''}
+            {a.status === 'ACTIVE' ? 'פעילה' : a.status} · {KIND_HE[a.kind] || a.kind}
+            {` · ${mediaSummary(a.media)}`}
           </div>
         </div>
         <div className="text-left whitespace-nowrap">
@@ -96,9 +132,7 @@ function AdCard({ a, cur }: { a: any; cur: string }) {
           {a.descriptions?.length > 0 && <p><b>תיאורים:</b> {a.descriptions.join(' | ')}</p>}
           {a.cards?.length > 0 && <p><b>כרטיסי קרוסלה:</b> {a.cards.map((x: any) => x.title).join(' | ')}</p>}
           <p><b>קריאה לפעולה:</b> {a.callToAction || '—'}{a.link ? <> · <span className="break-all">{a.link}</span></> : null}</p>
-          {a.media?.map((m: any, i: number) => (
-            <p key={i} className="text-gray-500">{m.type === 'video' ? 'סרטון' : 'תמונה'}: {m.width || '?'}×{m.height || '?'} ({m.aspect || '?'}){m.lengthSec ? `, ${m.lengthSec} שניות` : ''}</p>
-          ))}
+          <AdMediaGrid media={a.media} />
           <p className="text-gray-500">7 ימים: {a.m7?.leads ?? 0} לידים, תדירות {a.m7?.frequency ?? '—'}, CTR {a.m7?.ctr ?? '—'}%</p>
         </div>
       )}
@@ -486,7 +520,7 @@ export default function AnalystView({ onBack, onOpenCampaign, onOpenDraft, initi
                       )}
                       {c.weeks?.length ? <TrendWithWeekPick weeks={c.weeks} onPick={w => runAgent('campaign_planner', { weekReview: { since: w.since, until: w.until, weeks: c.weeks } })} /> : null}
                       <div className="space-y-1">
-                        <b className="text-xs">המודעות ({c.ads.length}) — טקסטים, מידות ותוצאות 30 יום</b>
+                        <b className="text-xs">המודעות ({c.ads.length}) — מדיה, טקסטים ותוצאות 30 יום</b>
                         {[...c.ads].sort((a: any, b: any) => Number(b.status === 'ACTIVE') - Number(a.status === 'ACTIVE') || (b.m30?.leads || 0) - (a.m30?.leads || 0)).map((a: any) => <AdCard key={a.id} a={a} cur={cur} />)}
                       </div>
                       <div className="flex flex-wrap gap-3 text-xs">

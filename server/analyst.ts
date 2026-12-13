@@ -118,15 +118,19 @@ export function creativeParts(c: any) {
 async function mediaInfo(token: string, accountId: string, hashes: string[], videoIds: string[]) {
   const images = new Map<string, any>(), videos = new Map<string, any>();
   for (let i = 0; i < hashes.length; i += 50) {
-    const r = await gget(`${accountId}/adimages`, token, { hashes: JSON.stringify(hashes.slice(i, i + 50)), fields: 'hash,width,height,name' });
-    (r.data?.data || []).forEach((x: any) => images.set(String(x.hash), { width: num(x.width), height: num(x.height), aspect: aspect(num(x.width), num(x.height)), name: x.name || '' }));
+    const q = { hashes: JSON.stringify(hashes.slice(i, i + 50)) };
+    let r = await gget(`${accountId}/adimages`, token, { ...q, fields: 'hash,width,height,name,url,url_128' });
+    if (!r.ok) r = await gget(`${accountId}/adimages`, token, { ...q, fields: 'hash,width,height,name' });
+    (r.data?.data || []).forEach((x: any) => images.set(String(x.hash), { hash: String(x.hash), width: num(x.width), height: num(x.height), aspect: aspect(num(x.width), num(x.height)), name: x.name || '', url: x.url || null, thumb: x.url_128 || x.url || null }));
   }
   for (let i = 0; i < videoIds.length; i += 40) {
-    const r = await gget('', token, { ids: videoIds.slice(i, i + 40).join(','), fields: 'length,title,format' });
+    const ids = videoIds.slice(i, i + 40).join(',');
+    let r = await gget('', token, { ids, fields: 'length,title,format,picture,permalink_url' });
+    if (!r.ok) r = await gget('', token, { ids, fields: 'length,title,format' });
     Object.entries(r.data || {}).forEach(([id, v]: [string, any]) => {
       if (!v || v.error) return;
       const f = (v.format || []).find((x: any) => x?.width && x?.height) || {};
-      videos.set(id, { lengthSec: round(num(v.length), 1), width: num(f.width), height: num(f.height), aspect: aspect(num(f.width), num(f.height)), title: v.title || '' });
+      videos.set(id, { lengthSec: round(num(v.length), 1), width: num(f.width), height: num(f.height), aspect: aspect(num(f.width), num(f.height)), title: v.title || '', thumb: v.picture || null, url: v.permalink_url ? (String(v.permalink_url).startsWith('http') ? v.permalink_url : `https://www.facebook.com${v.permalink_url}`) : null });
     });
   }
   return { images, videos };
@@ -227,8 +231,8 @@ export async function collect(trigger: string): Promise<{ id: number | null; dat
         kind: p.kind, bodies: p.bodies, titles: p.titles, descriptions: p.descriptions, cards: p.cards,
         callToAction: p.callToAction, link: p.link, placementRules: p.placementRules,
         media: [
-          ...p.imageHashes.map(h => ({ type: 'image', ...(media.images.get(h) || {}) })),
-          ...p.videoIds.map(v => ({ type: 'video', ...(media.videos.get(v) || {}) })),
+          ...p.imageHashes.map(h => ({ type: 'image', hash: h, ...(media.images.get(h) || {}) })),
+          ...p.videoIds.map(v => ({ type: 'video', id: v, ...(media.videos.get(v) || {}) })),
         ],
         m7: a.m7, m30: a.m30,
         crm30: crm30 ? { ...crm30, costPerBookedIls: div(spendIls, crm30.booked), cplIls: div(spendIls, crm30.leads) } : null,
@@ -331,7 +335,7 @@ function aiInput(data: any, brand: any, only?: string) {
     campaigns: data.campaigns.filter((c: any) => !only || c.id === only).map((c: any) => ({
       id: c.id, name: c.name, status: c.status, objective: c.objective, kpis: c.kpis, alerts: c.alerts.map((a: any) => `[${a.level}] ${a.targetName}: ${a.text}`),
       weeks: (c.weeks || []).map((w: any) => ({ from: w.since, to: w.until, maturity: w.maturity, spendIls: w.spendIls, leads: w.leads, booked: w.booked, buyers: w.buyers, revenue: w.revenue })),
-      ads: c.ads.map((a: any) => ({ id: a.id, adsetId: a.adsetId, name: a.name, status: a.status, created: a.created, kind: a.kind, bodies: a.bodies.map((t: string) => t.slice(0, 600)), titles: a.titles, descriptions: a.descriptions, cards: a.cards, callToAction: a.callToAction, link: a.link, media: a.media, last7: a.m7, last30: a.m30, crm30: a.crm30 })),
+      ads: c.ads.map((a: any) => ({ id: a.id, adsetId: a.adsetId, name: a.name, status: a.status, created: a.created, kind: a.kind, bodies: a.bodies.map((t: string) => t.slice(0, 600)), titles: a.titles, descriptions: a.descriptions, cards: a.cards, callToAction: a.callToAction, link: a.link, media: (a.media || []).map(({ url, thumb, name, hash, id, ...m }: any) => m), last7: a.m7, last30: a.m30, crm30: a.crm30 })),
       details: { campaign: c.forAi.campaign, adsets: c.forAi.adsets.map((s: any) => ({ ...s, crm: undefined })), placementsLast30: c.forAi.placementsLast30, ageGenderLast60: c.forAi.ageGenderLast60, regionsLast60: c.forAi.regionsLast60, crmLeadsByCityLast60: c.forAi.crmLeadsByCityLast60, valueRuleSetsInAccount: c.forAi.valueRuleSetsInAccount, budgetLevel: c.forAi.campaign?.budgetLevel },
     })),
   };
@@ -541,7 +545,7 @@ function chatInput(row: any, focus: string, changes: any[]) {
         kpis: c.kpis, alerts: (c.alerts || []).map((a: any) => `${a.targetName}: ${a.text}`),
         analystNotes: (row.report?.campaigns || []).find((x: any) => x.campaignId === c.id) || null,
         adsets: (f.adsets || []).map((s: any) => ({ id: s.id, name: s.name, status: s.status, dailyBudget: s.dailyBudget, learning: s.learning, targeting: s.targeting, last7: s.last7, last30: s.last30, crm: s.crm })),
-        ads: ads.map((a: any) => ({ id: a.id, adsetId: a.adsetId, name: a.name, status: a.status, kind: a.kind, text: (a.bodies?.[0] || '').slice(0, 200), title: a.titles?.[0], media: a.media, last30: a.m30, crm30: a.crm30 })),
+        ads: ads.map((a: any) => ({ id: a.id, adsetId: a.adsetId, name: a.name, status: a.status, kind: a.kind, text: (a.bodies?.[0] || '').slice(0, 200), title: a.titles?.[0], media: (a.media || []).map(({ url, thumb, name, hash, id, ...m }: any) => m), last30: a.m30, crm30: a.crm30 })),
         ageGenderLast60: f.ageGenderLast60, regionsLast60: f.regionsLast60, placementsLast30: f.placementsLast30, valueRuleSetsInAccount: f.valueRuleSetsInAccount,
       };
     }),
