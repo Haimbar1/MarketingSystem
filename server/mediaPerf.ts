@@ -246,6 +246,25 @@ export function registerMediaPerfRoutes(app: express.Express) {
         error: d.source || previewSrc ? undefined : (v.data?.error?.message || previewError || 'מטא לא נתנה לצפות בסרטון') });
     } catch (e: any) { res.json({ success: false, error: e?.message || 'שגיאה' }); }
   });
+  // thumbnails / links / size for a list of pictures (hashes) and videos — the opening page's ad cards
+  app.post('/api/meta-ads/media-info', async (req, res) => {
+    try {
+      const creds = await adsCredsForCurrentBusiness();
+      if (!creds) return res.json({ success: false, error: 'חסר טוקן פרסום של פייסבוק בפורטל' });
+      const hashes = [...new Set<string>((req.body?.hashes || []).map((h: any) => String(h).replace(/[^\w]/g, '')).filter(Boolean))].slice(0, 200);
+      const videoIds = [...new Set<string>((req.body?.videoIds || []).map((v: any) => String(v).replace(/\D/g, '')).filter(Boolean))].slice(0, 100);
+      const images: Record<string, any> = {};
+      for (let i = 0; i < hashes.length; i += 50) {
+        const q = { hashes: JSON.stringify(hashes.slice(i, i + 50)) };
+        let r = await gget(`${creds.accountId}/adimages`, creds.token, { ...q, fields: 'hash,url,url_128,width,height,name' });
+        if (!r.ok) r = await gget(`${creds.accountId}/adimages`, creds.token, { ...q, fields: 'hash,url,width,height,name' });
+        for (const x of r.data?.data || []) images[String(x.hash)] = { url: x.url || null, thumb: x.url_128 || x.url || null, width: Number(x.width) || null, height: Number(x.height) || null, aspect: aspectOf(Number(x.width), Number(x.height)), name: x.name || '' };
+      }
+      const videos: Record<string, any> = {};
+      for (const [vid, v] of await videoDetails(creds.token, videoIds)) videos[vid] = v;
+      res.json({ success: true, accountId: creds.accountId.replace(/\D/g, ''), images, videos });
+    } catch (e: any) { res.json({ success: false, error: e?.message || 'שגיאה' }); }
+  });
   app.post('/api/analyst/media/attach', async (req, res) => {
     try { res.json(await attachMedia(req.body || {})); }
     catch (e: any) { res.json({ success: false, error: e?.message || 'שגיאה' }); }

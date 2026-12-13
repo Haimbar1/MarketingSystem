@@ -9,6 +9,7 @@ import NewCampaignBuilder from './NewCampaignBuilder';
 import WaApprovers from './WaApprovers';
 import MyVideos from './MyVideos';
 import AnalystView from './AnalystView';
+import { VideoWatch } from './MediaPerformance';
 
 type Part = { ok: boolean; data: any[]; error?: string; droppedFields?: string[] };
 type Snapshot = {
@@ -138,6 +139,45 @@ function leadsOf(ins: any): number {
   return a ? Number(a.value) : 0;
 }
 
+// every picture / video an ad holds, from its creative (thumbnails / links come from /api/meta-ads/media-info)
+function adMediaRefs(c: any): { type: 'image' | 'video'; hash?: string; id?: string; thumb?: string }[] {
+  if (!c) return [];
+  const out: any[] = [], seen = new Set<string>();
+  const add = (m: any) => { const k = m.type === 'image' ? `i:${m.hash}` : `v:${m.id}`; if (!seen.has(k)) { seen.add(k); out.push(m); } };
+  const afs = c.asset_feed_spec, oss = c.object_story_spec || {}, ld = oss.link_data || {}, vd = oss.video_data || {};
+  (afs?.images || []).forEach((x: any) => x?.hash && add({ type: 'image', hash: String(x.hash) }));
+  (afs?.videos || []).forEach((x: any) => x?.video_id && add({ type: 'video', id: String(x.video_id), thumb: x.thumbnail_url }));
+  if (ld.image_hash) add({ type: 'image', hash: String(ld.image_hash) });
+  (ld.child_attachments || []).forEach((x: any) => { if (x?.image_hash) add({ type: 'image', hash: String(x.image_hash) }); if (x?.video_id) add({ type: 'video', id: String(x.video_id), thumb: x.picture }); });
+  if (vd.video_id) add({ type: 'video', id: String(vd.video_id), thumb: vd.image_url || c.thumbnail_url });
+  if (c.video_id) add({ type: 'video', id: String(c.video_id), thumb: c.thumbnail_url });
+  return out;
+}
+
+function AdMediaStrip({ creative, info, adId, onWatch }: { creative: any; info: any; adId: string; onWatch: (v: any, adId: string) => void }) {
+  const refs = adMediaRefs(creative);
+  if (!refs.length) return null;
+  return (
+    <div className="flex flex-wrap gap-1.5 pt-1">
+      {refs.map((r, i) => {
+        const d = r.type === 'image' ? info?.images?.[r.hash!] : info?.videos?.[r.id!];
+        const thumb = d?.thumb || r.thumb;
+        const tile = (
+          <div className="relative w-14 h-14 rounded overflow-hidden bg-gray-100 border border-gray-200">
+            {thumb ? <img src={thumb} alt="" loading="lazy" className="w-full h-full object-cover" /> : <div className="w-full h-full flex items-center justify-center">{r.type === 'video' ? '🎬' : '🖼️'}</div>}
+            {r.type === 'video' && <span className="absolute inset-0 flex items-center justify-center"><span className="bg-black/50 text-white rounded-full w-6 h-6 text-[10px] flex items-center justify-center">▶</span></span>}
+            {(d?.aspect || d?.lengthSec) && <span className="absolute bottom-0 left-0 right-0 bg-black/55 text-white text-[9px] text-center leading-tight">{[d?.aspect, d?.lengthSec ? `${d.lengthSec}ש׳` : ''].filter(Boolean).join(' · ')}</span>}
+          </div>
+        );
+        const title = d?.name || (r.type === 'video' ? 'סרטון' : 'תמונה');
+        return r.type === 'video'
+          ? <button key={i} type="button" title={`${title} - לצפות`} onClick={() => onWatch({ ...r, ...d, thumb }, adId)}>{tile}</button>
+          : <a key={i} href={d?.url || undefined} target="_blank" rel="noreferrer" title={`${title} - לפתוח בגודל מלא`}>{tile}</a>;
+      })}
+    </div>
+  );
+}
+
 function creativeSummary(c: any): string {
   if (!c) return '';
   const afs = c.asset_feed_spec;
@@ -181,6 +221,18 @@ function PartError({ part, what }: { part?: Part; what: string }) {
 
 export default function AdsSnapshotView() {
   const [snap, setSnap] = useState<Snapshot | null>(null);
+  const [mediaInfo, setMediaInfo] = useState<any>(null);
+  const [watch, setWatch] = useState<{ video: any; adId: string } | null>(null);
+  // thumbnails for every picture / video in the ads, read once per snapshot
+  useEffect(() => {
+    const ads: any[] = (snap as any)?.ads?.data || [];
+    if (!ads.length) return;
+    const refs = ads.flatMap(a => adMediaRefs(a.creative));
+    const hashes = refs.filter(r => r.type === 'image').map(r => r.hash), videoIds = refs.filter(r => r.type === 'video').map(r => r.id);
+    if (!hashes.length && !videoIds.length) return;
+    fetch('/api/meta-ads/media-info', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ hashes, videoIds }) })
+      .then(r => r.json()).then(d => d?.success && setMediaInfo(d)).catch(() => {});
+  }, [snap]);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [tab, setTab] = useState<Tab>('structure');
@@ -254,6 +306,7 @@ export default function AdsSnapshotView() {
 
   return (
     <div dir="rtl">
+      {watch && <VideoWatch video={watch.video} adIds={[watch.adId]} accountId={mediaInfo?.accountId} onClose={() => setWatch(null)} />}
       <div className="bg-white rounded-xl shadow-sm border border-gray-200 w-full flex flex-col">
         <div className="p-3 border-b border-gray-100 space-y-2">
           <div className="min-w-0">
@@ -377,6 +430,7 @@ export default function AdsSnapshotView() {
                                         {(ad.creative?.body || ad.creative?.asset_feed_spec?.bodies?.[0]?.text) && (
                                           <p className="text-[11px] text-gray-700 line-clamp-2">{ad.creative.body || ad.creative.asset_feed_spec.bodies[0].text}</p>
                                         )}
+                                        <AdMediaStrip creative={ad.creative} info={mediaInfo} adId={String(ad.id)} onWatch={(video, adId) => setWatch({ video, adId })} />
                                         {ad.preview_shareable_link && <a href={ad.preview_shareable_link} target="_blank" rel="noreferrer" className="text-[11px] text-sky-700 underline">תצוגה מקדימה</a>}
                                       </div>
                                     </div>
