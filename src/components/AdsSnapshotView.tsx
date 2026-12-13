@@ -163,22 +163,37 @@ function AdMediaStrip({ creative, info, adId, onWatch, perf }: { creative: any; 
         const d = r.type === 'image' ? info?.images?.[r.hash!] : info?.videos?.[r.id!];
         const thumb = d?.thumb || r.thumb;
         const tile = (
-          <div className="relative w-14 h-14 rounded overflow-hidden bg-gray-100 border border-gray-200">
+          <div className="relative w-20 h-20 rounded overflow-hidden bg-gray-100 border border-gray-200">
             {thumb ? <img src={thumb} alt="" loading="lazy" className="w-full h-full object-cover" /> : <div className="w-full h-full flex items-center justify-center">{r.type === 'video' ? '🎬' : '🖼️'}</div>}
             {r.type === 'video' && <span className="absolute inset-0 flex items-center justify-center"><span className="bg-black/50 text-white rounded-full w-6 h-6 text-[10px] flex items-center justify-center">▶</span></span>}
             {(d?.aspect || d?.lengthSec) && <span className="absolute bottom-0 left-0 right-0 bg-black/55 text-white text-[9px] text-center leading-tight">{[d?.aspect, d?.lengthSec ? `${d.lengthSec}ש׳` : ''].filter(Boolean).join(' · ')}</span>}
           </div>
         );
         const title = d?.name || (r.type === 'video' ? 'סרטון' : 'תמונה');
-        const p = perf?.get(`${adId}|${r.type === 'video' ? `vid:${r.id}` : `img:${r.hash}`}`);
-        const stat = !perf ? null : !p ? <div className="text-[10px] text-gray-400">0 לידים</div>
-          : p.shared ? <div className="text-[10px] text-gray-400">ללא פירוק</div>
-          : <div className={`text-[10px] font-bold ${p.winner ? 'text-amber-700' : 'text-gray-700'}`}>{p.winner ? '🏆' : ''}{p.leads} לידים{p.leads ? <span className="font-normal text-gray-500"> · ₪{Math.round(p.spendIls / p.leads)}</span> : null}</div>;
+        const key = r.type === 'video' ? `vid:${r.id}` : `img:${r.hash}`;
+        const p = perf?.get(`${adId}|${key}`), all = perf?.get(`all|${key}`);
+        // the media's own record (all ads, 30 days) first; what it brought in THIS ad underneath
+        const stat = !perf ? null : (
+          <div className="text-[10px] leading-tight">
+            {all && !all.onlyShared
+              ? <div className={`font-bold ${all.winner ? 'text-amber-700' : 'text-gray-700'}`} title="סה״כ בכל המודעות, 30 יום">{all.winner ? '🏆' : ''}סה״כ {all.leads} לידים{all.cplIls ? <span className="font-normal text-gray-500"> · ₪{all.cplIls}</span> : null}</div>
+              : <div className="text-gray-400">{!all ? 'לא רץ ב-30 יום' : p?.unmatched ? 'לא שויך' : 'ללא פירוק'}</div>}
+            <div className="text-gray-500">במודעה: {!p ? '0' : p.unmatched ? 'לא שויך' : p.shared ? 'ללא פירוק' : p.leads}</div>
+          </div>
+        );
+        // which one it is: size, length, name (two versions of the same clip look alike)
+        const dims = (
+          <div className="text-[9px] text-gray-500 leading-tight" title={d?.name || ''}>
+            {d?.width && d?.height ? `${d.width}×${d.height}` : ''}{r.type === 'video' && d?.lengthSec ? `${d?.width ? ' · ' : ''}${d.lengthSec} שנ׳` : ''}
+            {d?.name ? <div className="truncate">{d.name}</div> : null}
+          </div>
+        );
         return (
           <div key={i} className="w-14 text-center">
             {r.type === 'video'
               ? <button type="button" title={`${title} - לצפות`} onClick={() => onWatch({ ...r, ...d, thumb }, adId)}>{tile}</button>
               : <a href={d?.url || undefined} target="_blank" rel="noreferrer" title={`${title} - לפתוח בגודל מלא`}>{tile}</a>}
+            {dims}
             {stat}
           </div>
         );
@@ -241,7 +256,10 @@ export default function AdsSnapshotView() {
     fetch('/api/analyst/media').then(r => r.json()).then(d => {
       if (!d?.success) return;
       const m = new Map<string, any>();
-      for (const it of d.items || []) for (const a of it.ads || []) m.set(`${a.id}|${it.key}`, { ...a, winner: it.winner });
+      for (const it of d.items || []) {
+        m.set(`all|${it.key}`, { leads: it.leads, spendIls: it.spendIls, cplIls: it.cplIls, winner: it.winner, onlyShared: it.onlyShared, adsCount: it.ads.length });
+        for (const a of it.ads || []) m.set(`${a.id}|${it.key}`, { ...a, winner: it.winner });
+      }
       setMediaPerf(m);
     }).catch(() => {});
   }, [snap]);

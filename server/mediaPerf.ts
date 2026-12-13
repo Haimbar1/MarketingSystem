@@ -54,7 +54,7 @@ const markThrottled = () => throttledUntil.set(currentTenant(), Date.now() + 5 *
 const stillThrottled = () => (throttledUntil.get(currentTenant()) || 0) > Date.now();
 
 
-type AdUse = { id: string; name: string; campaignId: string; campaignName: string; status: string; kind: string; spendIls: number; leads: number; shared?: boolean };
+type AdUse = { id: string; name: string; campaignId: string; campaignName: string; status: string; kind: string; spendIls: number; leads: number; shared?: boolean; unmatched?: boolean };
 type Item = {
   key: string; type: 'image' | 'video'; hash?: string; id?: string; thumb: string | null; url: string | null;
   aspect: string; width: number | null; height: number | null; lengthSec: number | null; name: string; created?: string | null;
@@ -162,7 +162,7 @@ export async function imageDetails(token: string, accountId: string, hashesIn: s
 
 export async function mediaPerformance(since: string, until: string, campaignId?: string, force = false) {
   const key = `${currentTenant()}|${since}|${until}|${campaignId || ''}`;
-  const dbKey = `media:perf:${since}|${until}|${campaignId || ''}`;
+  const dbKey = `media:perf2:${since}|${until}|${campaignId || ''}`;
   const hit = cache.get(key);
   if (!force && hit && Date.now() - hit.at < 15 * 60000) return hit.data;
   const saved = await kvGet(dbKey);
@@ -206,12 +206,13 @@ async function readPerformance(since: string, until: string, campaignId?: string
   const group = (rows: any[]) => { const m = new Map<string, any[]>(); for (const r of rows || []) { const k = String(r.ad_id); m.set(k, [...(m.get(k) || []), r]); } return m; };
   const imgRows = group(byImage.data), vidRows = group(byVideo.data);
   const items = new Map<string, Item>();
+  const unmatchedSamples: any[] = [];
   const creativeThumbs = new Map<string, string>();
   const blank = (type: 'image' | 'video', idv: string): Item => ({
     key: `${type === 'image' ? 'img' : 'vid'}:${idv}`, type, ...(type === 'image' ? { hash: idv } : { id: idv }), thumb: null, url: null, aspect: '', width: null, height: null,
     lengthSec: null, name: '', spendIls: 0, leads: 0, cplIls: null, impressions: 0, clicks: 0, ctr: null, ads: [], activeAds: 0, onlyShared: true,
   });
-  const use = (type: 'image' | 'video', idv: string, ad: any, row: any | null, shared: boolean) => {
+  const use = (type: 'image' | 'video', idv: string, ad: any, row: any | null, shared: boolean, unmatched = false) => {
     const k = `${type === 'image' ? 'img' : 'vid'}:${idv}`;
     const it = items.get(k) || blank(type, idv);
     const m = row ? metrics(row) : null;
@@ -223,7 +224,7 @@ async function readPerformance(since: string, until: string, campaignId?: string
     else {
       it.ads.push({
         id: String(ad.id), name: ad.name || base?.ad_name || '', campaignId: String(ad.campaign_id || base?.campaign_id || ''), campaignName: base?.campaign_name || '',
-        status: ad.effective_status || '', kind: ad.kind, spendIls: m && !shared ? r0(spendIls) : 0, leads: m && !shared ? m.leads : 0, ...(shared ? { shared: true } : {}),
+        status: ad.effective_status || '', kind: ad.kind, spendIls: m && !shared ? r0(spendIls) : 0, leads: m && !shared ? m.leads : 0, ...(shared ? { shared: true } : {}), ...(unmatched ? { unmatched: true } : {}),
       });
       if (ad.effective_status === 'ACTIVE') it.activeAds++;
     }
@@ -240,8 +241,25 @@ async function readPerformance(since: string, until: string, campaignId?: string
     const total = md.hashes.length + md.videos.length;
     if (md.kind === 'flexible' && total > 1) {
       const ir = imgRows.get(id) || [], vr = vidRows.get(id) || [];
-      for (const h of md.hashes) { const rows = ir.filter(r => String(r.image_asset?.hash || '') === h); if (rows.length) rows.forEach(r => use('image', h, ad, r, false)); else use('image', h, ad, null, !ir.length); }
-      for (const v of md.videos) { const rows = vr.filter(r => String(r.video_asset?.video_id || r.video_asset?.id || '') === v); if (rows.length) rows.forEach(r => use('video', v, ad, r, false)); else use('video', v, ad, null, !vr.length); }
+      // which picture / video a breakdown row is (Haim, 2026-12-13 — the ad's videos all showed 0 leads although
+      // it brought the most: the row's id wasn't matched). By the video id / hash, else the same thumbnail as
+      // in the creative, else — one video / picture of that kind in the ad — that one. A row matched to
+      // nothing is NOT counted as 0: the media shows "לא שויך" and a sample of the row is sent back.
+      const thumbs = creativeVideoThumbs(ad.creative);
+      const vidOf = (va: any): string | null => {
+        for (const k of [va?.video_id, va?.id, va?.video?.id]) if (k && md.videos.includes(String(k))) return String(k);
+        if (va?.thumbnail_url) { for (const [v, t] of thumbs) if (t && t === va.thumbnail_url) return v; }
+        return md.videos.length === 1 ? md.videos[0] : null;
+      };
+      const hashOf = (ia: any): string | null => {
+        for (const k of [ia?.hash, ia?.image_hash, ia?.id]) if (k && md.hashes.includes(String(k))) return String(k);
+        return md.hashes.length === 1 ? md.hashes[0] : null;
+      };
+      const vMatched = new Map<string, any[]>(), iMatched = new Map<string, any[]>();
+      for (const r of vr) { const v = vidOf(r.video_asset); if (v) vMatched.set(v, [...(vMatched.get(v) || []), r]); else if (unmatchedSamples.length < 3) unmatchedSamples.push({ ad: id, video_asset: r.video_asset, videos: md.videos }); }
+      for (const r of ir) { const h = hashOf(r.image_asset); if (h) iMatched.set(h, [...(iMatched.get(h) || []), r]); else if (unmatchedSamples.length < 3) unmatchedSamples.push({ ad: id, image_asset: r.image_asset, hashes: md.hashes }); }
+      for (const h of md.hashes) { const rows = iMatched.get(h) || []; if (rows.length) rows.forEach(r => use('image', h, ad, r, false)); else use('image', h, ad, null, true, ir.length > 0); }
+      for (const v of md.videos) { const rows = vMatched.get(v) || []; if (rows.length) rows.forEach(r => use('video', v, ad, r, false)); else use('video', v, ad, null, true, vr.length > 0); }
     } else if (total === 1 && md.kind !== 'carousel') {
       if (md.hashes[0]) use('image', md.hashes[0], ad, adRow.get(id), false);
       else use('video', md.videos[0], ad, adRow.get(id), false);
@@ -280,7 +298,7 @@ async function readPerformance(since: string, until: string, campaignId?: string
     if (a.leads && b.leads) return (a.cplIls || 1e9) - (b.cplIls || 1e9) || b.leads - a.leads;
     return b.spendIls - a.spendIls;
   });
-  return { since, until, accountId: creds.accountId.replace(/\D/g, ''), currency, avgCplIls: avgCpl, totalLeads: totLeads, totalSpendIls: totSpend, items: list, breakdownMissing: !byImage.ok || !byVideo.ok };
+  return { since, until, accountId: creds.accountId.replace(/\D/g, ''), currency, avgCplIls: avgCpl, totalLeads: totLeads, totalSpendIls: totSpend, items: list, breakdownMissing: !byImage.ok || !byVideo.ok, unmatchedSamples, breakdownErrors: [byImage, byVideo].filter(x => !x.ok).map(x => x.error) };
 }
 
 // What can be done with a picture / video in this ad (Haim, 2026-12-13 — attaching a winning video failed:
@@ -364,7 +382,7 @@ export async function attachMedia(b: any) {
     ? await applyMediaToAd(adId, { mode: 'replace', media, target })
     : await applyMediaToAd(adId, { mode: 'new_ad', media, target, newAdName: `${ad.name} · ${label}`.slice(0, 200) });
   for (const k of [...cache.keys()]) if (k.startsWith(`${currentTenant()}|`)) cache.delete(k);
-  try { const p = await kv(); if (p) await p.query(`DELETE FROM mk_stats_cache WHERE tenant_id = $1 AND key LIKE 'media:perf:%'`, [currentTenant()]); } catch { /* ignore */ }
+  try { const p = await kv(); if (p) await p.query(`DELETE FROM mk_stats_cache WHERE tenant_id = $1 AND key LIKE 'media:perf2:%'`, [currentTenant()]); } catch { /* ignore */ }
   return res.success ? { success: true, how: opt.id, inAd: mode === 'replace', newAdId: mode === 'new_ad' ? res.adId : undefined, adName: ad.name } : { success: false, error: res.error };
 }
 

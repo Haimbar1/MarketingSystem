@@ -106,7 +106,7 @@ function AdMediaGrid({ media, adId, perf }: { media: any[] | undefined; adId?: s
               {(() => {
                 const p = perf?.get(`${adId}|${m.type === 'video' ? `vid:${m.id}` : `img:${m.hash}`}`);
                 if (!p) return null;
-                if (p.shared) return <div className="text-gray-400">ללא פירוק</div>;
+                if (p.shared) return <div className="text-gray-400">{p.unmatched ? 'לא שויך' : 'ללא פירוק'}</div>;
                 return <div className={`font-bold ${p.winner ? 'text-amber-700' : 'text-gray-700'}`}>{p.winner ? '🏆 ' : ''}{p.leads} לידים{p.cplIls ? ` · ₪${p.cplIls}` : ''}</div>;
               })()}
             </div>

@@ -154,6 +154,10 @@ export default function MediaPerformance({ perf, todaysAds, onChanged }: {
           {data.items.length} תמונות וסרטונים רצו בתקופה · {data.totalLeads} לידים שאפשר לשייך למדיה · ממוצע {ils(data.avgCplIls)} לליד.
           {' '}🏆 = לפחות 3 לידים ועלות לליד לא יקרה מהממוצע.
           {data.breakdownMissing && <span className="text-amber-700"> מטא לא החזירה פירוק לפי מדיה בחלק מהמודעות הגמישות.</span>}
+          {(data as any).unmatchedSamples?.length > 0 && (
+            <details className="text-amber-700 mt-1"><summary>חלק מהפירוק של מטא לא שויך לתמונה / סרטון ("לא שויך") - פרטים לבדיקה</summary>
+              <pre dir="ltr" className="text-[10px] whitespace-pre-wrap bg-amber-50 p-1 rounded">{JSON.stringify((data as any).unmatchedSamples, null, 1)}</pre></details>
+          )}
         </p>
       )}
       {data && !loading && !items.length && <p className="text-gray-500 text-xs">אין מדיה שמתאימה לסינון.</p>}
@@ -173,7 +177,7 @@ export default function MediaPerformance({ perf, todaysAds, onChanged }: {
                 <div className="min-w-0 flex-1">
                   <div className="flex items-baseline gap-3 flex-wrap">
                     {it.onlyShared
-                      ? <span className="text-gray-500 text-xs">רק בקרוסלה - אין פירוק לפי מדיה</span>
+                      ? <span className="text-gray-500 text-xs">{it.ads.some((a: any) => a.unmatched) ? 'לא שויך - מטא החזירה פירוק שלא הצלחנו להתאים למדיה הזו' : 'רק בקרוסלה - אין פירוק לפי מדיה'}</span>
                       : <>
                           <span className="text-lg font-bold">{it.leads} <span className="text-xs font-normal text-gray-500">לידים</span></span>
                           <span className="font-bold">{ils(it.cplIls)} <span className="text-xs font-normal text-gray-500">לליד</span></span>
