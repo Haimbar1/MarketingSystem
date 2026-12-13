@@ -154,7 +154,7 @@ function adMediaRefs(c: any): { type: 'image' | 'video'; hash?: string; id?: str
   return out;
 }
 
-function AdMediaStrip({ creative, info, adId, onWatch }: { creative: any; info: any; adId: string; onWatch: (v: any, adId: string) => void }) {
+function AdMediaStrip({ creative, info, adId, onWatch, perf }: { creative: any; info: any; adId: string; onWatch: (v: any, adId: string) => void; perf?: Map<string, any> | null }) {
   const refs = adMediaRefs(creative);
   if (!refs.length) return null;
   return (
@@ -170,9 +170,18 @@ function AdMediaStrip({ creative, info, adId, onWatch }: { creative: any; info: 
           </div>
         );
         const title = d?.name || (r.type === 'video' ? 'סרטון' : 'תמונה');
-        return r.type === 'video'
-          ? <button key={i} type="button" title={`${title} - לצפות`} onClick={() => onWatch({ ...r, ...d, thumb }, adId)}>{tile}</button>
-          : <a key={i} href={d?.url || undefined} target="_blank" rel="noreferrer" title={`${title} - לפתוח בגודל מלא`}>{tile}</a>;
+        const p = perf?.get(`${adId}|${r.type === 'video' ? `vid:${r.id}` : `img:${r.hash}`}`);
+        const stat = !perf ? null : !p ? <div className="text-[10px] text-gray-400">0 לידים</div>
+          : p.shared ? <div className="text-[10px] text-gray-400">ללא פירוק</div>
+          : <div className={`text-[10px] font-bold ${p.winner ? 'text-amber-700' : 'text-gray-700'}`}>{p.winner ? '🏆' : ''}{p.leads} לידים{p.leads ? <span className="font-normal text-gray-500"> · ₪{Math.round(p.spendIls / p.leads)}</span> : null}</div>;
+        return (
+          <div key={i} className="w-14 text-center">
+            {r.type === 'video'
+              ? <button type="button" title={`${title} - לצפות`} onClick={() => onWatch({ ...r, ...d, thumb }, adId)}>{tile}</button>
+              : <a href={d?.url || undefined} target="_blank" rel="noreferrer" title={`${title} - לפתוח בגודל מלא`}>{tile}</a>}
+            {stat}
+          </div>
+        );
       })}
     </div>
   );
@@ -223,6 +232,17 @@ export default function AdsSnapshotView() {
   const [snap, setSnap] = useState<Snapshot | null>(null);
   const [mediaInfo, setMediaInfo] = useState<any>(null);
   const [watch, setWatch] = useState<{ video: any; adId: string } | null>(null);
+  // leads per picture / video in each ad, last 30 days (the same numbers as the analyst's "🖼️ מדיה")
+  const [mediaPerf, setMediaPerf] = useState<Map<string, any> | null>(null);
+  useEffect(() => {
+    if (!(snap as any)?.ads?.data?.length) return;
+    fetch('/api/analyst/media').then(r => r.json()).then(d => {
+      if (!d?.success) return;
+      const m = new Map<string, any>();
+      for (const it of d.items || []) for (const a of it.ads || []) m.set(`${a.id}|${it.key}`, { ...a, winner: it.winner });
+      setMediaPerf(m);
+    }).catch(() => {});
+  }, [snap]);
   // thumbnails for every picture / video in the ads, read once per snapshot
   useEffect(() => {
     const ads: any[] = (snap as any)?.ads?.data || [];
@@ -430,7 +450,7 @@ export default function AdsSnapshotView() {
                                         {(ad.creative?.body || ad.creative?.asset_feed_spec?.bodies?.[0]?.text) && (
                                           <p className="text-[11px] text-gray-700 line-clamp-2">{ad.creative.body || ad.creative.asset_feed_spec.bodies[0].text}</p>
                                         )}
-                                        <AdMediaStrip creative={ad.creative} info={mediaInfo} adId={String(ad.id)} onWatch={(video, adId) => setWatch({ video, adId })} />
+                                        <AdMediaStrip creative={ad.creative} info={mediaInfo} perf={mediaPerf} adId={String(ad.id)} onWatch={(video, adId) => setWatch({ video, adId })} />
                                         {ad.preview_shareable_link && <a href={ad.preview_shareable_link} target="_blank" rel="noreferrer" className="text-[11px] text-sky-700 underline">תצוגה מקדימה</a>}
                                       </div>
                                     </div>
