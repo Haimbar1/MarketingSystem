@@ -10,6 +10,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Loader2, Upload } from 'lucide-react';
 
+import PlacementMedia, { type PlacementGroup } from './PlacementMedia';
 const PIECE = 3 * 1024 * 1024;
 const MAX_IMAGE_BYTES = 3.3 * 1024 * 1024;
 
@@ -18,7 +19,7 @@ type Asset = {
   source?: string | null; created: string | null; perf: { spend: number; impressions: number; leads: number } | null;
 };
 type Card = { index: number; name: string; description: string; link: string; media: Asset };
-type AdInfo = { dynamic?: boolean; placementRules?: number; kind: 'video' | 'image' | 'flexible' | 'carousel' | 'other' | 'post'; assets: Asset[]; cards: Card[] | null; maxCards: number };
+type AdInfo = { dynamic?: boolean; placementRules?: number; groups?: PlacementGroup[]; kind: 'video' | 'image' | 'flexible' | 'carousel' | 'other' | 'post'; assets: Asset[]; cards: Card[] | null; maxCards: number };
 type Action = 'replace' | 'add' | 'remove';
 
 const mmss = (sec?: number | null) => (sec == null ? '' : `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`);
@@ -91,7 +92,7 @@ export default function AdMediaPanel({ ad, onDone, onClose, rate = null, currenc
     fetch(`/api/meta-ads/ads/${ad.id}/media`).then(r => r.json()).then(d => {
       if (!d?.success) { setError(d?.error || 'לא הצלחנו לקרוא את המודעה'); return; }
       const assets: Asset[] = d.assets || (d.videos || []).map((v: any) => ({ ...v, type: 'video' }));
-      setInfo({ kind: d.kind, assets, cards: d.cards || null, maxCards: d.maxCards || 10, dynamic: !!d.dynamic, placementRules: d.placementRules || 0 });
+      setInfo({ kind: d.kind, assets, cards: d.cards || null, maxCards: d.maxCards || 10, dynamic: !!d.dynamic, placementRules: d.placementRules || 0, groups: d.groups || [] });
       setAction(d.kind === 'flexible' && !d.placementRules ? 'add' : 'replace');
       if (d.dynamic) setMode('replace');
     }).catch(() => setError('שגיאת רשת'));
@@ -222,6 +223,9 @@ export default function AdMediaPanel({ ad, onDone, onClose, rate = null, currenc
               </div>
               {info.assets.some(a => a.perf) ? <p className="text-[10px] text-gray-400">הנתונים לפי מטא, לכל נכס במודעה (30 הימים האחרונים).</p> : null}
             </div>
+          )}
+          {info.kind === 'flexible' && !busy && ((info.groups || []).length > 0 || info.assets.length > 1) && (
+            <PlacementMedia adId={ad.id} adName={ad.name} groups={info.groups || []} assets={info.assets} onDone={onDone} />
           )}
           {info.kind === 'carousel' && info.cards && (
             <div className="space-y-1.5 bg-gray-50 rounded p-2">

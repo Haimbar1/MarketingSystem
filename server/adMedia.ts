@@ -11,7 +11,8 @@
 // Meta decides each piece's size (start_offset → end_offset) and it can be bigger than Vercel's 4.5MB
 // body limit, so the browser sends 3MB pieces and the server keeps them in mk_video_uploads until
 // Meta's piece is complete, then transfers it.
-import { fixAssetRules, cleanDof } from './assetRules.js';
+import { fixAssetRules, cleanDof, placementGroups, reassignPlacementMedia } from './assetRules.js';
+import { videoDetails } from './mediaPerf.js';
 import { instagramIdFor, withInstagram, postCreative } from './instagram.js';
 import express from 'express';
 import { adsCredsForCurrentBusiness } from './metaAdsSnapshot.js';
@@ -239,7 +240,13 @@ export async function applyMediaToAd(adIdIn: string, b: any): Promise<any> {
     let media: Media | null = null;
     let cur: any = ad.data.creative;
     let spec: any = null;
-    for (const m of list) {
+    // a ready asset_feed_spec (placement groups re-assigned, an asset taken out) instead of one media
+    if (b.afsOverride) {
+      const c0 = ad.data.creative || {};
+      spec = { ...(c0.url_tags ? { url_tags: c0.url_tags } : {}), ...(c0.degrees_of_freedom_spec ? { degrees_of_freedom_spec: cleanDof(c0.degrees_of_freedom_spec) } : {}),
+        asset_feed_spec: b.afsOverride, ...(c0.object_story_spec ? { object_story_spec: JSON.parse(JSON.stringify(c0.object_story_spec)) } : {}) };
+    }
+    for (const m of b.afsOverride ? [] : list) {
       const r = await resolve(m);
       if (r && 'error' in r) return { success: false, error: r.error };
       if (!r && target.action !== 'remove') return { success: false, error: 'לא נבחרה מדיה' };
@@ -252,7 +259,7 @@ export async function applyMediaToAd(adIdIn: string, b: any): Promise<any> {
     const igOss = ad.data.creative?.object_story_spec;
     const ig = await instagramIdFor(creds.token, { oss: [igOss], creativeIds: [String(ad.data.creative?.id || '')], pageId: String(igOss?.page_id || '') });
     if (body0(spec)) withInstagram(spec, ig);
-    const what = target.action === 'remove' ? 'הסרת כרטיס' : list.length > 1 ? `${list.length} פריטי מדיה` : media?.type === 'image' ? 'תמונה' : 'סרטון';
+    const what = b.what ? String(b.what) : target.action === 'remove' ? 'הסרת כרטיס' : list.length > 1 ? `${list.length} פריטי מדיה` : media?.type === 'image' ? 'תמונה' : 'סרטון';
     const body: Record<string, string> = { name: `${ad.data.creative?.name || ad.data.name} · ${what} ${new Date().toLocaleDateString('he-IL')}`.slice(0, 200) };
     for (const [k, val] of Object.entries(spec)) if (val != null) body[k] = typeof val === 'string' ? val : JSON.stringify(val);
     const cr = await postCreative(metaPost, `${creds.accountId}/adcreatives`, creds.token, body);
@@ -275,7 +282,7 @@ export async function applyMediaToAd(adIdIn: string, b: any): Promise<any> {
     const oldCreative = String(ad.data.creative?.id || '');
     const sw = await metaPost(adId, creds.token, { creative: JSON.stringify({ creative_id: creativeId }) });
     const ok = sw.ok && sw.data?.success !== false;
-    await log(adId, String(ad.data.name), 'replace_creative', `${what === 'הסרת כרטיס' ? 'הסרת כרטיס מהקרוסלה' : `החלפת ${what} במודעה`}`, { creative_id: oldCreative }, { creative_id: creativeId }, ok, ok ? null : metaErr(sw.data));
+    await log(adId, String(ad.data.name), 'replace_creative', b.what ? String(b.what) : `${what === 'הסרת כרטיס' ? 'הסרת כרטיס מהקרוסלה' : `החלפת ${what} במודעה`}`, { creative_id: oldCreative }, { creative_id: creativeId }, ok, ok ? null : metaErr(sw.data));
     return ok ? { success: true, adId } : { success: false, error: metaErr(sw.data) };
   } catch (e: any) {
     console.error('[ad media]', e?.message);
@@ -390,6 +397,27 @@ export function registerAdMediaRoutes(app: express.Express) {
   // 5. what the ad holds: its videos / pictures / carousel cards, each with what it is (picture,
   // title, length) and - in a flexible ad - its last 30 days (Haim, 2026-11-19 - "I don't understand
   // what's in each video, only an id"; 2026-11-20 - pictures and carousels too)
+  // 📍 which picture / video each placement group shows, add one to a group, take one out of the ad
+  // { kind: video | image, assign: { ruleIndex: assetId }, add?: {id|hash, thumb}, remove?: assetId }
+  app.post('/api/meta-ads/ads/:adId/placement-media', async (req, res) => {
+    try {
+      const creds = await adsCredsForCurrentBusiness();
+      if (!creds) return res.json({ success: false, error: 'חסר טוקן פרסום של פייסבוק בפורטל' });
+      const adId = String(req.params.adId).replace(/\D/g, '');
+      const r = await gget(adId, creds.token, { fields: 'id,account_id,creative{asset_feed_spec}' });
+      if (!r.ok) return res.json({ success: false, error: metaErr(r.data) });
+      if (String(r.data?.account_id || '') && `act_${r.data.account_id}` !== creds.accountId) return res.json({ success: false, error: 'המודעה לא שייכת לחשבון המודעות של העסק' });
+      const afs = r.data?.creative?.asset_feed_spec;
+      if (!afs) return res.json({ success: false, error: 'זו לא מודעה גמישה - אין בה קבוצות מיקום' });
+      const kind = req.body?.kind === 'image' ? 'image' : 'video';
+      const assign = req.body?.assign && typeof req.body.assign === 'object' ? req.body.assign : {};
+      const out = reassignPlacementMedia(afs, kind, assign, req.body?.add || null, req.body?.remove ? String(req.body.remove) : null);
+      if (out.error) return res.json({ success: false, error: out.error });
+      const noun = kind === 'video' ? 'סרטון' : 'תמונה';
+      const what = req.body?.remove && !Object.keys(assign).length ? `הסרת ${noun} מהמודעה` : req.body?.add ? `הוספת ${noun} ושיוך למיקומים` : `שיוך ${kind === 'video' ? 'סרטונים' : 'תמונות'} למיקומים`;
+      res.json(await applyMediaToAd(adId, { mode: 'replace', afsOverride: out.afs, what }));
+    } catch (e: any) { res.json({ success: false, error: e?.message || 'שגיאה' }); }
+  });
   app.get('/api/meta-ads/ads/:adId/media', async (req, res) => {
     try {
       const creds = await adsCredsForCurrentBusiness();
@@ -445,9 +473,13 @@ export function registerAdMediaRoutes(app: express.Express) {
           if (id) perf[id] = { spend: Number(row.spend) || 0, impressions: Number(row.impressions) || 0, leads: leadsOf(row) };
         }
       }
+      // the size (W×H, 9:16 / 4:5…) from the cached details — two "identical" videos often differ only by it
+      const vSize = videoIds.length ? await videoDetails(creds.token, videoIds).catch(() => new Map<string, any>()) : new Map<string, any>();
+      const sizeOf = (id: string) => { const d = vSize.get(id); return d?.width ? `${d.width}×${d.height}${d.aspect ? ` · ${d.aspect}` : ''}` : null; };
       const videoOut = (id: string, thumbFallback?: string | null) => ({
-        type: 'video' as const, id, title: vDetails[id]?.title || null, thumb: vDetails[id]?.picture || thumbFallback || null,
-        length: vDetails[id]?.length ? Math.round(Number(vDetails[id].length)) : null, source: vDetails[id]?.source || null,
+        type: 'video' as const, id, title: vDetails[id]?.title || vSize.get(id)?.name || null, thumb: vDetails[id]?.picture || vSize.get(id)?.thumb || thumbFallback || null,
+        size: sizeOf(id),
+        length: vDetails[id]?.length ? Math.round(Number(vDetails[id].length)) : vSize.get(id)?.lengthSec ? Math.round(vSize.get(id).lengthSec) : null, source: vDetails[id]?.source || null,
         created: vDetails[id]?.created_time || null, perf: perf[id] || null,
       });
       const imageOut = (hash: string, urlFallback?: string | null) => ({
@@ -474,6 +506,8 @@ export function registerAdMediaRoutes(app: express.Express) {
         success: true, kind, assets, cards, maxCards: MAX_CARDS,
         // a Dynamic Creative ad set allows ONE ad (#100/1885553) — no new ad there; placement rules = same-kind replace only
         dynamic: !!r.data?.adset?.is_dynamic_creative,
+        // 📍 which picture / video each placement group shows
+        groups: placementGroups(afs),
         placementRules: Array.isArray(afs?.asset_customization_rules) ? afs.asset_customization_rules.length : 0,
         // older screens read these
         videos: assets.filter(a => a.type === 'video'), images: assets.filter(a => a.type === 'image').length,

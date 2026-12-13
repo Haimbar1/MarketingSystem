@@ -91,7 +91,7 @@ export async function videoDetails(token: string, idsIn: string[]): Promise<Map<
   const out = new Map<string, any>();
   // kept a day per video (a video's title / length / picture don't change); one that couldn't be read is
   // kept as null so it isn't asked again every time
-  const saved = (await kvGet('media:videos'))?.data || {};
+  const saved = (await kvGet('media:videos2'))?.data || {};
   const now = Date.now();
   const ids: string[] = [];
   for (const id of [...new Set(idsIn)]) {
@@ -103,7 +103,8 @@ export async function videoDetails(token: string, idsIn: string[]): Promise<Map<
   const FULL = 'title,length,picture,permalink_url,format,created_time', MIN = 'title,length,picture,created_time';
   const take = (vid: string, v: any) => {
     if (!v || v.error) return;
-    const f = (v.format || []).find((x: any) => x?.width && x?.height) || {};
+    // the largest format = the real size (the first one is often a 130×231 embed)
+    const f = (v.format || []).filter((x: any) => x?.width && x?.height).sort((a: any, b: any) => b.width * b.height - a.width * a.height)[0] || {};
     fresh[vid] = { thumb: v.picture || null, url: fbLink(v.permalink_url), lengthSec: v.length ? Math.round(Number(v.length) * 10) / 10 : null, name: v.title || '', created: v.created_time || null, width: Number(f.width) || null, height: Number(f.height) || null, aspect: aspectOf(Number(f.width), Number(f.height)) };
   };
   let oneByOne = 8; // at most 8 single reads per call when a batch fails
@@ -125,7 +126,7 @@ export async function videoDetails(token: string, idsIn: string[]): Promise<Map<
   for (const [vid, v] of Object.entries(fresh)) { saved[vid] = { at: now, v }; if (v) out.set(vid, v); }
   if (Object.keys(fresh).length) {
     for (const k of Object.keys(saved)) if (now - Number(saved[k]?.at || 0) > 7 * DAY_MS) delete saved[k];
-    await kvSet('media:videos', saved);
+    await kvSet('media:videos2', saved);
   }
   return out;
 }

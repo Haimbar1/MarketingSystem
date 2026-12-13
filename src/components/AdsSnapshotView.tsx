@@ -154,6 +154,25 @@ function adMediaRefs(c: any): { type: 'image' | 'video'; hash?: string; id?: str
   return out;
 }
 
+// In a flexible ad with placement customisation each group shows one video / picture — which groups does this one serve?
+// (Two "identical" 9:16 videos = one for the feeds, one for stories / reels.)
+const POS_HE: Record<string, string> = { feed: 'פיד', stream: 'פיד', video_feeds: 'פיד', marketplace: 'פיד', profile_feed: 'פיד', explore: 'אקספלור', explore_home: 'אקספלור', story: 'סטוריז', facebook_reels: 'רילס', reels: 'רילס', status: 'סטטוס', instream_video: 'בתוך סרטונים', search: 'חיפוש', ig_search: 'חיפוש', right_hand_column: 'עמודה ימנית' };
+export function placementsOf(afs: any, type: 'image' | 'video', key: string): string[] {
+  const rules: any[] = afs?.asset_customization_rules || [];
+  if (!rules.length) return [];
+  const asset = (type === 'video' ? afs.videos : afs.images || [])?.find((a: any) => String(type === 'video' ? a.video_id : a.hash) === key);
+  const hit = (lbl: any) => !!lbl && (asset?.adlabels || []).some((l: any) => (lbl.name && l?.name === lbl.name) || (lbl.id && String(l?.id) === String(lbl.id)));
+  const names = new Set<string>();
+  for (const r of rules) {
+    if (!hit(type === 'video' ? r.video_label : r.image_label)) continue;
+    const sp = r.customization_spec || {};
+    const pos = [...(sp.facebook_positions || []), ...(sp.instagram_positions || []), ...(sp.messenger_positions || []), ...(sp.whatsapp_positions || []), ...(sp.audience_network_positions || [])];
+    if (!pos.length) names.add('שאר המיקומים');
+    pos.forEach((x: string) => names.add(POS_HE[x] || x));
+  }
+  return [...names];
+}
+
 function AdMediaStrip({ creative, info, adId, onWatch, perf }: { creative: any; info: any; adId: string; onWatch: (v: any, adId: string) => void; perf?: Map<string, any> | null }) {
   const refs = adMediaRefs(creative);
   if (!refs.length) return null;
@@ -170,6 +189,7 @@ function AdMediaStrip({ creative, info, adId, onWatch, perf }: { creative: any; 
           </div>
         );
         const title = d?.name || (r.type === 'video' ? 'סרטון' : 'תמונה');
+        const where = creative?.asset_feed_spec ? placementsOf(creative.asset_feed_spec, r.type, String(r.type === 'video' ? r.id : r.hash)) : [];
         const key = r.type === 'video' ? `vid:${r.id}` : `img:${r.hash}`;
         const p = perf?.get(`${adId}|${key}`), all = perf?.get(`all|${key}`);
         // the media's own record (all ads, 30 days) first; what it brought in THIS ad underneath
@@ -193,6 +213,7 @@ function AdMediaStrip({ creative, info, adId, onWatch, perf }: { creative: any; 
             {r.type === 'video'
               ? <button type="button" title={`${title} - לצפות`} onClick={() => onWatch({ ...r, ...d, thumb }, adId)}>{tile}</button>
               : <a href={d?.url || undefined} target="_blank" rel="noreferrer" title={`${title} - לפתוח בגודל מלא`}>{tile}</a>}
+            {where.length > 0 && <div className="text-[9px] font-bold text-indigo-700 leading-tight" title="קבוצת המיקומים שבה הוא רץ">📍 {where.join(', ')}</div>}
             {dims}
             {stat}
           </div>

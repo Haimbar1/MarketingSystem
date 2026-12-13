@@ -49,3 +49,91 @@ export function cleanDof(dof: any): any {
   }
   return Object.keys(out).length ? out : undefined;
 }
+
+
+// The placement groups of a flexible ad with per-placement customisation (Ads Manager's "Feeds" /
+// "Stories, Status, Reels" groups): each rule = the positions it covers + the label of the picture /
+// video / text it shows there (Haim, 2026-12-13 — "two identical 9:16 videos in the ad — it makes no
+// sense": one was for the feeds, one for stories / reels).
+const POS_HE: Record<string, string> = {
+  feed: 'פיד', stream: 'פיד', marketplace: 'מרקטפלייס', video_feeds: 'פיד וידאו', right_hand_column: 'עמודה ימנית',
+  profile_feed: 'פיד פרופיל', explore: 'אקספלור', explore_home: 'אקספלור', ig_search: 'חיפוש', search: 'חיפוש',
+  story: 'סטוריז', facebook_reels: 'רילס', reels: 'רילס', instream_video: 'בתוך סרטונים', facebook_reels_overlay: 'רילס',
+  messenger_home: 'מסנג׳ר', status: 'סטטוס', notification: 'התראות', classic: 'רשת הקהלים', rewarded_video: 'רשת הקהלים',
+};
+const PLAT_HE: Record<string, string> = { facebook: 'פייסבוק', instagram: 'אינסטגרם', messenger: 'מסנג׳ר', audience_network: 'רשת הקהלים', whatsapp: 'וואטסאפ', threads: 'Threads' };
+
+export function placementGroupName(spec: any): { name: string; detail: string } {
+  if (!spec || !Object.keys(spec).length) return { name: 'כל שאר המיקומים', detail: '' };
+  const kinds = new Set<string>(), detail: string[] = [];
+  const add = (plat: string, list: any[] | undefined) => {
+    if (!Array.isArray(list) || !list.length) return;
+    const names = [...new Set(list.map(x => POS_HE[String(x)] || String(x)))];
+    names.forEach(n => kinds.add(n));
+    detail.push(`${PLAT_HE[plat] || plat}: ${names.join(', ')}`);
+  };
+  add('facebook', spec.facebook_positions); add('instagram', spec.instagram_positions);
+  add('messenger', spec.messenger_positions); add('audience_network', spec.audience_network_positions);
+  add('whatsapp', spec.whatsapp_positions); add('threads', spec.threads_positions);
+  if (!kinds.size && Array.isArray(spec.publisher_platforms)) spec.publisher_platforms.forEach((x: string) => kinds.add(PLAT_HE[x] || x));
+  return { name: [...kinds].join(', ') || 'מיקומים', detail: detail.join(' · ') };
+}
+
+const labelNames = (a: any) => (a?.adlabels || []).map((l: any) => String(l?.name || l?.id || '')).filter(Boolean);
+const labelHit = (asset: any, label: any) => !!label && (asset?.adlabels || []).some((l: any) => (label.name && l?.name === label.name) || (label.id && l?.id && String(l.id) === String(label.id)));
+
+export function placementGroups(afs: any) {
+  if (!afs || !Array.isArray(afs.asset_customization_rules) || !afs.asset_customization_rules.length) return [];
+  return afs.asset_customization_rules.map((rule: any, index: number) => {
+    const { name, detail } = placementGroupName(rule.customization_spec);
+    const video = (afs.videos || []).find((v: any) => labelHit(v, rule.video_label));
+    const image = (afs.images || []).find((x: any) => labelHit(x, rule.image_label));
+    return { index, name, detail, priority: rule.priority ?? null, videoId: video ? String(video.video_id) : null, imageHash: image ? String(image.hash) : null, hasVideoLabel: !!rule.video_label, hasImageLabel: !!rule.image_label };
+  });
+}
+
+// Assign pictures / videos to placement groups, add one, or take one out — returns the new asset_feed_spec
+// or an error. kind = which assets (video / image). assign = { ruleIndex: assetId }.
+export function reassignPlacementMedia(afsIn: any, kind: 'video' | 'image', assign: Record<string, string>, add?: { id?: string; hash?: string; thumb?: string } | null, remove?: string | null): any {
+  const afs = JSON.parse(JSON.stringify(afsIn || {}));
+  const listKey = kind === 'video' ? 'videos' : 'images', labelKey = kind === 'video' ? 'video_label' : 'image_label';
+  const idOf = (a: any) => String(kind === 'video' ? a.video_id : a.hash);
+  const list: any[] = Array.isArray(afs[listKey]) ? afs[listKey] : [];
+  const rules: any[] = Array.isArray(afs.asset_customization_rules) ? afs.asset_customization_rules : [];
+  if (add) {
+    const nid = String(kind === 'video' ? add.id : add.hash || '');
+    if (!nid) return { error: 'לא נבחרה מדיה להוספה' };
+    if (!list.some(a => idOf(a) === nid)) list.push(kind === 'video' ? { video_id: nid, ...(add.thumb ? { thumbnail_url: add.thumb } : {}) } : { hash: nid });
+  }
+  const ensureLabel = (a: any) => {
+    const names = labelNames(a);
+    if (names.length) return a.adlabels.find((l: any) => l?.name) ? { name: a.adlabels.find((l: any) => l?.name).name } : { id: a.adlabels[0].id };
+    const name = `mk_${kind}_${idOf(a)}`;
+    a.adlabels = [{ name }];
+    return { name };
+  };
+  for (const [idx, assetId] of Object.entries(assign || {})) {
+    const rule = rules[Number(idx)];
+    if (!rule) return { error: `קבוצת המיקומים ${Number(idx) + 1} לא נמצאה` };
+    const asset = list.find(a => idOf(a) === String(assetId));
+    if (!asset) return { error: `${kind === 'video' ? 'הסרטון' : 'התמונה'} שנבחר לא נמצא במודעה` };
+    rule[labelKey] = ensureLabel(asset);
+  }
+  if (remove) {
+    const used = rules.map((r, i) => ({ r, i })).filter(({ r }) => list.some(a => idOf(a) === String(remove) && labelHit(a, r[labelKey])));
+    if (used.length) return { error: `${kind === 'video' ? 'הסרטון' : 'התמונה'} עדיין משויך לקבוצת מיקומים - שייכו לה קודם ${kind === 'video' ? 'סרטון' : 'תמונה'} אחר` };
+    const i = list.findIndex(a => idOf(a) === String(remove));
+    if (i < 0) return { error: 'המדיה לא נמצאה במודעה' };
+    list.splice(i, 1);
+  }
+  // with placement groups, a picture / video no group shows is left out (each group shows exactly one)
+  if (rules.length && rules.every(r => r[labelKey])) {
+    for (let i = list.length - 1; i >= 0; i--) if (!rules.some(r => labelHit(list[i], r[labelKey]))) list.splice(i, 1);
+  }
+  const otherKey = kind === 'video' ? 'images' : 'videos';
+  if (!list.length && !(afs[otherKey] || []).length) return { error: 'במודעה חייבת להישאר לפחות תמונה או סרטון אחד' };
+  if (list.length) afs[listKey] = list; else delete afs[listKey];
+  const fmt = kind === 'video' ? 'SINGLE_VIDEO' : 'SINGLE_IMAGE';
+  if (list.length && Array.isArray(afs.ad_formats) && !afs.ad_formats.includes(fmt)) afs.ad_formats = [...afs.ad_formats, fmt];
+  return { afs };
+}
