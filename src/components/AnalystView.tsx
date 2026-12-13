@@ -14,6 +14,7 @@ import CreativePanel from './CreativePanel';
 import PlannerPanel from './PlannerPanel';
 import ManualChangePanel, { RISK_HE } from './ManualChangePanel';
 import AnalystChat from './AnalystChat';
+import MediaPerformance, { useMediaPerf } from './MediaPerformance';
 
 const AGENTS: Record<string, { label: string; cls: string }> = {
   copywriter: { label: '✍️ קופירייטר', cls: 'bg-purple-50 border-purple-200' },
@@ -79,7 +80,7 @@ function mediaSummary(media: any[] | undefined) {
 }
 
 // every picture / video the ad has, as small tiles: type, size (aspect), length
-function AdMediaGrid({ media }: { media: any[] | undefined }) {
+function AdMediaGrid({ media, adId, perf }: { media: any[] | undefined; adId?: string; perf?: Map<string, any> }) {
   if (!media?.length) return <p className="text-gray-500"><b>מדיה:</b> לא נמצאה מדיה במודעה (אולי מודעה שנבנתה מפוסט קיים)</p>;
   return (
     <div>
@@ -97,6 +98,12 @@ function AdMediaGrid({ media }: { media: any[] | undefined }) {
             <div key={i} className="text-[10px] text-gray-500 text-center">
               {m.url ? <a href={m.url} target="_blank" rel="noreferrer" title="לפתוח בגודל מלא">{tile}</a> : tile}
               <div className="mt-0.5 truncate" title={m.name || m.title || ''}>{m.width && m.height ? `${m.width}×${m.height}` : (m.type === 'video' ? 'סרטון' : 'תמונה')}</div>
+              {(() => {
+                const p = perf?.get(`${adId}|${m.type === 'video' ? `vid:${m.id}` : `img:${m.hash}`}`);
+                if (!p) return null;
+                if (p.shared) return <div className="text-gray-400">ללא פירוק</div>;
+                return <div className={`font-bold ${p.winner ? 'text-amber-700' : 'text-gray-700'}`}>{p.winner ? '🏆 ' : ''}{p.leads} לידים{p.cplIls ? ` · ₪${p.cplIls}` : ''}</div>;
+              })()}
             </div>
           );
         })}
@@ -106,7 +113,7 @@ function AdMediaGrid({ media }: { media: any[] | undefined }) {
   );
 }
 
-function AdCard({ a, cur }: { a: any; cur: string }) {
+function AdCard({ a, cur, perf }: { a: any; cur: string; perf?: Map<string, any> }) {
   const [open, setOpen] = useState(false);
   return (
     <div className="border border-gray-200 rounded-lg p-2 text-xs">
@@ -132,7 +139,7 @@ function AdCard({ a, cur }: { a: any; cur: string }) {
           {a.descriptions?.length > 0 && <p><b>תיאורים:</b> {a.descriptions.join(' | ')}</p>}
           {a.cards?.length > 0 && <p><b>כרטיסי קרוסלה:</b> {a.cards.map((x: any) => x.title).join(' | ')}</p>}
           <p><b>קריאה לפעולה:</b> {a.callToAction || '—'}{a.link ? <> · <span className="break-all">{a.link}</span></> : null}</p>
-          <AdMediaGrid media={a.media} />
+          <AdMediaGrid media={a.media} adId={a.id} perf={perf} />
           <p className="text-gray-500">7 ימים: {a.m7?.leads ?? 0} לידים, תדירות {a.m7?.frequency ?? '—'}, CTR {a.m7?.ctr ?? '—'}%</p>
         </div>
       )}
@@ -140,14 +147,14 @@ function AdCard({ a, cur }: { a: any; cur: string }) {
   );
 }
 
-export default function AnalystView({ onBack, onOpenCampaign, onOpenDraft, initialTab, focusCampaign, allCampaigns, openVideo }: { onBack: () => void; onOpenCampaign: (c: { id: string; name: string }) => void; onOpenDraft?: (id: number) => void; initialTab?: 'status' | 'recs' | 'weeks' | 'changes' | 'manual' | 'details' | 'campaign'; focusCampaign?: { id: string; name: string } | null; allCampaigns?: { id: string; name: string; status: string }[]; openVideo?: { jobId: number; videoId: string } | null }) {
+export default function AnalystView({ onBack, onOpenCampaign, onOpenDraft, initialTab, focusCampaign, allCampaigns, openVideo }: { onBack: () => void; onOpenCampaign: (c: { id: string; name: string }) => void; onOpenDraft?: (id: number) => void; initialTab?: 'status' | 'recs' | 'weeks' | 'changes' | 'manual' | 'details' | 'campaign' | 'media'; focusCampaign?: { id: string; name: string } | null; allCampaigns?: { id: string; name: string; status: string }[]; openVideo?: { jobId: number; videoId: string } | null }) {
   const [rep, setRep] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [openCamp, setOpenCamp] = useState<Record<string, boolean>>({});
   const [showDone, setShowDone] = useState(false);
-  const [tab, setTab] = useState<'status' | 'recs' | 'weeks' | 'changes' | 'manual' | 'details' | 'campaign'>(initialTab || 'status');
+  const [tab, setTab] = useState<'status' | 'recs' | 'weeks' | 'changes' | 'manual' | 'details' | 'campaign' | 'media'>(initialTab || 'status');
   const [focus, setFocus] = useState<{ id: string; name: string } | null>(focusCampaign || null);
   const [failCount, setFailCount] = useState(0);
   const [recFilter, setRecFilter] = useState<'all' | 'impact' | 'safe' | 'direct'>('all');
@@ -156,6 +163,8 @@ export default function AnalystView({ onBack, onOpenCampaign, onOpenDraft, initi
   const [openBrief, setOpenBrief] = useState<Record<string, boolean>>({});
   const [agentRun, setAgentRun] = useState<any>(openVideo ? { agent: 'creative', start: { jobId: openVideo.jobId, videoId: openVideo.videoId } } : null);
   const [showPaused, setShowPaused] = useState(false);
+  // leads per picture / video in the analyst's period — read only when "מדיה" or "פרטים" is opened
+  const mediaPerf = useMediaPerf(rep?.day, focus?.id, !!rep?.report && (tab === 'media' || tab === 'details'));
   const [pending, setPending] = useState<any>(null);
   const [chatOpen, setChatOpen] = useState(false);
 
@@ -276,8 +285,9 @@ export default function AnalystView({ onBack, onOpenCampaign, onOpenDraft, initi
             {rep?.report && <Tab id="weeks" n={3} label="📈 שבועות" />}
             <Tab id="changes" n={4} label="שינויים" count={failCount} />
             {focus && <Tab id="campaign" n={5} label="סטים ומודעות" />}
-            {rep?.report && <Tab id="manual" n={focus ? 6 : 5} label="ידני" />}
-            {rep?.report && <Tab id="details" n={focus ? 7 : 6} label="פרטים" />}
+            {rep?.report && <Tab id="media" n={focus ? 6 : 5} label="🖼️ מדיה" />}
+            {rep?.report && <Tab id="manual" n={focus ? 7 : 6} label="ידני" />}
+            {rep?.report && <Tab id="details" n={focus ? 8 : 7} label="פרטים" />}
           </div>
         )}
       </div>
@@ -386,6 +396,13 @@ export default function AnalystView({ onBack, onOpenCampaign, onOpenDraft, initi
         )}
 
         {/* ---------- 3. every change, done or failed, with retry ---------- */}
+        {rep?.report && tab === 'media' && (
+          <MediaPerformance
+            perf={mediaPerf}
+            todaysAds={visible.flatMap((c: any) => (c.ads || []).filter((a: any) => a.status === 'ACTIVE').map((a: any) => ({ id: a.id, name: a.name, campaignName: c.name, kind: a.kind, media: a.media || [] })))}
+            onChanged={() => fetch('/api/activity?days=30').then(r => r.json()).then(a => setFailCount(a?.failures?.length || 0)).catch(() => {})}
+          />
+        )}
         {tab === 'changes' && <ActivityPanel campaignId={focus?.id} currency={cur} campaignName={campName} />}
         {tab === 'campaign' && focus && <CampaignOptimizer key={focus.id} campaign={focus} embedded onBack={() => setTab('status')} onOpenAnalyst={t => setTab(t)} />}
 
@@ -521,7 +538,7 @@ export default function AnalystView({ onBack, onOpenCampaign, onOpenDraft, initi
                       {c.weeks?.length ? <TrendWithWeekPick weeks={c.weeks} onPick={w => runAgent('campaign_planner', { weekReview: { since: w.since, until: w.until, weeks: c.weeks } })} /> : null}
                       <div className="space-y-1">
                         <b className="text-xs">המודעות ({c.ads.length}) — מדיה, טקסטים ותוצאות 30 יום</b>
-                        {[...c.ads].sort((a: any, b: any) => Number(b.status === 'ACTIVE') - Number(a.status === 'ACTIVE') || (b.m30?.leads || 0) - (a.m30?.leads || 0)).map((a: any) => <AdCard key={a.id} a={a} cur={cur} />)}
+                        {[...c.ads].sort((a: any, b: any) => Number(b.status === 'ACTIVE') - Number(a.status === 'ACTIVE') || (b.m30?.leads || 0) - (a.m30?.leads || 0)).map((a: any) => <AdCard key={a.id} a={a} cur={cur} perf={mediaPerf.byAd} />)}
                       </div>
                       <div className="flex flex-wrap gap-3 text-xs">
                         <button onClick={() => openCampaign({ id: c.id, name: c.name })} className="text-blue-700 hover:underline">🧩 סטים ומודעות של הקמפיין</button>

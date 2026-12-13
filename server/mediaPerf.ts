@@ -1,0 +1,192 @@
+// 🖼️ Leads per picture / video, and a past winner into today's ad (Haim, 2026-12-13 — "analysis of how
+// many leads each media brought; and when I want to attach a winning media from the past to today's ad,
+// show the media that ran in the analyst's period").
+//
+// GET  /api/analyst/media?since&until&campaignId — every picture / video that ran in the account's ads in
+//      that range, with Meta's results for it: a flexible ad's numbers come per picture / video from Meta's
+//      `image_asset` / `video_asset` breakdowns; a single-picture / single-video ad's numbers belong to its
+//      media; a carousel's can't be split (listed with `shared`, not counted). Leads are Meta's (the CRM
+//      counts by ad name only). 15-minute cache per range.
+// POST /api/analyst/media/attach { media: {type, hash|id}, adId, mode: in_ad | new_ad } — the media into an
+//      ad running today, through the shared applyMediaToAd (logged in mk_changes, undoable in "שינויים"):
+//      a flexible ad without placement rules gets it added (Meta picks); otherwise a new PAUSED ad.
+import express from 'express';
+import { currentTenant } from './tenant.js';
+import { adsCredsForCurrentBusiness, readEdge } from './metaAdsSnapshot.js';
+import { gget, metrics, ilsPerUnit, israelToday, shiftDay } from './campaignOptimizer.js';
+import { creativeParts } from './analyst.js';
+import { applyMediaToAd } from './adMedia.js';
+import { aspectOf } from './gallery.js';
+
+type AdUse = { id: string; name: string; campaignId: string; campaignName: string; status: string; kind: string; spendIls: number; leads: number; shared?: boolean };
+type Item = {
+  key: string; type: 'image' | 'video'; hash?: string; id?: string; thumb: string | null; url: string | null;
+  aspect: string; width: number | null; height: number | null; lengthSec: number | null; name: string;
+  spendIls: number; leads: number; cplIls: number | null; impressions: number; clicks: number; ctr: number | null;
+  ads: AdUse[]; activeAds: number; onlyShared: boolean; winner?: boolean;
+};
+
+const cache = new Map<string, { at: number; data: any }>();
+const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+const r0 = (n: number) => Math.round(n);
+
+function mediaOf(creative: any) {
+  const p = creativeParts(creative);
+  return { kind: p.kind, hashes: p.imageHashes, videos: p.videoIds, placementRules: p.placementRules };
+}
+
+export async function mediaPerformance(since: string, until: string, campaignId?: string, force = false) {
+  const key = `${currentTenant()}|${since}|${until}|${campaignId || ''}`;
+  const hit = cache.get(key);
+  if (!force && hit && Date.now() - hit.at < 15 * 60000) return hit.data;
+  const creds = await adsCredsForCurrentBusiness();
+  if (!creds) throw new Error('חסר טוקן פרסום של פייסבוק בפורטל');
+  const acct = await gget(creds.accountId, creds.token, { fields: 'currency' });
+  const currency = String(acct.data?.currency || 'ILS');
+  const rate = (await ilsPerUnit(currency)) || 1;
+  const time_range = JSON.stringify({ since, until });
+  const filtering = campaignId ? { filtering: JSON.stringify([{ field: 'campaign.id', operator: 'IN', value: [campaignId] }]) } : {};
+  const F = ['ad_id', 'ad_name', 'campaign_id', 'campaign_name', 'spend', 'impressions', 'clicks', 'actions'];
+  const [ads, byAd, byImage, byVideo] = await Promise.all([
+    readEdge(campaignId ? `${campaignId}/ads` : `${creds.accountId}/ads`, creds.token, ['id', 'name', 'campaign_id', 'effective_status', 'creative{asset_feed_spec,object_story_spec,video_id}'],
+      { limit: '200', effective_status: JSON.stringify(['ACTIVE', 'PAUSED', 'CAMPAIGN_PAUSED', 'ADSET_PAUSED', 'ARCHIVED', 'WITH_ISSUES', 'IN_PROCESS', 'PENDING_REVIEW', 'DISAPPROVED']) }),
+    readEdge(`${creds.accountId}/insights`, creds.token, F, { level: 'ad', time_range, limit: '500', ...filtering }),
+    readEdge(`${creds.accountId}/insights`, creds.token, F, { level: 'ad', time_range, breakdowns: 'image_asset', limit: '500', ...filtering }),
+    readEdge(`${creds.accountId}/insights`, creds.token, F, { level: 'ad', time_range, breakdowns: 'video_asset', limit: '500', ...filtering }),
+  ]);
+  if (!byAd.ok) throw new Error(byAd.error || 'מטא לא החזירה תוצאות');
+
+  const adRow = new Map<string, any>((byAd.data || []).map((r: any) => [String(r.ad_id), r]));
+  const group = (rows: any[]) => { const m = new Map<string, any[]>(); for (const r of rows || []) { const k = String(r.ad_id); m.set(k, [...(m.get(k) || []), r]); } return m; };
+  const imgRows = group(byImage.data), vidRows = group(byVideo.data);
+  const items = new Map<string, Item>();
+  const blank = (type: 'image' | 'video', idv: string): Item => ({
+    key: `${type === 'image' ? 'img' : 'vid'}:${idv}`, type, ...(type === 'image' ? { hash: idv } : { id: idv }), thumb: null, url: null, aspect: '', width: null, height: null,
+    lengthSec: null, name: '', spendIls: 0, leads: 0, cplIls: null, impressions: 0, clicks: 0, ctr: null, ads: [], activeAds: 0, onlyShared: true,
+  });
+  const use = (type: 'image' | 'video', idv: string, ad: any, row: any | null, shared: boolean) => {
+    const k = `${type === 'image' ? 'img' : 'vid'}:${idv}`;
+    const it = items.get(k) || blank(type, idv);
+    const m = row ? metrics(row) : null;
+    const spendIls = m ? m.spend * rate : 0;
+    if (m && !shared) { it.spendIls += spendIls; it.leads += m.leads; it.impressions += m.impressions; it.clicks += m.clicks; it.onlyShared = false; }
+    const base = adRow.get(String(ad.id));
+    const prev = it.ads.find(a => a.id === String(ad.id));
+    if (prev) { if (m && !shared) { prev.spendIls += r0(spendIls); prev.leads += m.leads; } }
+    else {
+      it.ads.push({
+        id: String(ad.id), name: ad.name || base?.ad_name || '', campaignId: String(ad.campaign_id || base?.campaign_id || ''), campaignName: base?.campaign_name || '',
+        status: ad.effective_status || '', kind: ad.kind, spendIls: m && !shared ? r0(spendIls) : 0, leads: m && !shared ? m.leads : 0, ...(shared ? { shared: true } : {}),
+      });
+      if (ad.effective_status === 'ACTIVE') it.activeAds++;
+    }
+    items.set(k, it);
+  };
+
+  for (const ad of ads.data || []) {
+    const id = String(ad.id);
+    const md = mediaOf(ad.creative);
+    ad.kind = md.kind;
+    const ran = adRow.has(id);
+    if (!ran) continue; // only media that ran (had delivery) in the range
+    const total = md.hashes.length + md.videos.length;
+    if (md.kind === 'flexible' && total > 1) {
+      const ir = imgRows.get(id) || [], vr = vidRows.get(id) || [];
+      for (const h of md.hashes) { const rows = ir.filter(r => String(r.image_asset?.hash || '') === h); if (rows.length) rows.forEach(r => use('image', h, ad, r, false)); else use('image', h, ad, null, !ir.length); }
+      for (const v of md.videos) { const rows = vr.filter(r => String(r.video_asset?.video_id || r.video_asset?.id || '') === v); if (rows.length) rows.forEach(r => use('video', v, ad, r, false)); else use('video', v, ad, null, !vr.length); }
+    } else if (total === 1 && md.kind !== 'carousel') {
+      if (md.hashes[0]) use('image', md.hashes[0], ad, adRow.get(id), false);
+      else use('video', md.videos[0], ad, adRow.get(id), false);
+    } else {
+      for (const h of md.hashes) use('image', h, ad, adRow.get(id), true);
+      for (const v of md.videos) use('video', v, ad, adRow.get(id), true);
+    }
+  }
+
+  // pictures' / videos' look: thumbnail, link, size, length
+  const list = [...items.values()];
+  const hashes = list.filter(i => i.type === 'image').map(i => i.hash!);
+  for (let i = 0; i < hashes.length; i += 50) {
+    const q = { hashes: JSON.stringify(hashes.slice(i, i + 50)) };
+    let r = await gget(`${creds.accountId}/adimages`, creds.token, { ...q, fields: 'hash,url,url_128,width,height,name' });
+    if (!r.ok) r = await gget(`${creds.accountId}/adimages`, creds.token, { ...q, fields: 'hash,url,width,height,name' });
+    for (const x of r.data?.data || []) {
+      const it = items.get(`img:${x.hash}`); if (!it) continue;
+      Object.assign(it, { url: x.url || null, thumb: x.url_128 || x.url || null, width: Number(x.width) || null, height: Number(x.height) || null, aspect: aspectOf(Number(x.width), Number(x.height)), name: x.name || '' });
+    }
+  }
+  const vids = list.filter(i => i.type === 'video').map(i => i.id!);
+  for (let i = 0; i < vids.length; i += 40) {
+    const ids = vids.slice(i, i + 40).join(',');
+    let r = await gget('', creds.token, { ids, fields: 'title,length,picture,permalink_url,format' });
+    if (!r.ok) r = await gget('', creds.token, { ids, fields: 'title,length,picture' });
+    for (const [vid, v] of Object.entries<any>(r.data || {})) {
+      const it = items.get(`vid:${vid}`); if (!it || !v || v.error) continue;
+      const f = (v.format || []).find((x: any) => x?.width && x?.height) || {};
+      const link = v.permalink_url ? (String(v.permalink_url).startsWith('http') ? v.permalink_url : `https://www.facebook.com${v.permalink_url}`) : null;
+      Object.assign(it, { thumb: v.picture || null, url: link, lengthSec: v.length ? Math.round(Number(v.length) * 10) / 10 : null, name: v.title || '', width: Number(f.width) || null, height: Number(f.height) || null, aspect: aspectOf(Number(f.width), Number(f.height)) });
+    }
+  }
+
+  for (const it of list) {
+    it.spendIls = r0(it.spendIls);
+    it.cplIls = it.leads ? r0(it.spendIls / it.leads) : null;
+    it.ctr = it.impressions ? Math.round((it.clicks / it.impressions) * 10000) / 100 : null;
+  }
+  const counted = list.filter(i => !i.onlyShared);
+  const totLeads = counted.reduce((s, i) => s + i.leads, 0), totSpend = counted.reduce((s, i) => s + i.spendIls, 0);
+  const avgCpl = totLeads ? r0(totSpend / totLeads) : null;
+  // a winner = at least 3 leads and a lead no dearer than the average
+  for (const it of list) it.winner = !it.onlyShared && it.leads >= 3 && avgCpl != null && (it.cplIls || 1e9) <= avgCpl;
+  list.sort((a, b) => {
+    if (!!a.leads !== !!b.leads) return b.leads ? 1 : -1;
+    if (a.leads && b.leads) return (a.cplIls || 1e9) - (b.cplIls || 1e9) || b.leads - a.leads;
+    return b.spendIls - a.spendIls;
+  });
+  const data = { since, until, currency, avgCplIls: avgCpl, totalLeads: totLeads, totalSpendIls: totSpend, items: list, breakdownMissing: !byImage.ok || !byVideo.ok };
+  cache.set(key, { at: Date.now(), data });
+  return data;
+}
+
+export async function attachMedia(b: any) {
+  const creds = await adsCredsForCurrentBusiness();
+  if (!creds) return { success: false, error: 'חסר טוקן פרסום של פייסבוק בפורטל' };
+  const adId = String(b?.adId || '').replace(/\D/g, '');
+  const m = b?.media || {};
+  const media = m.type === 'video' ? { type: 'video', id: String(m.id || '').replace(/\D/g, '') } : { type: 'image', hash: String(m.hash || '').replace(/[^\w]/g, '') };
+  if (!adId || (media.type === 'video' ? !media.id : !media.hash)) return { success: false, error: 'חסרה מודעה או מדיה' };
+  const ad = await gget(adId, creds.token, { fields: 'id,name,account_id,effective_status,creative{asset_feed_spec,object_story_spec,video_id}' });
+  if (!ad.ok) return { success: false, error: ad.data?.error?.message || 'המודעה לא נקראה ממטא' };
+  if (String(ad.data?.account_id || '') && `act_${ad.data.account_id}` !== creds.accountId) return { success: false, error: 'המודעה לא שייכת לחשבון המודעות של העסק' };
+  const md = mediaOf(ad.data.creative);
+  if (md.kind === 'carousel') return { success: false, error: 'מודעת קרוסלה - כרטיס מוסיפים ידנית ב"🖼️ מדיה" של המודעה' };
+  if (media.type === 'image' ? md.hashes.includes(media.hash!) : md.videos.includes(media.id!)) return { success: false, error: 'המדיה הזאת כבר נמצאת במודעה' };
+  const canAdd = md.kind === 'flexible' && !md.placementRules;
+  const inAd = b?.mode !== 'new_ad' && canAdd;
+  const note = b?.mode !== 'new_ad' && !canAdd
+    ? (md.placementRules ? 'במודעה יש התאמה לפי מיקום - נוצרה מודעה חדשה מושהית (בלי ההתאמה, מטא בוחרת מה להציג)' : 'מודעה של תמונה / סרטון יחיד - אי אפשר להוסיף לה מדיה, לכן נוצרה מודעה חדשה מושהית')
+    : undefined;
+  const target = md.kind === 'flexible' ? { kind: 'feed', action: 'add', ...(md.placementRules ? { dropRules: true } : {}) } : {};
+  const label = media.type === 'video' ? '🎬 מדיה מנצחת' : '🖼️ מדיה מנצחת';
+  const r = inAd
+    ? await applyMediaToAd(adId, { mode: 'replace', media, target })
+    : await applyMediaToAd(adId, { mode: 'new_ad', media, target, newAdName: `${ad.data.name} · ${label}`.slice(0, 200) });
+  for (const k of [...cache.keys()]) if (k.startsWith(`${currentTenant()}|`)) cache.delete(k);
+  return r.success ? { success: true, inAd, note, newAdId: inAd ? undefined : r.adId, adName: ad.data.name } : { success: false, error: r.error };
+}
+
+export function registerMediaPerfRoutes(app: express.Express) {
+  app.get('/api/analyst/media', async (req, res) => {
+    try {
+      const until = DAY_RE.test(String(req.query.until || '')) ? String(req.query.until) : israelToday();
+      const since = DAY_RE.test(String(req.query.since || '')) ? String(req.query.since) : shiftDay(until, -29);
+      if (since > until) return res.json({ success: false, error: 'טווח תאריכים לא תקין' });
+      const campaignId = String(req.query.campaignId || '').replace(/\D/g, '') || undefined;
+      res.json({ success: true, ...(await mediaPerformance(since, until, campaignId, req.query.fresh === '1')) });
+    } catch (e: any) { res.json({ success: false, error: e?.message || 'שגיאה' }); }
+  });
+  app.post('/api/analyst/media/attach', async (req, res) => {
+    try { res.json(await attachMedia(req.body || {})); }
+    catch (e: any) { res.json({ success: false, error: e?.message || 'שגיאה' }); }
+  });
+}

@@ -1,0 +1,162 @@
+// 🖼️ Leads per picture / video in the analyst's period, and a past winner into today's ad
+// (Haim, 2026-12-13). Data: GET /api/analyst/media (server/mediaPerf.ts); attach: POST /api/analyst/media/attach.
+import React, { useEffect, useMemo, useState } from 'react';
+import { Loader2, RefreshCw } from 'lucide-react';
+
+const ils = (n: any) => (n == null ? '—' : `₪${Number(n).toLocaleString('he-IL')}`);
+const shift = (day: string, n: number) => { const d = new Date(`${day}T00:00:00Z`); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+const heDay = (d: string) => `${d.slice(8, 10)}/${d.slice(5, 7)}`;
+const STATUS_HE: Record<string, string> = { ACTIVE: 'פעילה', PAUSED: 'מושהית', CAMPAIGN_PAUSED: 'קמפיין מושהה', ADSET_PAUSED: 'סט מושהה', ARCHIVED: 'בארכיון', WITH_ISSUES: 'בעיה', DISAPPROVED: 'נדחתה', PENDING_REVIEW: 'בבדיקה', IN_PROCESS: 'בעיבוד' };
+
+export type MediaPerfData = { since: string; until: string; avgCplIls: number | null; totalLeads: number; items: any[]; breakdownMissing?: boolean };
+
+export function useMediaPerf(day: string | undefined, campaignId?: string, enabled = true) {
+  const [days, setDays] = useState(30);
+  const [data, setData] = useState<MediaPerfData | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const until = day || new Date().toISOString().slice(0, 10);
+  const since = shift(until, -(days - 1));
+  const load = async (fresh = false) => {
+    setLoading(true); setError('');
+    const q = new URLSearchParams({ since, until, ...(campaignId ? { campaignId } : {}), ...(fresh ? { fresh: '1' } : {}) });
+    const d = await fetch(`/api/analyst/media?${q}`).then(r => r.json()).catch(() => ({ success: false, error: 'החיבור נקטע' }));
+    setLoading(false);
+    if (d?.success) setData(d); else setError(d?.error || 'שגיאה');
+  };
+  useEffect(() => { if (enabled) load(); }, [since, until, campaignId, enabled]); // eslint-disable-line react-hooks/exhaustive-deps
+  // per ad + media: the numbers of that media inside that ad (for the ad cards in "פרטים")
+  const byAd = useMemo(() => {
+    const m = new Map<string, any>();
+    for (const it of data?.items || []) for (const a of it.ads) m.set(`${a.id}|${it.key}`, { ...a, cplIls: a.leads ? Math.round(a.spendIls / a.leads) : null, winner: it.winner });
+    return m;
+  }, [data]);
+  return { days, setDays, data, loading, error, load, byAd, since, until };
+}
+
+export default function MediaPerformance({ perf, todaysAds, onChanged }: {
+  perf: ReturnType<typeof useMediaPerf>;
+  todaysAds: { id: string; name: string; campaignName: string; kind: string; media: any[] }[];
+  onChanged?: () => void;
+}) {
+  const { days, setDays, data, loading, error, load, since, until } = perf;
+  const [filter, setFilter] = useState<'all' | 'winners' | 'past'>('all');
+  const [attachFor, setAttachFor] = useState<string | null>(null);
+  const [adId, setAdId] = useState('');
+  const [mode, setMode] = useState<'in_ad' | 'new_ad'>('in_ad');
+  const [busy, setBusy] = useState(false);
+  const [results, setResults] = useState<Record<string, { ok: boolean; text: string }>>({});
+
+  const items = (data?.items || []).filter(it => filter === 'all' ? true : filter === 'winners' ? it.winner : it.activeAds === 0);
+  const hasMedia = (ad: any, it: any) => (ad.media || []).some((m: any) => (it.type === 'image' ? m.hash === it.hash : m.id === it.id));
+
+  const attach = async (it: any) => {
+    const ad = todaysAds.find(a => a.id === adId);
+    if (!ad) return;
+    const how = mode === 'in_ad' ? 'להוסיף אותה בתוך המודעה (מטא תבחר מתי להציג; המודעה תחזור לבדיקה של מטא לזמן קצר)' : 'ליצור מודעה חדשה מושהית עם המדיה הזאת';
+    if (!window.confirm(`לצרף את ה${it.type === 'video' ? 'סרטון' : 'תמונה'} למודעה "${ad.name}"?\n${how}`)) return;
+    setBusy(true);
+    const d = await fetch('/api/analyst/media/attach', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ adId, mode, media: { type: it.type, hash: it.hash, id: it.id } }) }).then(r => r.json()).catch(() => ({ success: false, error: 'החיבור נקטע' }));
+    setBusy(false);
+    setResults(r => ({ ...r, [it.key]: d.success
+      ? { ok: true, text: d.inAd ? `✅ נוסף למודעה "${d.adName}" - מטא תבחר מתי להציג. אפשר לבטל ב"שינויים".` : `✅ נוצרה מודעה חדשה מושהית ליד "${d.adName}"${d.note ? ` (${d.note})` : ''}. מפעילים אותה ב"סטים ומודעות".` }
+      : { ok: false, text: `❌ ${d.error || 'לא בוצע'}` } }));
+    if (d.success) { setAttachFor(null); onChanged?.(); }
+  };
+
+  return (
+    <div className="space-y-3 text-sm">
+      <div className="bg-gray-50 border border-gray-200 rounded-lg p-3 space-y-2">
+        <p className="text-xs text-gray-600">כמה לידים הביאה כל תמונה וכל סרטון, לפי מטא. במודעה גמישה מטא מפרקת את התוצאות לכל מדיה; במודעה של תמונה / סרטון יחיד התוצאות שלה הן של המדיה; בקרוסלה אי אפשר לפרק.</p>
+        <div className="flex flex-wrap items-center gap-1.5 text-xs">
+          <span className="text-gray-500">תקופה:</span>
+          {[7, 30, 60, 90].map(n => (
+            <button key={n} onClick={() => setDays(n)} className={`rounded-full px-2.5 py-1 border ${days === n ? 'bg-[#075E54] text-white border-[#075E54]' : 'bg-white border-gray-200'}`}>{n} יום{n === 30 ? ' (תקופת הניתוח)' : ''}</button>
+          ))}
+          <span className="text-gray-400">{heDay(since)}–{heDay(until)}</span>
+          <button onClick={() => load(true)} disabled={loading} className="mr-auto text-blue-700 flex items-center gap-1 disabled:opacity-50"><RefreshCw className="w-3.5 h-3.5" /> רענן</button>
+        </div>
+        <div className="flex flex-wrap gap-1.5 text-xs">
+          {([['all', 'הכל'], ['winners', '🏆 מנצחות'], ['past', '🕰️ לא רצות היום']] as const).map(([k, l]) => (
+            <button key={k} onClick={() => setFilter(k)} className={`rounded-full px-2.5 py-1 border ${filter === k ? 'bg-amber-500 text-white border-amber-500' : 'bg-white border-gray-200'}`}>{l}</button>
+          ))}
+        </div>
+      </div>
+
+      {loading && <p className="text-gray-500 flex items-center gap-2"><Loader2 className="w-4 h-4 animate-spin" /> קורא ממטא את התוצאות לכל מדיה…</p>}
+      {error && <p className="text-red-700 text-xs">{error}</p>}
+      {data && !loading && (
+        <p className="text-xs text-gray-600">
+          {data.items.length} תמונות וסרטונים רצו בתקופה · {data.totalLeads} לידים שאפשר לשייך למדיה · ממוצע {ils(data.avgCplIls)} לליד.
+          {' '}🏆 = לפחות 3 לידים ועלות לליד לא יקרה מהממוצע.
+          {data.breakdownMissing && <span className="text-amber-700"> מטא לא החזירה פירוק לפי מדיה בחלק מהמודעות הגמישות.</span>}
+        </p>
+      )}
+      {data && !loading && !items.length && <p className="text-gray-500 text-xs">אין מדיה שמתאימה לסינון.</p>}
+
+      <div className="space-y-2">
+        {items.map(it => {
+          const targets = todaysAds.filter(a => a.kind !== 'carousel' && !hasMedia(a, it));
+          return (
+            <div key={it.key} className={`border rounded-lg p-2 ${it.winner ? 'border-amber-300 bg-amber-50/40' : 'border-gray-200'}`}>
+              <div className="flex gap-3">
+                <a href={it.url || undefined} target="_blank" rel="noreferrer" className="relative shrink-0 w-20 h-20 rounded overflow-hidden bg-gray-100 border border-gray-200" title="לפתוח בגודל מלא">
+                  {it.thumb ? <img src={it.thumb} alt="" loading="lazy" className="w-full h-full object-cover" /> : <div className="w-full h-full flex items-center justify-center text-2xl">{it.type === 'video' ? '🎬' : '🖼️'}</div>}
+                  <span className="absolute top-1 right-1 bg-black/60 text-white rounded px-1 text-[10px]">{it.type === 'video' ? `🎬${it.lengthSec ? ` ${it.lengthSec}ש׳` : ''}` : '🖼️'}</span>
+                  {it.aspect && <span className={`absolute bottom-1 left-1 rounded px-1 text-[10px] ${it.aspect === '9:16' ? 'bg-green-600 text-white' : 'bg-white/80 text-gray-800'}`}>{it.aspect}</span>}
+                </a>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-baseline gap-3 flex-wrap">
+                    {it.onlyShared
+                      ? <span className="text-gray-500 text-xs">רק בקרוסלה - אין פירוק לפי מדיה</span>
+                      : <>
+                          <span className="text-lg font-bold">{it.leads} <span className="text-xs font-normal text-gray-500">לידים</span></span>
+                          <span className="font-bold">{ils(it.cplIls)} <span className="text-xs font-normal text-gray-500">לליד</span></span>
+                          <span className="text-xs text-gray-500">הוצאה {ils(it.spendIls)}{it.ctr != null ? ` · CTR ${it.ctr}%` : ''}</span>
+                        </>}
+                    {it.winner && <span className="text-xs bg-amber-400 text-white rounded-full px-2">🏆 מנצחת</span>}
+                  </div>
+                  <div className="text-[11px] text-gray-500 truncate" title={it.name}>{it.type === 'video' ? 'סרטון' : 'תמונה'}{it.width ? ` · ${it.width}×${it.height}` : ''}{it.name ? ` · ${it.name}` : ''}</div>
+                  <div className="mt-1 space-y-0.5">
+                    {it.ads.slice(0, 4).map((a: any) => (
+                      <div key={a.id} className="text-[11px] text-gray-600 truncate">
+                        <span className={`inline-block rounded px-1 ml-1 ${a.status === 'ACTIVE' ? 'bg-green-100 text-green-800' : 'bg-gray-100'}`}>{STATUS_HE[a.status] || a.status}</span>
+                        {a.name}{a.campaignName ? ` · ${a.campaignName}` : ''}{!a.shared && (a.leads || a.spendIls) ? ` — ${a.leads} לידים, ${ils(a.spendIls)}` : ''}
+                      </div>
+                    ))}
+                    {it.ads.length > 4 && <div className="text-[11px] text-gray-400">ועוד {it.ads.length - 4} מודעות</div>}
+                  </div>
+                </div>
+              </div>
+
+              {results[it.key] && <p className={`mt-2 text-xs ${results[it.key].ok ? 'text-green-800' : 'text-red-700'}`}>{results[it.key].text}</p>}
+              {attachFor !== it.key
+                ? <button onClick={() => { setAttachFor(it.key); setAdId(targets[0]?.id || ''); setMode('in_ad'); }} className="mt-2 text-xs font-bold text-[#075E54] hover:underline">➕ צרף למודעה של היום</button>
+                : (
+                  <div className="mt-2 bg-white border border-gray-200 rounded-lg p-2 space-y-2 text-xs">
+                    {!targets.length
+                      ? <p className="text-gray-500">אין מודעה פעילה שאפשר לצרף אליה (קרוסלות לא נכללות, וגם מודעות שהמדיה כבר בהן).</p>
+                      : <>
+                          <label className="block">לאיזו מודעה שרצה היום?
+                            <select value={adId} onChange={e => setAdId(e.target.value)} className="mt-1 w-full border border-gray-300 rounded p-1.5">
+                              {targets.map(a => <option key={a.id} value={a.id}>{a.name} · {a.campaignName} ({a.kind === 'flexible' ? 'גמישה' : a.kind === 'video' ? 'סרטון יחיד' : 'תמונה יחידה'})</option>)}
+                            </select>
+                          </label>
+                          <div className="space-y-1">
+                            <label className="flex items-start gap-1.5"><input type="radio" checked={mode === 'in_ad'} onChange={() => setMode('in_ad')} className="mt-0.5" /> <span><b>להוסיף בתוך המודעה</b> (מומלץ) - מטא בוחרת מתי להציג. במודעה של תמונה / סרטון יחיד, או עם התאמה לפי מיקום, תיווצר מודעה חדשה מושהית.</span></label>
+                            <label className="flex items-start gap-1.5"><input type="radio" checked={mode === 'new_ad'} onChange={() => setMode('new_ad')} className="mt-0.5" /> <span><b>מודעה חדשה מושהית</b> באותו סט - כדי להשוות.</span></label>
+                          </div>
+                          <div className="flex gap-2">
+                            <button onClick={() => attach(it)} disabled={busy || !adId} className="bg-[#075E54] text-white font-bold rounded px-3 py-1.5 disabled:opacity-50 flex items-center gap-1">{busy && <Loader2 className="w-3.5 h-3.5 animate-spin" />} ✅ צרף</button>
+                            <button onClick={() => setAttachFor(null)} className="text-gray-600">ביטול</button>
+                          </div>
+                        </>}
+                  </div>
+                )}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}

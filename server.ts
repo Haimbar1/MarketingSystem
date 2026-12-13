@@ -24,6 +24,7 @@ import { registerCreativeRoutes } from './server/creativeAgent.js';
 import { registerVideoStudioRoutes } from './server/videoStudio.js';
 import { registerVideoReviewRoutes, registerVideoReviewPublicRoutes } from './server/videoReview.js';
 import { registerGalleryRoutes } from './server/gallery.js';
+import { registerMediaPerfRoutes } from './server/mediaPerf.js';
 import { registerActivityRoutes } from './server/activity.js';
 import { registerPlannerRoutes } from './server/campaignPlanner.js';
 import { registerWeekReviewRoutes } from './server/weekReview.js';
@@ -93,6 +94,7 @@ export async function createApp({ serveFrontend }: { serveFrontend: boolean }) {
   registerVideoStudioRoutes(app);
   registerVideoReviewRoutes(app);
   registerGalleryRoutes(app);
+  registerMediaPerfRoutes(app);
   registerActivityRoutes(app);
   registerPlannerRoutes(app);
   registerWeekReviewRoutes(app);
