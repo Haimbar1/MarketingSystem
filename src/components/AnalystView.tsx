@@ -14,7 +14,7 @@ import CreativePanel from './CreativePanel';
 import PlannerPanel from './PlannerPanel';
 import ManualChangePanel, { RISK_HE } from './ManualChangePanel';
 import AnalystChat from './AnalystChat';
-import MediaPerformance, { useMediaPerf } from './MediaPerformance';
+import MediaPerformance, { useMediaPerf, VideoWatch, fbVideoLink } from './MediaPerformance';
 
 const AGENTS: Record<string, { label: string; cls: string }> = {
   copywriter: { label: '✍️ קופירייטר', cls: 'bg-purple-50 border-purple-200' },
@@ -81,9 +81,11 @@ function mediaSummary(media: any[] | undefined) {
 
 // every picture / video the ad has, as small tiles: type, size (aspect), length
 function AdMediaGrid({ media, adId, perf }: { media: any[] | undefined; adId?: string; perf?: Map<string, any> }) {
+  const [watch, setWatch] = useState<any>(null);
   if (!media?.length) return <p className="text-gray-500"><b>מדיה:</b> לא נמצאה מדיה במודעה (אולי מודעה שנבנתה מפוסט קיים)</p>;
   return (
     <div>
+      {watch && <VideoWatch video={watch} adIds={adId ? [adId] : []} onClose={() => setWatch(null)} />}
       <b>המדיה במודעה ({mediaSummary(media)}):</b>
       <div className="mt-1 grid grid-cols-3 sm:grid-cols-4 gap-2">
         {media.map((m: any, i: number) => {
@@ -96,7 +98,10 @@ function AdMediaGrid({ media, adId, perf }: { media: any[] | undefined; adId?: s
           );
           return (
             <div key={i} className="text-[10px] text-gray-500 text-center">
-              {m.url ? <a href={m.url} target="_blank" rel="noreferrer" title="לפתוח בגודל מלא">{tile}</a> : tile}
+              {m.type === 'video'
+                ? <button onClick={() => setWatch(m)} className="block w-full relative" title="לצפות בסרטון">{tile}<span className="absolute inset-0 flex items-center justify-center"><span className="bg-black/50 text-white rounded-full w-8 h-8 flex items-center justify-center">▶</span></span></button>
+                : m.url ? <a href={m.url} target="_blank" rel="noreferrer" title="לפתוח בגודל מלא">{tile}</a> : tile}
+              {m.type === 'video' && fbVideoLink(m) && <a href={fbVideoLink(m)} target="_blank" rel="noreferrer" className="text-blue-700 hover:underline">🔗 בפייסבוק</a>}
               <div className="mt-0.5 truncate" title={m.name || m.title || ''}>{m.width && m.height ? `${m.width}×${m.height}` : (m.type === 'video' ? 'סרטון' : 'תמונה')}</div>
               {(() => {
                 const p = perf?.get(`${adId}|${m.type === 'video' ? `vid:${m.id}` : `img:${m.hash}`}`);

@@ -23,6 +23,7 @@
 // for the next stage's agents) or "לא רלוונטי". Stored in mk_analyst_reports.
 import express from 'express';
 import { adsCredsForCurrentBusiness } from './metaAdsSnapshot.js';
+import { videoDetails, creativeVideoThumbs } from './mediaPerf.js';
 import { readCampaign, forAi, parseJson, gget, israelToday, shiftDay, type CampaignData } from './campaignOptimizer.js';
 import { aiJson } from './ai.js';
 import { db, ensureTables } from './db.js';
@@ -123,16 +124,8 @@ async function mediaInfo(token: string, accountId: string, hashes: string[], vid
     if (!r.ok) r = await gget(`${accountId}/adimages`, token, { ...q, fields: 'hash,width,height,name' });
     (r.data?.data || []).forEach((x: any) => images.set(String(x.hash), { hash: String(x.hash), width: num(x.width), height: num(x.height), aspect: aspect(num(x.width), num(x.height)), name: x.name || '', url: x.url || null, thumb: x.url_128 || x.url || null }));
   }
-  for (let i = 0; i < videoIds.length; i += 40) {
-    const ids = videoIds.slice(i, i + 40).join(',');
-    let r = await gget('', token, { ids, fields: 'length,title,format,picture,permalink_url' });
-    if (!r.ok) r = await gget('', token, { ids, fields: 'length,title,format' });
-    Object.entries(r.data || {}).forEach(([id, v]: [string, any]) => {
-      if (!v || v.error) return;
-      const f = (v.format || []).find((x: any) => x?.width && x?.height) || {};
-      videos.set(id, { lengthSec: round(num(v.length), 1), width: num(f.width), height: num(f.height), aspect: aspect(num(f.width), num(f.height)), title: v.title || '', thumb: v.picture || null, url: v.permalink_url ? (String(v.permalink_url).startsWith('http') ? v.permalink_url : `https://www.facebook.com${v.permalink_url}`) : null });
-    });
-  }
+  const vd = await videoDetails(token, videoIds);
+  for (const [id, v] of vd) videos.set(id, { lengthSec: v.lengthSec, width: v.width || 0, height: v.height || 0, aspect: aspect(v.width || 0, v.height || 0), title: v.name, created: v.created, thumb: v.thumb, url: v.url });
   return { images, videos };
 }
 
@@ -232,7 +225,7 @@ export async function collect(trigger: string): Promise<{ id: number | null; dat
         callToAction: p.callToAction, link: p.link, placementRules: p.placementRules,
         media: [
           ...p.imageHashes.map(h => ({ type: 'image', hash: h, ...(media.images.get(h) || {}) })),
-          ...p.videoIds.map(v => ({ type: 'video', id: v, ...(media.videos.get(v) || {}) })),
+          ...p.videoIds.map(v => { const info = media.videos.get(v) || {}; return { type: 'video', id: v, ...info, thumb: info.thumb || creativeVideoThumbs(a.creative).get(v) || null }; }),
         ],
         m7: a.m7, m30: a.m30,
         crm30: crm30 ? { ...crm30, costPerBookedIls: div(spendIls, crm30.booked), cplIls: div(spendIls, crm30.leads) } : null,

@@ -21,7 +21,7 @@ import { aspectOf } from './gallery.js';
 type AdUse = { id: string; name: string; campaignId: string; campaignName: string; status: string; kind: string; spendIls: number; leads: number; shared?: boolean };
 type Item = {
   key: string; type: 'image' | 'video'; hash?: string; id?: string; thumb: string | null; url: string | null;
-  aspect: string; width: number | null; height: number | null; lengthSec: number | null; name: string;
+  aspect: string; width: number | null; height: number | null; lengthSec: number | null; name: string; created?: string | null;
   spendIls: number; leads: number; cplIls: number | null; impressions: number; clicks: number; ctr: number | null;
   ads: AdUse[]; activeAds: number; onlyShared: boolean; winner?: boolean;
 };
@@ -33,6 +33,42 @@ const r0 = (n: number) => Math.round(n);
 function mediaOf(creative: any) {
   const p = creativeParts(creative);
   return { kind: p.kind, hashes: p.imageHashes, videos: p.videoIds, placementRules: p.placementRules };
+}
+
+// a video's still picture from the ad's own creative (works even when the video node itself can't be read)
+export function creativeVideoThumbs(c: any): Map<string, string> {
+  const m = new Map<string, string>();
+  const afs = c?.asset_feed_spec, oss = c?.object_story_spec || {}, vd = oss.video_data || {}, ld = oss.link_data || {};
+  (afs?.videos || []).forEach((x: any) => { if (x?.video_id && x?.thumbnail_url) m.set(String(x.video_id), String(x.thumbnail_url)); });
+  if (vd.video_id && (vd.image_url || c?.thumbnail_url)) m.set(String(vd.video_id), String(vd.image_url || c.thumbnail_url));
+  (ld.child_attachments || []).forEach((x: any) => { if (x?.video_id && x?.picture) m.set(String(x.video_id), String(x.picture)); });
+  if (c?.video_id && c?.thumbnail_url && !m.has(String(c.video_id))) m.set(String(c.video_id), String(c.thumbnail_url));
+  return m;
+}
+
+const fbLink = (p: any) => (p ? (String(p).startsWith('http') ? String(p) : `https://www.facebook.com${p}`) : null);
+
+// title / length / picture / link / size of each video. One request for many ids fails WHOLE when one video
+// can't be read (a Page's video the ads token can't see) — then each id is read on its own.
+export async function videoDetails(token: string, ids: string[]): Promise<Map<string, any>> {
+  const out = new Map<string, any>();
+  const FULL = 'title,length,picture,permalink_url,format,created_time', MIN = 'title,length,picture,created_time';
+  const take = (vid: string, v: any) => {
+    if (!v || v.error) return;
+    const f = (v.format || []).find((x: any) => x?.width && x?.height) || {};
+    out.set(vid, { thumb: v.picture || null, url: fbLink(v.permalink_url), lengthSec: v.length ? Math.round(Number(v.length) * 10) / 10 : null, name: v.title || '', created: v.created_time || null, width: Number(f.width) || null, height: Number(f.height) || null, aspect: aspectOf(Number(f.width), Number(f.height)) });
+  };
+  for (let i = 0; i < ids.length; i += 40) {
+    const chunk = ids.slice(i, i + 40);
+    const r = await gget('', token, { ids: chunk.join(','), fields: FULL });
+    if (r.ok) { for (const [vid, v] of Object.entries<any>(r.data || {})) take(vid, v); continue; }
+    await Promise.all(chunk.map(async vid => {
+      let one = await gget(vid, token, { fields: FULL });
+      if (!one.ok) one = await gget(vid, token, { fields: MIN });
+      if (one.ok) take(vid, one.data);
+    }));
+  }
+  return out;
 }
 
 export async function mediaPerformance(since: string, until: string, campaignId?: string, force = false) {
@@ -48,7 +84,7 @@ export async function mediaPerformance(since: string, until: string, campaignId?
   const filtering = campaignId ? { filtering: JSON.stringify([{ field: 'campaign.id', operator: 'IN', value: [campaignId] }]) } : {};
   const F = ['ad_id', 'ad_name', 'campaign_id', 'campaign_name', 'spend', 'impressions', 'clicks', 'actions'];
   const [ads, byAd, byImage, byVideo] = await Promise.all([
-    readEdge(campaignId ? `${campaignId}/ads` : `${creds.accountId}/ads`, creds.token, ['id', 'name', 'campaign_id', 'effective_status', 'creative{asset_feed_spec,object_story_spec,video_id}'],
+    readEdge(campaignId ? `${campaignId}/ads` : `${creds.accountId}/ads`, creds.token, ['id', 'name', 'campaign_id', 'effective_status', 'creative{asset_feed_spec,object_story_spec,video_id,thumbnail_url}'],
       { limit: '200', effective_status: JSON.stringify(['ACTIVE', 'PAUSED', 'CAMPAIGN_PAUSED', 'ADSET_PAUSED', 'ARCHIVED', 'WITH_ISSUES', 'IN_PROCESS', 'PENDING_REVIEW', 'DISAPPROVED']) }),
     readEdge(`${creds.accountId}/insights`, creds.token, F, { level: 'ad', time_range, limit: '500', ...filtering }),
     readEdge(`${creds.accountId}/insights`, creds.token, F, { level: 'ad', time_range, breakdowns: 'image_asset', limit: '500', ...filtering }),
@@ -60,6 +96,7 @@ export async function mediaPerformance(since: string, until: string, campaignId?
   const group = (rows: any[]) => { const m = new Map<string, any[]>(); for (const r of rows || []) { const k = String(r.ad_id); m.set(k, [...(m.get(k) || []), r]); } return m; };
   const imgRows = group(byImage.data), vidRows = group(byVideo.data);
   const items = new Map<string, Item>();
+  const creativeThumbs = new Map<string, string>();
   const blank = (type: 'image' | 'video', idv: string): Item => ({
     key: `${type === 'image' ? 'img' : 'vid'}:${idv}`, type, ...(type === 'image' ? { hash: idv } : { id: idv }), thumb: null, url: null, aspect: '', width: null, height: null,
     lengthSec: null, name: '', spendIls: 0, leads: 0, cplIls: null, impressions: 0, clicks: 0, ctr: null, ads: [], activeAds: 0, onlyShared: true,
@@ -87,6 +124,7 @@ export async function mediaPerformance(since: string, until: string, campaignId?
     const id = String(ad.id);
     const md = mediaOf(ad.creative);
     ad.kind = md.kind;
+    for (const [v, t] of creativeVideoThumbs(ad.creative)) if (!creativeThumbs.has(v)) creativeThumbs.set(v, t);
     const ran = adRow.has(id);
     if (!ran) continue; // only media that ran (had delivery) in the range
     const total = md.hashes.length + md.videos.length;
@@ -116,16 +154,12 @@ export async function mediaPerformance(since: string, until: string, campaignId?
     }
   }
   const vids = list.filter(i => i.type === 'video').map(i => i.id!);
-  for (let i = 0; i < vids.length; i += 40) {
-    const ids = vids.slice(i, i + 40).join(',');
-    let r = await gget('', creds.token, { ids, fields: 'title,length,picture,permalink_url,format' });
-    if (!r.ok) r = await gget('', creds.token, { ids, fields: 'title,length,picture' });
-    for (const [vid, v] of Object.entries<any>(r.data || {})) {
-      const it = items.get(`vid:${vid}`); if (!it || !v || v.error) continue;
-      const f = (v.format || []).find((x: any) => x?.width && x?.height) || {};
-      const link = v.permalink_url ? (String(v.permalink_url).startsWith('http') ? v.permalink_url : `https://www.facebook.com${v.permalink_url}`) : null;
-      Object.assign(it, { thumb: v.picture || null, url: link, lengthSec: v.length ? Math.round(Number(v.length) * 10) / 10 : null, name: v.title || '', width: Number(f.width) || null, height: Number(f.height) || null, aspect: aspectOf(Number(f.width), Number(f.height)) });
-    }
+  const vinfo = await videoDetails(creds.token, vids);
+  for (const vid of vids) {
+    const it = items.get(`vid:${vid}`)!;
+    const v = vinfo.get(vid);
+    if (v) Object.assign(it, v, { thumb: v.thumb || creativeThumbs.get(vid) || null });
+    else it.thumb = creativeThumbs.get(vid) || null;
   }
 
   for (const it of list) {
@@ -143,7 +177,7 @@ export async function mediaPerformance(since: string, until: string, campaignId?
     if (a.leads && b.leads) return (a.cplIls || 1e9) - (b.cplIls || 1e9) || b.leads - a.leads;
     return b.spendIls - a.spendIls;
   });
-  const data = { since, until, currency, avgCplIls: avgCpl, totalLeads: totLeads, totalSpendIls: totSpend, items: list, breakdownMissing: !byImage.ok || !byVideo.ok };
+  const data = { since, until, accountId: creds.accountId.replace(/\D/g, ''), currency, avgCplIls: avgCpl, totalLeads: totLeads, totalSpendIls: totSpend, items: list, breakdownMissing: !byImage.ok || !byVideo.ok };
   cache.set(key, { at: Date.now(), data });
   return data;
 }
@@ -183,6 +217,33 @@ export function registerMediaPerfRoutes(app: express.Express) {
       if (since > until) return res.json({ success: false, error: 'טווח תאריכים לא תקין' });
       const campaignId = String(req.query.campaignId || '').replace(/\D/g, '') || undefined;
       res.json({ success: true, ...(await mediaPerformance(since, until, campaignId, req.query.fresh === '1')) });
+    } catch (e: any) { res.json({ success: false, error: e?.message || 'שגיאה' }); }
+  });
+  // ▶️ to watch a video: its playable file when Meta gives it, else the ad's own preview (the video inside the ad)
+  app.get('/api/analyst/video/:id', async (req, res) => {
+    try {
+      const creds = await adsCredsForCurrentBusiness();
+      if (!creds) return res.json({ success: false, error: 'חסר טוקן פרסום של פייסבוק בפורטל' });
+      const vid = String(req.params.id).replace(/\D/g, '');
+      const adIds = String(req.query.adIds || req.query.adId || '').split(',').map(x => x.replace(/\D/g, '')).filter(Boolean).slice(0, 5);
+      let v = await gget(vid, creds.token, { fields: 'source,picture,title,length,permalink_url,created_time' });
+      if (!v.ok) v = await gget(vid, creds.token, { fields: 'source,picture' });
+      const d = v.ok ? v.data : {};
+      let previewSrc: string | null = null, previewError = '';
+      if (!d.source) {
+        for (const adId of adIds) {
+          for (const fmt of ['MOBILE_FEED_STANDARD', 'INSTAGRAM_STANDARD', 'DESKTOP_FEED_STANDARD']) {
+            const p = await gget(`${adId}/previews`, creds.token, { ad_format: fmt });
+            const body = String(p.data?.data?.[0]?.body || '');
+            const m = body.match(/src="([^"]+)"/);
+            if (m) { previewSrc = m[1].replace(/&amp;/g, '&'); break; }
+            if (!p.ok) previewError = p.data?.error?.message || previewError;
+          }
+          if (previewSrc) break;
+        }
+      }
+      res.json({ success: !!(d.source || previewSrc), source: d.source || null, poster: d.picture || null, title: d.title || '', lengthSec: d.length ? Math.round(Number(d.length) * 10) / 10 : null, created: d.created_time || null, url: fbLink(d.permalink_url), previewSrc,
+        error: d.source || previewSrc ? undefined : (v.data?.error?.message || previewError || 'מטא לא נתנה לצפות בסרטון') });
     } catch (e: any) { res.json({ success: false, error: e?.message || 'שגיאה' }); }
   });
   app.post('/api/analyst/media/attach', async (req, res) => {

@@ -8,7 +8,48 @@ const shift = (day: string, n: number) => { const d = new Date(`${day}T00:00:00Z
 const heDay = (d: string) => `${d.slice(8, 10)}/${d.slice(5, 7)}`;
 const STATUS_HE: Record<string, string> = { ACTIVE: 'פעילה', PAUSED: 'מושהית', CAMPAIGN_PAUSED: 'קמפיין מושהה', ADSET_PAUSED: 'סט מושהה', ARCHIVED: 'בארכיון', WITH_ISSUES: 'בעיה', DISAPPROVED: 'נדחתה', PENDING_REVIEW: 'בבדיקה', IN_PROCESS: 'בעיבוד' };
 
-export type MediaPerfData = { since: string; until: string; avgCplIls: number | null; totalLeads: number; items: any[]; breakdownMissing?: boolean };
+export type MediaPerfData = { accountId?: string; since: string; until: string; avgCplIls: number | null; totalLeads: number; items: any[]; breakdownMissing?: boolean };
+
+export const fbVideoLink = (it: any) => it.url || (it.id ? `https://www.facebook.com/${it.id}` : null);
+export const adsManagerLink = (accountId: string | undefined, adId: string) =>
+  `https://adsmanager.facebook.com/adsmanager/manage/ads?${accountId ? `act=${accountId}&` : ''}selected_ad_ids=${adId}`;
+
+// ▶️ watch a video in place: Meta's playable file, else the ad's own preview; links always shown
+export function VideoWatch({ video, adIds, accountId, onClose }: { video: any; adIds: string[]; accountId?: string; onClose: () => void }) {
+  const [d, setD] = useState<any>(null);
+  useEffect(() => {
+    fetch(`/api/analyst/video/${video.id}?adIds=${adIds.slice(0, 5).join(',')}`).then(r => r.json()).then(setD).catch(() => setD({ success: false, error: 'החיבור נקטע' }));
+  }, [video.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  const link = d?.url || fbVideoLink(video);
+  const title = d?.title || video.name || video.title;
+  const created = d?.created || video.created;
+  return (
+    <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-3" onClick={onClose}>
+      <div dir="rtl" className="bg-white rounded-xl p-3 w-full max-w-md space-y-2 text-sm" onClick={e => e.stopPropagation()}>
+        <div className="flex justify-between items-start gap-2">
+          <div className="min-w-0">
+            <b className="block truncate">🎬 {title || `סרטון ${video.id}`}</b>
+            <span className="text-xs text-gray-500">{[d?.lengthSec || video.lengthSec ? `${d?.lengthSec || video.lengthSec} שניות` : '', created ? `הועלה ב-${new Date(created).toLocaleDateString('he-IL')}` : '', `מזהה ${video.id}`].filter(Boolean).join(' · ')}</span>
+          </div>
+          <button onClick={onClose} className="text-gray-500 text-lg leading-none">✕</button>
+        </div>
+        {!d && <p className="text-gray-500 flex items-center gap-2"><Loader2 className="w-4 h-4 animate-spin" /> טוען את הסרטון ממטא…</p>}
+        {d?.source && <video src={d.source} poster={d.poster || video.thumb || undefined} controls autoPlay playsInline className="w-full max-h-[70vh] rounded bg-black" />}
+        {d && !d.source && d.previewSrc && (
+          <>
+            <p className="text-xs text-gray-500">מטא לא נותנת את קובץ הסרטון - זו תצוגה מקדימה של המודעה עם הסרטון:</p>
+            <iframe src={d.previewSrc} className="w-full h-[70vh] rounded border" scrolling="yes" />
+          </>
+        )}
+        {d && !d.source && !d.previewSrc && <p className="text-xs text-amber-700">אי אפשר לנגן כאן ({d.error || 'מטא לא נתנה'}). אפשר לפתוח בקישורים:</p>}
+        <div className="flex flex-wrap gap-3 text-xs">
+          {link && <a href={link} target="_blank" rel="noreferrer" className="text-blue-700 hover:underline">🔗 הסרטון בפייסבוק</a>}
+          {adIds.slice(0, 3).map((a, i) => <a key={a} href={adsManagerLink(accountId, a)} target="_blank" rel="noreferrer" className="text-blue-700 hover:underline">📊 המודעה במנהל המודעות{adIds.length > 1 ? ` ${i + 1}` : ''}</a>)}
+        </div>
+      </div>
+    </div>
+  );
+}
 
 export function useMediaPerf(day: string | undefined, campaignId?: string, enabled = true) {
   const [days, setDays] = useState(30);
@@ -46,6 +87,7 @@ export default function MediaPerformance({ perf, todaysAds, onChanged }: {
   const [mode, setMode] = useState<'in_ad' | 'new_ad'>('in_ad');
   const [busy, setBusy] = useState(false);
   const [results, setResults] = useState<Record<string, { ok: boolean; text: string }>>({});
+  const [watch, setWatch] = useState<any>(null);
 
   const items = (data?.items || []).filter(it => filter === 'all' ? true : filter === 'winners' ? it.winner : it.activeAds === 0);
   const hasMedia = (ad: any, it: any) => (ad.media || []).some((m: any) => (it.type === 'image' ? m.hash === it.hash : m.id === it.id));
@@ -66,6 +108,7 @@ export default function MediaPerformance({ perf, todaysAds, onChanged }: {
 
   return (
     <div className="space-y-3 text-sm">
+      {watch && <VideoWatch video={watch} adIds={watch.ads.map((a: any) => a.id)} accountId={data?.accountId} onClose={() => setWatch(null)} />}
       <div className="bg-gray-50 border border-gray-200 rounded-lg p-3 space-y-2">
         <p className="text-xs text-gray-600">כמה לידים הביאה כל תמונה וכל סרטון, לפי מטא. במודעה גמישה מטא מפרקת את התוצאות לכל מדיה; במודעה של תמונה / סרטון יחיד התוצאות שלה הן של המדיה; בקרוסלה אי אפשר לפרק.</p>
         <div className="flex flex-wrap items-center gap-1.5 text-xs">
@@ -100,9 +143,10 @@ export default function MediaPerformance({ perf, todaysAds, onChanged }: {
           return (
             <div key={it.key} className={`border rounded-lg p-2 ${it.winner ? 'border-amber-300 bg-amber-50/40' : 'border-gray-200'}`}>
               <div className="flex gap-3">
-                <a href={it.url || undefined} target="_blank" rel="noreferrer" className="relative shrink-0 w-20 h-20 rounded overflow-hidden bg-gray-100 border border-gray-200" title="לפתוח בגודל מלא">
+                <a href={it.type === 'video' ? undefined : (it.url || undefined)} target="_blank" rel="noreferrer" onClick={it.type === 'video' ? (e => { e.preventDefault(); setWatch(it); }) : undefined} className="relative shrink-0 w-20 h-20 rounded overflow-hidden bg-gray-100 border border-gray-200 cursor-pointer" title={it.type === 'video' ? 'לצפות בסרטון' : 'לפתוח בגודל מלא'}>
                   {it.thumb ? <img src={it.thumb} alt="" loading="lazy" className="w-full h-full object-cover" /> : <div className="w-full h-full flex items-center justify-center text-2xl">{it.type === 'video' ? '🎬' : '🖼️'}</div>}
                   <span className="absolute top-1 right-1 bg-black/60 text-white rounded px-1 text-[10px]">{it.type === 'video' ? `🎬${it.lengthSec ? ` ${it.lengthSec}ש׳` : ''}` : '🖼️'}</span>
+                  {it.type === 'video' && <span className="absolute inset-0 flex items-center justify-center"><span className="bg-black/50 text-white rounded-full w-8 h-8 flex items-center justify-center">▶</span></span>}
                   {it.aspect && <span className={`absolute bottom-1 left-1 rounded px-1 text-[10px] ${it.aspect === '9:16' ? 'bg-green-600 text-white' : 'bg-white/80 text-gray-800'}`}>{it.aspect}</span>}
                 </a>
                 <div className="min-w-0 flex-1">
@@ -116,12 +160,18 @@ export default function MediaPerformance({ perf, todaysAds, onChanged }: {
                         </>}
                     {it.winner && <span className="text-xs bg-amber-400 text-white rounded-full px-2">🏆 מנצחת</span>}
                   </div>
-                  <div className="text-[11px] text-gray-500 truncate" title={it.name}>{it.type === 'video' ? 'סרטון' : 'תמונה'}{it.width ? ` · ${it.width}×${it.height}` : ''}{it.name ? ` · ${it.name}` : ''}</div>
+                  <div className="text-[11px] text-gray-500 truncate" title={it.name}>{it.type === 'video' ? 'סרטון' : 'תמונה'}{it.lengthSec ? ` · ${it.lengthSec} שניות` : ''}{it.width ? ` · ${it.width}×${it.height}` : ''}{it.name ? ` · ${it.name}` : ''}{it.created ? ` · הועלה ${new Date(it.created).toLocaleDateString('he-IL')}` : ''}</div>
+                  <div className="text-[11px] flex flex-wrap gap-x-3">
+                    {it.type === 'video' && <button onClick={() => setWatch(it)} className="text-blue-700 hover:underline">▶️ צפה</button>}
+                    {it.type === 'video' && fbVideoLink(it) && <a href={fbVideoLink(it)} target="_blank" rel="noreferrer" className="text-blue-700 hover:underline">🔗 בפייסבוק</a>}
+                    {it.type === 'image' && it.url && <a href={it.url} target="_blank" rel="noreferrer" className="text-blue-700 hover:underline">🔗 התמונה</a>}
+                    {it.ads[0] && <a href={adsManagerLink(data?.accountId, it.ads[0].id)} target="_blank" rel="noreferrer" className="text-blue-700 hover:underline">📊 במנהל המודעות</a>}
+                  </div>
                   <div className="mt-1 space-y-0.5">
                     {it.ads.slice(0, 4).map((a: any) => (
                       <div key={a.id} className="text-[11px] text-gray-600 truncate">
                         <span className={`inline-block rounded px-1 ml-1 ${a.status === 'ACTIVE' ? 'bg-green-100 text-green-800' : 'bg-gray-100'}`}>{STATUS_HE[a.status] || a.status}</span>
-                        {a.name}{a.campaignName ? ` · ${a.campaignName}` : ''}{!a.shared && (a.leads || a.spendIls) ? ` — ${a.leads} לידים, ${ils(a.spendIls)}` : ''}
+                        <a href={adsManagerLink(data?.accountId, a.id)} target="_blank" rel="noreferrer" className="hover:underline">{a.name}</a>{a.campaignName ? ` · ${a.campaignName}` : ''}{!a.shared && (a.leads || a.spendIls) ? ` — ${a.leads} לידים, ${ils(a.spendIls)}` : ''}
                       </div>
                     ))}
                     {it.ads.length > 4 && <div className="text-[11px] text-gray-400">ועוד {it.ads.length - 4} מודעות</div>}
