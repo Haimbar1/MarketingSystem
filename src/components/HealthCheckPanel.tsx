@@ -45,7 +45,7 @@ export default function HealthCheckPanel({ onFailCount }: { onFailCount?: (n: nu
   // a run stored by the older version has no "now" values (every row showed "—") → check again once, by itself
   useEffect(() => {
     fetch('/api/health-check/latest').then(r => r.json())
-      .then(d => { apply(d); if (d?.latest && !d.latest.v) run(); })
+      .then(d => { apply(d); if (d?.latest && (d.latest.v || 0) < 3) run(); })
       .catch(() => setErr('שגיאת רשת')).finally(() => setLoading(false));
   }, []);
   const saveTargets = async () => {
@@ -143,12 +143,13 @@ export default function HealthCheckPanel({ onFailCount }: { onFailCount?: (n: nu
                       <span className="text-[11px] text-gray-500">רצוי</span>
                       <span className="font-bold bg-white border border-green-400 text-green-800 rounded px-1.5">{c.want}</span>
                     </div>
+                    {f.recovered && <div className="mt-1 text-xs font-bold text-green-800 bg-green-100 border border-green-300 rounded px-2 py-0.5 inline-block">✔ {f.recovered}</div>}
                     <div className="mt-1 flex flex-wrap items-center gap-2">
                       {f.fix ? (st?.state === 'done' ? <span className="text-xs text-green-700 font-bold">✔ בוצע</span> : (
                         <button onClick={() => fix(c.id, i, f.fix)} disabled={fixing === key} className="text-xs font-bold bg-gray-900 text-white rounded px-2.5 py-1 disabled:opacity-50">{fixing === key ? 'מבצע…' : `בצע: ${f.fix.label.replace(/^✅\s*/, '')}`}</button>
                       )) : null}
                       <button onClick={() => setOpen(o => ({ ...o, [key]: !o[key] }))} className="text-xs text-gray-700 underline">{f.fix ? 'או לבד' : '🛠️ איך לתקן'}</button>
-                      {(f.links || []).slice(0, f.fix ? 0 : 1).map((l: any) => <a key={l.url} href={l.url} target="_blank" rel="noreferrer" className="text-xs font-bold text-blue-700 bg-white border border-blue-300 rounded px-2 py-0.5 hover:bg-blue-50">↗ {l.label}</a>)}
+                      {(f.links || []).slice(0, 2).map((l: any) => <a key={l.url} href={l.url} target="_blank" rel="noreferrer" className="text-xs font-bold text-blue-700 bg-white border border-blue-300 rounded px-2 py-0.5 hover:bg-blue-50">↗ {l.label}</a>)}
                       {st?.state === 'failed' && !fixMsg[key] && <span className="text-xs text-red-700">✖ {st.error}</span>}
                       {fixMsg[key] && <span className="text-xs">{fixMsg[key]}</span>}
                     </div>

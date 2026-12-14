@@ -24,7 +24,7 @@ import { getSettings, sendToOwner } from './campaignChat.js';
 
 type Status = 'ok' | 'warn' | 'fail' | 'info' | 'skip';
 type Link = { label: string; url: string };
-type Finding = { status: Status; text: string; now?: string; links?: Link[]; target?: { type: 'account' | 'campaign' | 'adset' | 'ad' | 'form' | 'page'; id: string; name: string }; fix?: Fix };
+type Finding = { status: Status; text: string; now?: string; links?: Link[]; recovered?: string; target?: { type: 'account' | 'campaign' | 'adset' | 'ad' | 'form' | 'page'; id: string; name: string }; fix?: Fix };
 type Fix = { label: string; action: string; campaignId: string; targetId: string; params: Record<string, any>; what: string };
 type CheckResult = { id: string; status: Status; findings: Finding[] };
 export type Targets = { leadsPerDay: number; cplMin: number; cplMax: number; currency: 'USD' | 'ILS' };
@@ -324,6 +324,20 @@ export async function runHealthCheck(): Promise<any> {
     }
     if (cplY == null) add('cpl_yesterday', { status: y.spend > 0 ? 'fail' : 'info', now: y.spend > 0 ? `${money(toTarget(y.spend))} בלי לידים` : 'אין הוצאה', text: y.spend > 0 ? `אתמול הוצאו ${money(toTarget(y.spend))} ולא הגיע אף ליד.` : 'אתמול לא הייתה הוצאה.' });
     else add('cpl_yesterday', { status: cplY <= targets.cplMax ? 'ok' : cplY <= targets.cplMax * 1.3 ? 'warn' : 'fail', now: `${money(cplY)} (יעד ${money(targets.cplMin)}-${money(targets.cplMax)})`, text: `אתמול ${money(cplY)} לליד (יעד ${money(targets.cplMin)}-${money(targets.cplMax)}).${cplY < targets.cplMin ? ' זול מהצפוי - כדאי לבדוק את איכות הלידים.' : ''}` });
+    // yesterday was bad but today's leads already arrive at a normal pace → say so on yesterday's rows
+    // (Haim, 2026-12-14 — "show that today is already back to normal", not only tomorrow)
+    {
+      const hh = israelHour();
+      const expectedNow = targets.leadsPerDay * Math.max(0, Math.min(1, (hh - 7) / 16));
+      const cplT = leadsT ? toTarget(t.spend) / leadsT : null;
+      const todayOk = leadsT > 0 && leadsT >= Math.max(1, expectedNow * 0.7) && (cplT == null || cplT <= targets.cplMax * 1.3);
+      if (todayOk) for (const id of ['leads_yesterday', 'cpl_yesterday']) for (const f of res.get(id) || []) {
+        if (f.status !== 'fail' && f.status !== 'warn') continue;
+        f.status = 'warn';
+        f.recovered = `היום כבר חזר לתקין: ${leadsT} לידים עד ${hh}:00${cplT != null ? `, ${money(cplT)} לליד` : ''}`;
+        f.text += ` ${f.recovered}.`;
+      }
+    }
     // the last two days (yesterday + today so far) against the 7 before
     const twoSpend = y.spend + t.spend, twoLeads = leadsY + leadsT;
     const wLeads = numbers.week.leads;
@@ -625,7 +639,7 @@ function finish(res: Map<string, Finding[]>, meta: any) {
   });
   const count = (s: Status) => checks.filter(c => c.status === s).length;
   // v: 2 = every finding carries `now` (the screen re-runs an older stored run by itself)
-  return { ...meta, v: 2, checks, summary: { fail: count('fail'), warn: count('warn'), ok: count('ok'), info: count('info'), skip: count('skip') } };
+  return { ...meta, v: 3, checks, summary: { fail: count('fail'), warn: count('warn'), ok: count('ok'), info: count('info'), skip: count('skip') } };
 }
 
 // ---------- store / read ----------
