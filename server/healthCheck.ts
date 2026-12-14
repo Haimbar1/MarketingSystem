@@ -558,7 +558,8 @@ function finish(res: Map<string, Finding[]>, meta: any) {
     return { id: c.id, status: findings.length ? worst(findings) : 'skip', findings };
   });
   const count = (s: Status) => checks.filter(c => c.status === s).length;
-  return { ...meta, checks, summary: { fail: count('fail'), warn: count('warn'), ok: count('ok'), info: count('info'), skip: count('skip') } };
+  // v: 2 = every finding carries `now` (the screen re-runs an older stored run by itself)
+  return { ...meta, v: 2, checks, summary: { fail: count('fail'), warn: count('warn'), ok: count('ok'), info: count('info'), skip: count('skip') } };
 }
 
 // ---------- store / read ----------

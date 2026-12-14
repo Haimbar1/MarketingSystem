@@ -41,9 +41,13 @@ export default function HealthCheckPanel({ onFailCount }: { onFailCount?: (n: nu
     setData((old: any) => ({ ...old, ...d, targets: d.targets || d.latest?.targets || old?.targets, report: d.report || old?.report }));
     onFailCount?.(d.latest?.summary?.fail || 0);
   };
-  useEffect(() => { fetch('/api/health-check/latest').then(r => r.json()).then(apply).catch(() => setErr('שגיאת רשת')).finally(() => setLoading(false)); }, []);
-
   const run = async () => { setBusy(true); apply(await post('/api/health-check/run')); setBusy(false); };
+  // a run stored by the older version has no "now" values (every row showed "—") → check again once, by itself
+  useEffect(() => {
+    fetch('/api/health-check/latest').then(r => r.json())
+      .then(d => { apply(d); if (d?.latest && !d.latest.v) run(); })
+      .catch(() => setErr('שגיאת רשת')).finally(() => setLoading(false));
+  }, []);
   const saveTargets = async () => {
     const d = await post('/api/health-check/targets', editT, 'PUT');
     if (!d.success) { setErr(d.error || 'שגיאה'); return; }
@@ -134,7 +138,7 @@ export default function HealthCheckPanel({ onFailCount }: { onFailCount?: (n: nu
                     {f.target?.name && <div className="text-[11px] text-gray-500">{f.target.name}</div>}
                     <div className="flex flex-wrap items-center gap-1.5">
                       <span className="text-[11px] text-gray-500">עכשיו</span>
-                      <span className="font-bold bg-white border border-gray-300 rounded px-1.5">{f.now || '—'}</span>
+                      <span className="font-bold bg-white border border-gray-300 rounded px-1.5">{f.now || (f.text ? String(f.text).slice(0, 80) : '—')}</span>
                       <span className="text-gray-400">←</span>
                       <span className="text-[11px] text-gray-500">רצוי</span>
                       <span className="font-bold bg-white border border-green-400 text-green-800 rounded px-1.5">{c.want}</span>
