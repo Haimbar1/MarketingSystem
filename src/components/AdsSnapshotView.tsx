@@ -305,7 +305,7 @@ export default function AdsSnapshotView() {
   const [optimizeFor, setOptimizeFor] = useState<{ id: string; name: string } | null>(null);
   const [building, setBuilding] = useState<boolean | number>(false);
   const healthFails = useHealthCount();
-  const [analyst, setAnalyst] = useState<false | { tab?: 'recs' | 'changes' | 'campaign' | 'health'; focus?: { id: string; name: string }; video?: { jobId: number; videoId: string } }>(false);
+  const [analyst, setAnalyst] = useState<false | { tab?: 'recs' | 'changes' | 'campaign' | 'status'; focus?: { id: string; name: string }; video?: { jobId: number; videoId: string } }>(false);
   const [videosOpen, setVideosOpen] = useState(false);
   const [approversOpen, setApproversOpen] = useState(false);
   const [ownCampaigns, setOwnCampaigns] = useState<string[]>([]);
@@ -384,7 +384,7 @@ export default function AdsSnapshotView() {
           {/* one row of small buttons (Haim, 2026-12-12 — "smaller, in one row; approvers behind a ⚙️") */}
           <div className="flex flex-nowrap items-center gap-1 overflow-x-auto">
             <button onClick={() => setAnalyst({})} className="bg-[#075E54] hover:bg-[#064d45] text-white text-[11px] font-bold rounded-md px-2 py-1 whitespace-nowrap">🧠 האנליסט</button>
-            <button onClick={() => setAnalyst({ tab: 'health' })} title="בדיקת תקינות יומית של הקמפיינים" className={`text-[11px] font-bold rounded-md px-2 py-1 whitespace-nowrap border ${healthFails ? 'bg-red-50 border-red-300 text-red-700' : 'bg-white border-gray-300 text-gray-700'}`}>🩺 תקינות{healthFails ? ` (${healthFails})` : ''}</button>
+            <button onClick={() => setAnalyst({ tab: 'status' })} title="בדיקת תקינות יומית של הקמפיינים" className={`text-[11px] font-bold rounded-md px-2 py-1 whitespace-nowrap border ${healthFails ? 'bg-red-50 border-red-300 text-red-700' : 'bg-white border-gray-300 text-gray-700'}`}>🩺 תקינות{healthFails ? ` (${healthFails})` : ''}</button>
             <button onClick={() => setBuilding(true)} className="bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-bold rounded-md px-2 py-1 whitespace-nowrap">✨ קמפיין חדש</button>
             <button onClick={() => setVideosOpen(o => !o)} className={`text-[11px] font-bold rounded-md px-2 py-1 whitespace-nowrap ${videosOpen ? 'bg-purple-700 text-white' : 'bg-purple-600 hover:bg-purple-700 text-white'}`}>🎬 סרטונים</button>
             <span className="flex-1" />

@@ -291,7 +291,7 @@ export default function AnalystView({ onBack, onOpenCampaign, onOpenDraft, initi
             {(() => {
               // numbered in the order shown
               const tabs: [boolean, typeof tab, string, number?][] = [
-                [!!rep?.report, 'status', 'מצב'], [true, 'health', '🩺 תקינות', healthFails ?? healthFails0], [!!rep?.report, 'recs', 'הצעות', openRecs.length],
+                [true, 'status', 'מצב', healthFails ?? healthFails0], [!!rep?.report, 'recs', 'הצעות', openRecs.length],
                 [!!rep?.report, 'weeks', '📈 שבועות'], [true, 'changes', 'שינויים', failCount], [!!focus, 'campaign', 'סטים ומודעות'],
                 [!!rep?.report, 'media', '🖼️ מדיה'], [!!rep?.report, 'manual', 'ידני'], [!!rep?.report, 'details', 'פרטים'],
               ];
@@ -335,9 +335,11 @@ export default function AnalystView({ onBack, onOpenCampaign, onOpenDraft, initi
         {loading && <p className="text-sm text-gray-500 flex items-center gap-2"><Loader2 className="w-4 h-4 animate-spin" /> טוען…</p>}
         {busy && <p className="text-sm text-gray-600 bg-gray-50 rounded-lg p-3 flex items-center gap-2"><Loader2 className="w-4 h-4 animate-spin" /> {busy}</p>}
         {error && <p className="text-sm text-red-700 bg-red-50 rounded-lg p-3">{error}</p>}
-        {!loading && !rep && !busy && tab !== 'campaign' && tab !== 'changes' && tab !== 'health' && <p className="text-sm text-gray-600">עדיין אין ניתוח. לוחצים "נתח עכשיו" (לוקח כדקה), ומחר בבוקר הוא כבר יחכה כאן.</p>}
+        {!loading && !rep && !busy && tab !== 'campaign' && tab !== 'changes' && <p className="text-sm text-gray-600">עדיין אין ניתוח. לוחצים "נתח עכשיו" (לוקח כדקה), ומחר בבוקר הוא כבר יחכה כאן.</p>}
 
         {/* ---------- 1. status ---------- */}
+        {/* 🩺 the self-test at the top of "מצב" (Haim, 2026-12-14 — "not another tab: put it all on the first page") */}
+        {(tab === 'status' || tab === 'health') && !focus && <HealthCheckPanel onFailCount={setHealthFails} />}
         {rep?.report && tab === 'status' && (
           <>
             <div className="rounded-xl border border-gray-200 p-3 space-y-2">
@@ -412,7 +414,6 @@ export default function AnalystView({ onBack, onOpenCampaign, onOpenDraft, initi
             onChanged={() => fetch('/api/activity?days=30').then(r => r.json()).then(a => setFailCount(a?.failures?.length || 0)).catch(() => {})}
           />
         )}
-        {tab === 'health' && <HealthCheckPanel onFailCount={setHealthFails} />}
         {tab === 'changes' && <ActivityPanel campaignId={focus?.id} currency={cur} campaignName={campName} />}
         {tab === 'campaign' && focus && <CampaignOptimizer key={focus.id} campaign={focus} embedded onBack={() => setTab('status')} onOpenAnalyst={t => setTab(t)} />}
 

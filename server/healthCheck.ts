@@ -23,57 +23,57 @@ import { currentTenant, currentUser, runWithTenant, OPTICS_TENANT } from './tena
 import { getSettings, sendToOwner } from './campaignChat.js';
 
 type Status = 'ok' | 'warn' | 'fail' | 'info' | 'skip';
-type Finding = { status: Status; text: string; target?: { type: 'account' | 'campaign' | 'adset' | 'ad' | 'form' | 'page'; id: string; name: string }; fix?: Fix };
+type Finding = { status: Status; text: string; now?: string; target?: { type: 'account' | 'campaign' | 'adset' | 'ad' | 'form' | 'page'; id: string; name: string }; fix?: Fix };
 type Fix = { label: string; action: string; campaignId: string; targetId: string; params: Record<string, any>; what: string };
 type CheckResult = { id: string; status: Status; findings: Finding[] };
 export type Targets = { leadsPerDay: number; cplMin: number; cplMax: number; currency: 'USD' | 'ILS' };
 const DEFAULT_TARGETS: Targets = { leadsPerDay: 10, cplMin: 3, cplMax: 5, currency: 'USD' };
 
 // The checks in the order the screen shows them. `why` explains to a non-expert what it is and why it matters.
-export const CHECKS: { id: string; area: string; title: string; why: string }[] = [
+export const CHECKS: { id: string; area: string; title: string; why: string; want: string; howTo: string }[] = [
   // leads and targets
-  { id: 'leads_yesterday', area: 'leads', title: 'לידים אתמול מול היעד', why: 'כמה לידים הגיעו אתמול (לפי ה-CRM, ואם אין - לפי מטא) לעומת היעד היומי שהגדרתם.' },
-  { id: 'leads_today', area: 'leads', title: 'לידים היום עד עכשיו', why: 'אם עד הצהריים אין אף ליד למרות שיש הוצאה - משהו נתקע היום, עדיף לגלות לפני הערב.' },
-  { id: 'cpl_yesterday', area: 'leads', title: 'עלות לליד אתמול', why: 'כמה עלה כל ליד אתמול לעומת הטווח שהגדרתם.' },
-  { id: 'cpl_trend', area: 'leads', title: 'עלות לליד: יומיים אחרונים מול השבוע', why: 'קפיצה פתאומית במחיר לליד היא בדרך כלל סימן לשינוי שנעשה, למודעה שנשחקה או לבעיה בטופס.' },
-  { id: 'conversion_drop', area: 'leads', title: 'אחוז ההמרה מפתיחת הטופס לליד', why: 'אנשים לוחצים על המודעה אבל לא משאירים פרטים = משהו בטופס חוסם (אימות SMS, יותר מדי שאלות, שלב אישור). זו הבדיקה שתופסת גם תקלה שמטא לא מראה בשדה.' },
-  { id: 'crm_match', area: 'leads', title: 'כל הלידים ממטא הגיעו ל-CRM', why: 'אם מטא סופרת לידים וה-CRM לא קיבל אותם - החיבור בין הטופס ל-CRM שבור והלידים הולכים לאיבוד.' },
+  { id: 'leads_yesterday', area: 'leads', title: 'לידים אתמול מול היעד', why: 'כמה לידים הגיעו אתמול (לפי ה-CRM, ואם אין - לפי מטא) לעומת היעד היומי שהגדרתם.', want: 'לפחות היעד היומי', howTo: 'בודקים קודם את הבדיקות האדומות למטה (טופס, קהל, הפצה) - הן הסיבה הנפוצה. אם הכל תקין: מודעות חדשות או תקציב גבוה יותר.' },
+  { id: 'leads_today', area: 'leads', title: 'לידים היום עד עכשיו', why: 'אם עד הצהריים אין אף ליד למרות שיש הוצאה - משהו נתקע היום, עדיף לגלות לפני הערב.', want: 'לידים מגיעים לאורך היום', howTo: 'אם יש הוצאה בלי לידים: לפתוח מודעה ← "תצוגה מקדימה" ← לנסות למלא את הטופס בעצמכם ולראות שהוא נשלח.' },
+  { id: 'cpl_yesterday', area: 'leads', title: 'עלות לליד אתמול', why: 'כמה עלה כל ליד אתמול לעומת הטווח שהגדרתם.', want: 'בטווח היעד', howTo: 'מחיר גבוה: לבדוק קהל (Advantage+), מודעות שנשחקו (תדירות), טופס. מחיר נמוך מאוד: לבדוק שהלידים אמיתיים.' },
+  { id: 'cpl_trend', area: 'leads', title: 'עלות לליד: יומיים אחרונים מול השבוע', why: 'קפיצה פתאומית במחיר לליד היא בדרך כלל סימן לשינוי שנעשה, למודעה שנשחקה או לבעיה בטופס.', want: 'בלי קפיצה (עד +25%)', howTo: 'לבדוק ב"שינויים" מה שונה ביומיים האחרונים ולהחזיר אם צריך.' },
+  { id: 'conversion_drop', area: 'leads', title: 'אחוז ההמרה מפתיחת הטופס לליד', why: 'אנשים לוחצים על המודעה אבל לא משאירים פרטים = משהו בטופס חוסם (אימות SMS, יותר מדי שאלות, שלב אישור). זו הבדיקה שתופסת גם תקלה שמטא לא מראה בשדה.', want: 'כמו בשבוע הקודם', howTo: 'מנהל המודעות ← המודעה ← "ערוך" ← הטופס: לבדוק אימות SMS, שאלות שנוספו, או שהטופס הוחלף.' },
+  { id: 'crm_match', area: 'leads', title: 'כל הלידים ממטא הגיעו ל-CRM', why: 'אם מטא סופרת לידים וה-CRM לא קיבל אותם - החיבור בין הטופס ל-CRM שבור והלידים הולכים לאיבוד.', want: 'כל ליד ממטא מגיע ל-CRM', howTo: 'לבדוק שהחיבור בין הטופס ל-CRM פעיל (ראו "הדף מחובר לקבלת לידים"); מנהל המודעות ← הדף ← "Lead Access" / "CRM integration".' },
   // the lead form
-  { id: 'form_verification', area: 'form', title: 'אימות SMS / קוד בטופס', why: 'כשמטא מחייבת את הלקוח לאמת את הטלפון בקוד SMS, רבים נוטשים באמצע - הלידים נעלמים כמעט לגמרי.' },
-  { id: 'form_higher_intent', area: 'form', title: 'טופס "כוונה גבוהה" (מסך אישור נוסף)', why: 'סוג טופס עם מסך "בדקו את הפרטים" לפני השליחה, ושם גם מופעל אימות ה-SMS. מוריד כמות לידים (מעלה איכות).' },
-  { id: 'form_questions', area: 'form', title: 'מספר השאלות בטופס', why: 'כל שאלה שהלקוח צריך להקליד בעצמו מורידה את אחוז ההשלמה. 2-4 שאלות ממולאות מראש זה האידיאלי.' },
-  { id: 'form_status', area: 'form', title: 'הטופס פעיל', why: 'טופס בארכיון או מחוק = המודעה לא יכולה לאסוף לידים.' },
+  { id: 'form_verification', area: 'form', title: 'אימות SMS / קוד בטופס', why: 'כשמטא מחייבת את הלקוח לאמת את הטלפון בקוד SMS, רבים נוטשים באמצע - הלידים נעלמים כמעט לגמרי.', want: 'כבוי', howTo: 'אי אפשר לערוך טופס קיים: מנהל המודעות ← המודעה ← "צור טופס" ← שכפול הטופס ← סוג "כמות גבוהה" (או בכוונה גבוהה: לכבות "אימות מספר טלפון") ← לבחור את הטופס החדש במודעה ← פרסום.' },
+  { id: 'form_higher_intent', area: 'form', title: 'טופס "כוונה גבוהה" (מסך אישור נוסף)', why: 'סוג טופס עם מסך "בדקו את הפרטים" לפני השליחה, ושם גם מופעל אימות ה-SMS. מוריד כמות לידים (מעלה איכות).', want: 'כמות גבוהה', howTo: 'שכפול הטופס עם סוג "כמות גבוהה" (More volume) ובחירה שלו במודעה.' },
+  { id: 'form_questions', area: 'form', title: 'מספר השאלות בטופס', why: 'כל שאלה שהלקוח צריך להקליד בעצמו מורידה את אחוז ההשלמה. 2-4 שאלות ממולאות מראש זה האידיאלי.', want: 'עד 4 שאלות, רובן ממולאות מראש', howTo: 'שכפול הטופס בלי השאלות הפתוחות (את הפרטים הנוספים נועם / הצוות ישאלו בטלפון).' },
+  { id: 'form_status', area: 'form', title: 'הטופס פעיל', why: 'טופס בארכיון או מחוק = המודעה לא יכולה לאסוף לידים.', want: 'פעיל', howTo: 'לבחור במודעה טופס פעיל או ליצור חדש.' },
   // the audience
-  { id: 'audience_and', area: 'audience', title: 'קהל מותאם / לוק-אלייק כתוספת ולא כחובה', why: 'כשקהל מותאם או לוק-אלייק מוגדר בסט בלי Advantage+ Audience, מטא מציגה רק למי שגם ברדיוס וגם בתוך הקהל - הקהל מתכווץ לכמעט כלום. עם Advantage+ Audience הקהל הוא רק הצעה ומטא מרחיבה לפי מי שמגיב.' },
-  { id: 'interests_narrow', area: 'audience', title: 'תחומי עניין שמצמצמים את הקהל', why: 'תחומי עניין בלי Advantage+ Audience הם תנאי חובה נוסף - עוד צמצום.' },
-  { id: 'radius', area: 'audience', title: 'רדיוס המיקום', why: 'רדיוס קטן מאוד (פחות מ-8 ק"מ) בלי הרחבה אוטומטית משאיר קהל קטן ומחיר גבוה.' },
-  { id: 'audience_size', area: 'audience', title: 'גודל הקהל המשוער', why: 'ההערכה של מטא כמה אנשים בחודש הסט יכול להגיע אליהם. קהל קטן מדי = מחיר יקר והפצה תקועה.' },
-  { id: 'custom_audience_health', area: 'audience', title: 'הקהלים המותאמים תקינים', why: 'קהל מותאם קטן מדי, ריק או שמטא סימנה כלא תקין - פוגע בסט שמשתמש בו.' },
-  { id: 'audience_network', area: 'audience', title: 'Audience Network (אפליקציות חיצוניות)', why: 'הצגה באפליקציות ומשחקים מחוץ לפייסבוק ואינסטגרם מביאה הרבה לידים לא אמיתיים (לחיצות בטעות).' },
-  { id: 'exclusions', area: 'audience', title: 'החרגות קהל', why: 'מי שמוחרג מהסט - טוב להחריג לקוחות קיימים, רע להחריג בטעות קהל גדול.' },
+  { id: 'audience_and', area: 'audience', title: 'קהל מותאם / לוק-אלייק כתוספת ולא כחובה', why: 'כשקהל מותאם או לוק-אלייק מוגדר בסט בלי Advantage+ Audience, מטא מציגה רק למי שגם ברדיוס וגם בתוך הקהל - הקהל מתכווץ לכמעט כלום. עם Advantage+ Audience הקהל הוא רק הצעה ומטא מרחיבה לפי מי שמגיב.', want: 'תוספת (Advantage+ Audience דולק)', howTo: 'מנהל המודעות ← הסט ← קהל ← "Advantage+ audience" דולק ← הקהל המותאם עובר ל"הצעות קהל". לחלופין להסיר את הקהל המותאם מהסט.' },
+  { id: 'interests_narrow', area: 'audience', title: 'תחומי עניין שמצמצמים את הקהל', why: 'תחומי עניין בלי Advantage+ Audience הם תנאי חובה נוסף - עוד צמצום.', want: 'הצעה בלבד', howTo: 'מנהל המודעות ← הסט ← קהל ← להדליק "Advantage+ audience", או למחוק את תחומי העניין.' },
+  { id: 'radius', area: 'audience', title: 'רדיוס המיקום', why: 'רדיוס קטן מאוד (פחות מ-8 ק"מ) בלי הרחבה אוטומטית משאיר קהל קטן ומחיר גבוה.', want: '8 ק"מ ומעלה, או Advantage+', howTo: 'מנהל המודעות ← הסט ← מיקומים ← להגדיל את הרדיוס.' },
+  { id: 'audience_size', area: 'audience', title: 'גודל הקהל המשוער', why: 'ההערכה של מטא כמה אנשים בחודש הסט יכול להגיע אליהם. קהל קטן מדי = מחיר יקר והפצה תקועה.', want: 'מעל 50,000 בחודש', howTo: 'להגדיל רדיוס, להדליק Advantage+ audience, להסיר תחומי עניין / קהלים מחייבים, לפתוח גילאים.' },
+  { id: 'custom_audience_health', area: 'audience', title: 'הקהלים המותאמים תקינים', why: 'קהל מותאם קטן מדי, ריק או שמטא סימנה כלא תקין - פוגע בסט שמשתמש בו.', want: 'תקין, מעל 1,000 איש', howTo: 'מנהל המודעות ← קהלים ← לבדוק את הקהל (לרענן את הרשימה / לבנות לוק-אלייק מחדש).' },
+  { id: 'audience_network', area: 'audience', title: 'Audience Network (אפליקציות חיצוניות)', why: 'הצגה באפליקציות ומשחקים מחוץ לפייסבוק ואינסטגרם מביאה הרבה לידים לא אמיתיים (לחיצות בטעות).', want: 'כבוי', howTo: 'מנהל המודעות ← הסט ← מיקומים ← "מיקומים ידניים" ← לבטל את Audience Network.' },
+  { id: 'exclusions', area: 'audience', title: 'החרגות קהל', why: 'מי שמוחרג מהסט - טוב להחריג לקוחות קיימים, רע להחריג בטעות קהל גדול.', want: 'רק לקוחות קיימים', howTo: 'מנהל המודעות ← הסט ← קהל ← "החרגה" - להסיר מה שלא צריך.' },
   // delivery and budget
-  { id: 'spend_yesterday', area: 'delivery', title: 'המודעות מוצגות (יש הוצאה)', why: 'קמפיין פעיל בלי הוצאה = מטא לא מציגה אותו (תשלום, אישור, קהל, הגבלת מחיר).' },
-  { id: 'underdelivery', area: 'delivery', title: 'התקציב מנוצל', why: 'אם מטא מוציאה הרבה פחות מהתקציב היומי - יש משהו שמגביל (קהל קטן, הגבלת מחיר, מודעות בבדיקה).' },
-  { id: 'budget_vs_target', area: 'delivery', title: 'התקציב מספיק ליעד הלידים', why: 'התקציב היומי חלקי המחיר לליד שאתם מצפים לו = כמה לידים אפשר לקבל ביום לכל היותר.' },
-  { id: 'bid_cap', area: 'delivery', title: 'הגבלת מחיר (Bid cap / Cost cap)', why: 'הגבלת מחיר נמוכה מדי עוצרת את ההפצה בלי שום הודעה.' },
-  { id: 'optimization_goal', area: 'delivery', title: 'מטרת האופטימיזציה של הסט', why: 'קמפיין לידים שמבצע אופטימיזציה לקליקים או לחשיפות מביא תנועה זולה ולא לידים.' },
-  { id: 'learning', area: 'delivery', title: 'שלב הלמידה', why: '"למידה מוגבלת" = מטא לא מקבלת מספיק תוצאות כדי ללמוד את מי להציג. בדרך כלל קהל צר מדי או תקציב קטן מדי.' },
-  { id: 'end_dates', area: 'delivery', title: 'תאריכי סיום', why: 'סט או קמפיין שתאריך הסיום שלו עבר או מתקרב - יפסיק לרוץ.' },
-  { id: 'frequency', area: 'delivery', title: 'תדירות (עייפות קהל)', why: 'כמה פעמים בממוצע כל אדם ראה את המודעה בשבוע. מעל 3-4 - האנשים כבר מכירים אותה והמחיר עולה.' },
-  { id: 'ctr_cpm', area: 'delivery', title: 'CTR ו-CPM אתמול מול השבוע', why: 'ירידה חדה באחוז ההקלקה או קפיצה במחיר לאלף חשיפות - סימן מוקדם לשחיקה או לתחרות.' },
+  { id: 'spend_yesterday', area: 'delivery', title: 'המודעות מוצגות (יש הוצאה)', why: 'קמפיין פעיל בלי הוצאה = מטא לא מציגה אותו (תשלום, אישור, קהל, הגבלת מחיר).', want: 'יש הוצאה כל יום', howTo: 'לבדוק לפי הסדר: תשלום בחשבון, מודעות שנדחו, קהל קטן, הגבלת מחיר.' },
+  { id: 'underdelivery', area: 'delivery', title: 'התקציב מנוצל', why: 'אם מטא מוציאה הרבה פחות מהתקציב היומי - יש משהו שמגביל (קהל קטן, הגבלת מחיר, מודעות בבדיקה).', want: '80%-100% מהתקציב', howTo: 'להרחיב קהל, להסיר הגבלת מחיר, לוודא שיש מודעות פעילות ומאושרות.' },
+  { id: 'budget_vs_target', area: 'delivery', title: 'התקציב מספיק ליעד הלידים', why: 'התקציב היומי חלקי המחיר לליד שאתם מצפים לו = כמה לידים אפשר לקבל ביום לכל היותר.', want: 'מספיק ליעד', howTo: 'להגדיל את התקציב היומי (בכפתור "בצע" בהצעות, או במנהל המודעות ← הקמפיין / הסט ← תקציב).' },
+  { id: 'bid_cap', area: 'delivery', title: 'הגבלת מחיר (Bid cap / Cost cap)', why: 'הגבלת מחיר נמוכה מדי עוצרת את ההפצה בלי שום הודעה.', want: 'מחיר נמוך ביותר (בלי הגבלה)', howTo: 'מנהל המודעות ← הקמפיין / הסט ← אסטרטגיית הצעת מחיר ← "Highest volume".' },
+  { id: 'optimization_goal', area: 'delivery', title: 'מטרת האופטימיזציה של הסט', why: 'קמפיין לידים שמבצע אופטימיזציה לקליקים או לחשיפות מביא תנועה זולה ולא לידים.', want: 'לידים', howTo: 'אי אפשר לשנות בסט קיים: לשכפל את הסט עם מטרת ביצועים "מקסום לידים".' },
+  { id: 'learning', area: 'delivery', title: 'שלב הלמידה', why: '"למידה מוגבלת" = מטא לא מקבלת מספיק תוצאות כדי ללמוד את מי להציג. בדרך כלל קהל צר מדי או תקציב קטן מדי.', want: 'יצא מלמידה', howTo: 'לאחד סטים קטנים, להרחיב קהל, להגדיל תקציב, ולא לשנות את הסט כמה ימים.' },
+  { id: 'end_dates', area: 'delivery', title: 'תאריכי סיום', why: 'סט או קמפיין שתאריך הסיום שלו עבר או מתקרב - יפסיק לרוץ.', want: 'בלי תאריך סיום קרוב', howTo: 'מנהל המודעות ← הסט / הקמפיין ← תזמון ← להסיר או להאריך את תאריך הסיום.' },
+  { id: 'frequency', area: 'delivery', title: 'תדירות (עייפות קהל)', why: 'כמה פעמים בממוצע כל אדם ראה את המודעה בשבוע. מעל 3-4 - האנשים כבר מכירים אותה והמחיר עולה.', want: 'עד 3-4 בשבוע', howTo: 'להוסיף מודעות חדשות (בהצעות ← 🎨 / ✍️) או להרחיב קהל.' },
+  { id: 'ctr_cpm', area: 'delivery', title: 'CTR ו-CPM אתמול מול השבוע', why: 'ירידה חדה באחוז ההקלקה או קפיצה במחיר לאלף חשיפות - סימן מוקדם לשחיקה או לתחרות.', want: 'יציב', howTo: 'מודעות חדשות אם ה-CTR יורד; אם ה-CPM קופץ - בדרך כלל עונה / תחרות, לעקוב.' },
   // ads
-  { id: 'ads_rejected', area: 'ads', title: 'מודעות שנדחו / עם בעיה', why: 'מודעה שמטא דחתה או סימנה בבעיה לא רצה.' },
-  { id: 'ads_pending', area: 'ads', title: 'מודעות שתקועות בבדיקה', why: 'מודעה בבדיקה של מטא יותר מיום - שווה לבדוק.' },
-  { id: 'adset_active_ads', area: 'ads', title: 'בכל סט יש מודעות פעילות', why: 'סט פעיל בלי אף מודעה פעילה לא מוציא כלום; סט עם מודעה אחת בלבד נשחק מהר.' },
-  { id: 'campaign_state', area: 'ads', title: 'מצב הקמפיינים', why: 'קמפיין שמטא סימנה "יש בעיה", או קמפיין פעיל שכל הסטים שלו כבויים.' },
+  { id: 'ads_rejected', area: 'ads', title: 'מודעות שנדחו / עם בעיה', why: 'מודעה שמטא דחתה או סימנה בבעיה לא רצה.', want: 'אין', howTo: 'מנהל המודעות ← המודעה ← "בקשת בדיקה חוזרת", או לתקן את הטקסט / התמונה לפי הסיבה.' },
+  { id: 'ads_pending', area: 'ads', title: 'מודעות שתקועות בבדיקה', why: 'מודעה בבדיקה של מטא יותר מיום - שווה לבדוק.', want: 'עד יום', howTo: 'אם יותר מיום: מנהל המודעות ← המודעה ← לשמור שוב, או לפנות לתמיכה של מטא.' },
+  { id: 'adset_active_ads', area: 'ads', title: 'בכל סט יש מודעות פעילות', why: 'סט פעיל בלי אף מודעה פעילה לא מוציא כלום; סט עם מודעה אחת בלבד נשחק מהר.', want: '2-4 מודעות פעילות בכל סט', howTo: 'להפעיל מודעה מושהית (בכפתור בצע בהצעות / בסטים ומודעות), או ליצור חדשה.' },
+  { id: 'campaign_state', area: 'ads', title: 'מצב הקמפיינים', why: 'קמפיין שמטא סימנה "יש בעיה", או קמפיין פעיל שכל הסטים שלו כבויים.', want: 'פעיל, בלי בעיות', howTo: 'לפתוח את הקמפיין במנהל המודעות ולקרוא את הודעת הבעיה.' },
   // account
-  { id: 'account_status', area: 'account', title: 'חשבון המודעות פעיל והתשלום תקין', why: 'חשבון מושבת, חוב בתשלום או בדיקת סיכון של מטא - עוצרים את כל הקמפיינים.' },
-  { id: 'spend_cap', area: 'account', title: 'תקרת הוצאה בחשבון', why: 'כשמגיעים לתקרת ההוצאה שהוגדרה בחשבון, הכל נעצר.' },
-  { id: 'token', area: 'account', title: 'הטוקן וההרשאות של פייסבוק', why: 'טוקן שפג תוקפו או בלי הרשאה - המערכת (והחיבור ל-CRM) מפסיקים לעבוד.' },
+  { id: 'account_status', area: 'account', title: 'חשבון המודעות פעיל והתשלום תקין', why: 'חשבון מושבת, חוב בתשלום או בדיקת סיכון של מטא - עוצרים את כל הקמפיינים.', want: 'פעיל', howTo: 'מנהל המודעות ← חיוב ותשלומים ← להסדיר את אמצעי התשלום / לפנות לתמיכה.' },
+  { id: 'spend_cap', area: 'account', title: 'תקרת הוצאה בחשבון', why: 'כשמגיעים לתקרת ההוצאה שהוגדרה בחשבון, הכל נעצר.', want: 'מתחת ל-75% מהתקרה', howTo: 'מנהל המודעות ← חיוב ותשלומים ← הגבלת הוצאה בחשבון ← להעלות / לאפס.' },
+  { id: 'token', area: 'account', title: 'הטוקן וההרשאות של פייסבוק', why: 'טוקן שפג תוקפו או בלי הרשאה - המערכת (והחיבור ל-CRM) מפסיקים לעבוד.', want: 'תקף ולא פג', howTo: 'Business Manager ← משתמשי מערכת ← להפיק טוקן חדש (ads_management) ← לשמור בפורטל ← מזהים וחיבורים ← פייסבוק.' },
   // connections
-  { id: 'leadgen_webhook', area: 'tracking', title: 'הדף מחובר לקבלת לידים (webhook)', why: 'כדי שליד מהטופס יגיע אוטומטית ל-CRM, אפליקציה צריכה להיות רשומה ל-"leadgen" של הדף.' },
-  { id: 'pixel', area: 'tracking', title: 'הפיקסל שולח אירועים', why: 'קמפיין שמבצע אופטימיזציה לפי הפיקסל צריך שהפיקסל ישלח אירועים כל יום.' },
-  { id: 'crm_reachable', area: 'tracking', title: 'ה-CRM עונה', why: 'בלי ה-CRM אין מספרי תורים ורכישות, ואין בדיקה שהלידים הגיעו.' },
+  { id: 'leadgen_webhook', area: 'tracking', title: 'הדף מחובר לקבלת לידים (webhook)', why: 'כדי שליד מהטופס יגיע אוטומטית ל-CRM, אפליקציה צריכה להיות רשומה ל-"leadgen" של הדף.', want: 'מחובר', howTo: 'הגדרות העסק ← "Integrations" / "Leads access" ← לחבר את ה-CRM / Zapier לדף; או לפנות אלינו לחיבור.' },
+  { id: 'pixel', area: 'tracking', title: 'הפיקסל שולח אירועים', why: 'קמפיין שמבצע אופטימיזציה לפי הפיקסל צריך שהפיקסל ישלח אירועים כל יום.', want: 'אירוע ב-24 השעות האחרונות', howTo: 'לבדוק שקוד הפיקסל עדיין בדף הנחיתה (Events Manager ← הפיקסל ← "בדיקת אירועים").' },
+  { id: 'crm_reachable', area: 'tracking', title: 'ה-CRM עונה', why: 'בלי ה-CRM אין מספרי תורים ורכישות, ואין בדיקה שהלידים הגיעו.', want: 'עונה', howTo: 'לנסות שוב בעוד כמה דקות; אם נמשך - לבדוק שה-CRM עובד.' },
 ];
 export const AREAS: Record<string, string> = {
   leads: '👥 לידים ויעדים', form: '📝 טופס הלידים', audience: '🎯 קהל', delivery: '🚚 הפצה ותקציב', ads: '📣 מודעות וקמפיינים', account: '🏦 חשבון ותשלום', tracking: '🔌 חיבורים',
@@ -257,13 +257,13 @@ export async function runHealthCheck(): Promise<any> {
     const S: Record<number, string> = { 1: 'פעיל', 2: 'מושבת', 3: 'חוב בתשלום - צריך להסדיר את אמצעי התשלום', 7: 'בבדיקת סיכון של מטא', 8: 'ממתין להסדר', 9: 'בתקופת חסד (תשלום נכשל)', 100: 'ממתין לסגירה', 101: 'סגור', 201: 'פעיל (עסקי)', 202: 'סגור (עסקי)' };
     const st = n0(acc.account_status);
     const target = { type: 'account' as const, id: accountId, name: acc.name || accountId };
-    if (st === 1 || st === 201) add('account_status', { status: 'ok', text: `חשבון "${acc.name}" פעיל${acc.funding_source_details?.display_string ? ` · תשלום: ${acc.funding_source_details.display_string}` : ''}.`, target });
-    else add('account_status', { status: 'fail', text: `חשבון המודעות במצב: ${S[st] || st}${acc.disable_reason ? ` (סיבה ${acc.disable_reason})` : ''}. כל הקמפיינים לא רצים עד שזה מטופל במנהל המודעות ← חיוב ותשלומים.`, target });
+    if (st === 1 || st === 201) add('account_status', { status: 'ok', now: 'פעיל', text: `חשבון "${acc.name}" פעיל${acc.funding_source_details?.display_string ? ` · תשלום: ${acc.funding_source_details.display_string}` : ''}.`, target });
+    else add('account_status', { status: 'fail', now: S[st] || String(st), text: `חשבון המודעות במצב: ${S[st] || st}${acc.disable_reason ? ` (סיבה ${acc.disable_reason})` : ''}. כל הקמפיינים לא רצים עד שזה מטופל במנהל המודעות ← חיוב ותשלומים.`, target });
     const cap = n0(acc.spend_cap), spent = n0(acc.amount_spent);
-    if (!cap) add('spend_cap', { status: 'ok', text: 'אין תקרת הוצאה בחשבון.' });
+    if (!cap) add('spend_cap', { status: 'ok', now: 'אין תקרה', text: 'אין תקרת הוצאה בחשבון.' });
     else {
       const pct = spent / cap;
-      add('spend_cap', { status: pct >= 0.9 ? 'fail' : pct >= 0.75 ? 'warn' : 'ok', text: `נוצלו ${Math.round(pct * 100)}% מתקרת ההוצאה (${accMoney(spent)} מתוך ${accMoney(cap)}).${pct >= 0.75 ? ' כשמגיעים לתקרה הכל נעצר - להעלות או לאפס אותה בהגדרות התשלום.' : ''}`, target });
+      add('spend_cap', { status: pct >= 0.9 ? 'fail' : pct >= 0.75 ? 'warn' : 'ok', now: `${Math.round(pct * 100)}%`, text: `נוצלו ${Math.round(pct * 100)}% מתקרת ההוצאה (${accMoney(spent)} מתוך ${accMoney(cap)}).${pct >= 0.75 ? ' כשמגיעים לתקרה הכל נעצר - להעלות או לאפס אותה בהגדרות התשלום.' : ''}`, target });
     }
   }
 
@@ -275,8 +275,8 @@ export async function runHealthCheck(): Promise<any> {
     const exp = n0(dt.expires_at);
     if (exp) {
       const days = Math.floor((exp * 1000 - Date.now()) / 86400000);
-      add('token', { status: days < 3 ? 'fail' : days < 10 ? 'warn' : 'ok', text: days < 0 ? 'הטוקן פג תוקף.' : `הטוקן יפוג בעוד ${days} ימים.${days < 10 ? ' כדאי טוקן של System User שלא פג.' : ''}` });
-    } else if (dt.is_valid !== false) add('token', { status: 'ok', text: 'הטוקן תקף ולא פג (System User).' });
+      add('token', { status: days < 3 ? 'fail' : days < 10 ? 'warn' : 'ok', now: days < 0 ? 'פג' : `עוד ${days} ימים`, text: days < 0 ? 'הטוקן פג תוקף.' : `הטוקן יפוג בעוד ${days} ימים.${days < 10 ? ' כדאי טוקן של System User שלא פג.' : ''}` });
+    } else if (dt.is_valid !== false) add('token', { status: 'ok', now: 'תקף, לא פג', text: 'הטוקן תקף ולא פג (System User).' });
     const scopes: string[] = dt.scopes || [];
     if (scopes.length && !scopes.includes('ads_management')) add('token', { status: 'warn', text: `לטוקן אין הרשאת ads_management (יש: ${scopes.join(', ')}) - קריאה עובדת, אבל שינויים מכאן ייכשלו.` });
   }
@@ -314,38 +314,38 @@ export async function runHealthCheck(): Promise<any> {
   // ---- leads vs targets ----
   if (camps.length || y.spend > 0) {
     const pct = leadsY / targets.leadsPerDay;
-    add('leads_yesterday', { status: pct >= 0.8 ? 'ok' : pct >= 0.5 ? 'warn' : 'fail', text: `אתמול ${leadsY} לידים (${src}) מול יעד של ${targets.leadsPerDay} ביום. ממוצע 7 הימים: ${numbers.week.perDay} ביום.` });
+    add('leads_yesterday', { status: pct >= 0.8 ? 'ok' : pct >= 0.5 ? 'warn' : 'fail', now: `${leadsY} לידים (יעד ${targets.leadsPerDay})`, text: `אתמול ${leadsY} לידים (${src}) מול יעד של ${targets.leadsPerDay} ביום. ממוצע 7 הימים: ${numbers.week.perDay} ביום.` });
     const h = israelHour();
     if (h < 12) add('leads_today', { status: 'info', text: `השעה ${h}:00 - מוקדם לשפוט את היום. עד עכשיו ${leadsT} לידים.` });
     else {
       const expected = targets.leadsPerDay * Math.min(1, (h - 7) / 16);
-      add('leads_today', { status: leadsT === 0 && t.spend > 0 ? 'fail' : leadsT < expected * 0.4 ? 'warn' : 'ok', text: `היום עד ${h}:00: ${leadsT} לידים, הוצאה ${money(toTarget(t.spend))} (צפוי עד עכשיו בערך ${Math.round(expected)}).` });
+      add('leads_today', { status: leadsT === 0 && t.spend > 0 ? 'fail' : leadsT < expected * 0.4 ? 'warn' : 'ok', now: `${leadsT} עד ${h}:00 (צפוי ~${Math.round(expected)})`, text: `היום עד ${h}:00: ${leadsT} לידים, הוצאה ${money(toTarget(t.spend))} (צפוי עד עכשיו בערך ${Math.round(expected)}).` });
     }
-    if (cplY == null) add('cpl_yesterday', { status: y.spend > 0 ? 'fail' : 'info', text: y.spend > 0 ? `אתמול הוצאו ${money(toTarget(y.spend))} ולא הגיע אף ליד.` : 'אתמול לא הייתה הוצאה.' });
-    else add('cpl_yesterday', { status: cplY <= targets.cplMax ? 'ok' : cplY <= targets.cplMax * 1.3 ? 'warn' : 'fail', text: `אתמול ${money(cplY)} לליד (יעד ${money(targets.cplMin)}-${money(targets.cplMax)}).${cplY < targets.cplMin ? ' זול מהצפוי - כדאי לבדוק את איכות הלידים.' : ''}` });
+    if (cplY == null) add('cpl_yesterday', { status: y.spend > 0 ? 'fail' : 'info', now: y.spend > 0 ? `${money(toTarget(y.spend))} בלי לידים` : 'אין הוצאה', text: y.spend > 0 ? `אתמול הוצאו ${money(toTarget(y.spend))} ולא הגיע אף ליד.` : 'אתמול לא הייתה הוצאה.' });
+    else add('cpl_yesterday', { status: cplY <= targets.cplMax ? 'ok' : cplY <= targets.cplMax * 1.3 ? 'warn' : 'fail', now: `${money(cplY)} (יעד ${money(targets.cplMin)}-${money(targets.cplMax)})`, text: `אתמול ${money(cplY)} לליד (יעד ${money(targets.cplMin)}-${money(targets.cplMax)}).${cplY < targets.cplMin ? ' זול מהצפוי - כדאי לבדוק את איכות הלידים.' : ''}` });
     // the last two days (yesterday + today so far) against the 7 before
     const twoSpend = y.spend + t.spend, twoLeads = leadsY + leadsT;
     const wLeads = numbers.week.leads;
     if (wLeads >= 5 && twoLeads > 0) {
       const cpl2 = twoSpend / twoLeads, cplW = wk.spend / wLeads;
       const ch = cpl2 / cplW - 1;
-      add('cpl_trend', { status: ch > 0.5 ? 'fail' : ch > 0.25 ? 'warn' : 'ok', text: `יומיים אחרונים: ${money(toTarget(cpl2))} לליד, מול ${money(toTarget(cplW))} בשבוע שלפני (${ch >= 0 ? '+' : ''}${Math.round(ch * 100)}%).` });
+      add('cpl_trend', { status: ch > 0.5 ? 'fail' : ch > 0.25 ? 'warn' : 'ok', now: `${money(toTarget(cpl2))} מול ${money(toTarget(cplW))} (${ch >= 0 ? '+' : ''}${Math.round(ch * 100)}%)`, text: `יומיים אחרונים: ${money(toTarget(cpl2))} לליד, מול ${money(toTarget(cplW))} בשבוע שלפני (${ch >= 0 ? '+' : ''}${Math.round(ch * 100)}%).` });
     } else if (twoSpend > 0 && twoLeads === 0) add('cpl_trend', { status: 'fail', text: `ביומיים האחרונים הוצאו ${money(toTarget(twoSpend))} בלי אף ליד.` });
     else add('cpl_trend', { status: 'info', text: 'אין מספיק לידים בשבוע להשוואה.' });
     // clicks (form opens) → leads
     if (wk.clicks >= 50 && wk.leads > 0 && y.clicks >= 25) {
       const base = wk.leads / wk.clicks, now = y.leads / y.clicks;
-      add('conversion_drop', { status: now < base * 0.4 ? 'fail' : now < base * 0.7 ? 'warn' : 'ok', text: `אתמול ${Math.round(now * 100)}% מהלוחצים השאירו פרטים (${y.leads} מתוך ${y.clicks}), בשבוע שלפני ${Math.round(base * 100)}%.${now < base * 0.7 ? ' ירידה כזו בדרך כלל אומרת שמשהו בטופס חוסם - לבדוק אימות SMS / שאלות / שינוי בטופס.' : ''}` });
+      add('conversion_drop', { status: now < base * 0.4 ? 'fail' : now < base * 0.7 ? 'warn' : 'ok', now: `${Math.round(now * 100)}% (בשבוע ${Math.round(base * 100)}%)`, text: `אתמול ${Math.round(now * 100)}% מהלוחצים השאירו פרטים (${y.leads} מתוך ${y.clicks}), בשבוע שלפני ${Math.round(base * 100)}%.${now < base * 0.7 ? ' ירידה כזו בדרך כלל אומרת שמשהו בטופס חוסם - לבדוק אימות SMS / שאלות / שינוי בטופס.' : ''}` });
     } else add('conversion_drop', { status: 'info', text: `מעט מדי קליקים להשוואה (אתמול ${y.clicks}, בשבוע ${wk.clicks}).` });
   }
   // Meta's leads vs the CRM's
-  if (!crm) add('crm_reachable', { status: 'warn', text: 'לא הצלחתי לקרוא את ה-CRM (אין חיבור / לא ענה בזמן) - הבדיקות נעשו לפי מטא בלבד.' });
+  if (!crm) add('crm_reachable', { status: 'warn', now: 'לא עונה', text: 'לא הצלחתי לקרוא את ה-CRM (אין חיבור / לא ענה בזמן) - הבדיקות נעשו לפי מטא בלבד.' });
   else {
-    add('crm_reachable', { status: 'ok', text: 'ה-CRM ענה.' });
+    add('crm_reachable', { status: 'ok', now: 'עונה', text: 'ה-CRM ענה.' });
     const metaN = y.leads + t.leads, crmN = n0(crmY?.leads) + n0(crmT?.leads);
-    if (metaN >= 3 && crmN < metaN * 0.6) add('crm_match', { status: 'fail', text: `אתמול-היום מטא ספרה ${metaN} לידים, וה-CRM קיבל ${crmN} לידים ממטא. לידים לא מגיעים ל-CRM - לבדוק את החיבור של הטופס (webhook / אינטגרציה).` });
-    else if (metaN >= 3 && crmN < metaN * 0.85) add('crm_match', { status: 'warn', text: `מטא: ${metaN} לידים, ה-CRM: ${crmN} (אתמול-היום). פער קטן - יכול להיות כפולים או ליד שמטא שייכה ליום אחר.` });
-    else add('crm_match', { status: metaN ? 'ok' : 'info', text: `מטא: ${metaN} לידים, ה-CRM: ${crmN} (אתמול-היום).` });
+    if (metaN >= 3 && crmN < metaN * 0.6) add('crm_match', { status: 'fail', now: `מטא ${metaN} · CRM ${crmN}`, text: `אתמול-היום מטא ספרה ${metaN} לידים, וה-CRM קיבל ${crmN} לידים ממטא. לידים לא מגיעים ל-CRM - לבדוק את החיבור של הטופס (webhook / אינטגרציה).` });
+    else if (metaN >= 3 && crmN < metaN * 0.85) add('crm_match', { status: 'warn', now: `מטא ${metaN} · CRM ${crmN}`, text: `מטא: ${metaN} לידים, ה-CRM: ${crmN} (אתמול-היום). פער קטן - יכול להיות כפולים או ליד שמטא שייכה ליום אחר.` });
+    else add('crm_match', { status: metaN ? 'ok' : 'info', now: `מטא ${metaN} · CRM ${crmN}`, text: `מטא: ${metaN} לידים, ה-CRM: ${crmN} (אתמול-היום).` });
   }
 
   // ---- campaigns / delivery ----
@@ -361,12 +361,12 @@ export async function runHealthCheck(): Promise<any> {
     }
     const cy = byDay(yesterday, c.id);
     const budget = n0(c.daily_budget) || cs.filter((s: any) => ACTIVE_STATES.includes(s.effective_status)).reduce((a: number, s: any) => a + n0(s.daily_budget), 0);
-    if (cy.spend === 0) add('spend_yesterday', { status: 'fail', text: `"${c.name}" פעיל ולא הוציא כלום אתמול - מטא לא מציגה אותו.`, target });
-    else add('spend_yesterday', { status: 'ok', text: `"${c.name}": הוצאה אתמול ${money(toTarget(cy.spend))}.`, target });
+    if (cy.spend === 0) add('spend_yesterday', { status: 'fail', now: 'אין הוצאה', text: `"${c.name}" פעיל ולא הוציא כלום אתמול - מטא לא מציגה אותו.`, target });
+    else add('spend_yesterday', { status: 'ok', now: money(toTarget(cy.spend)), text: `"${c.name}": הוצאה אתמול ${money(toTarget(cy.spend))}.`, target });
     if (budget > 0) {
       const b = budget / 100;
       const use = cy.spend / b;
-      if (cy.spend > 0) add('underdelivery', { status: use < 0.5 ? 'warn' : 'ok', text: `"${c.name}": נוצלו ${Math.round(use * 100)}% מהתקציב היומי (${money(toTarget(cy.spend))} מתוך ${money(toTarget(b))}).${use < 0.5 ? ' משהו מגביל את ההפצה - קהל קטן, הגבלת מחיר או מודעות בבדיקה.' : ''}`, target });
+      if (cy.spend > 0) add('underdelivery', { status: use < 0.5 ? 'warn' : 'ok', now: `${Math.round(use * 100)}%`, text: `"${c.name}": נוצלו ${Math.round(use * 100)}% מהתקציב היומי (${money(toTarget(cy.spend))} מתוך ${money(toTarget(b))}).${use < 0.5 ? ' משהו מגביל את ההפצה - קהל קטן, הגבלת מחיר או מודעות בבדיקה.' : ''}`, target });
       const bT = toTarget(b);
       if (bT != null && targets.cplMax > 0) {
         const max = bT / targets.cplMax, mid = bT / ((targets.cplMin + targets.cplMax) / 2 || targets.cplMax);
@@ -379,7 +379,7 @@ export async function runHealthCheck(): Promise<any> {
   (res.get('budget_vs_target') || []).forEach((f: any) => delete f._budget);
   if (totalBudget > 0 && targets.cplMax > 0) {
     const need = targets.leadsPerDay * ((targets.cplMin + targets.cplMax) / 2 || targets.cplMax);
-    add('budget_vs_target', { status: totalBudget < need * 0.8 ? 'warn' : 'ok', text: `כל הקמפיינים יחד: ${money(totalBudget)} ליום. ל-${targets.leadsPerDay} לידים במחיר ממוצע של ${money((targets.cplMin + targets.cplMax) / 2)} צריך בערך ${money(need)} ליום.` });
+    add('budget_vs_target', { status: totalBudget < need * 0.8 ? 'warn' : 'ok', now: `${money(totalBudget)} (צריך ~${money(need)})`, text: `כל הקמפיינים יחד: ${money(totalBudget)} ליום. ל-${targets.leadsPerDay} לידים במחיר ממוצע של ${money((targets.cplMin + targets.cplMax) / 2)} צריך בערך ${money(need)} ליום.` });
   }
 
   // ---- ad sets: audience / bidding / learning ----
@@ -396,49 +396,49 @@ export async function runHealthCheck(): Promise<any> {
     if (customs.length && !adv) {
       const age = ageOf(tg);
       add('audience_and', {
-        status: 'fail', target,
+        status: 'fail', target, now: `חובה (${customs.map((a: any) => a.name || a.id).join(', ')})`,
         text: `בסט מוגדר${customs.length > 1 ? 'ים' : ''} ${customs.length} קהל${customs.length > 1 ? 'ים' : ''} (${customs.map((a: any) => a.name || a.id).join(', ')}) כתנאי חובה${hasGeo ? ' - מטא מציגה רק למי שגם במיקום/ברדיוס וגם בתוך הקהל' : ''}. כדי שיהיה רק תוספת (כמו לוק-אלייק) - להפעיל Advantage+ Audience, ואז הקהל הוא הצעה ומטא מרחיבה.${age.min > 25 ? ` (הגיל המינימלי ${age.min} - עם Advantage+ הגיל הופך להצעה, והמינימום הקשיח יורד ל-25 לכל היותר.)` : ''}`,
         fix: { label: '✅ להפוך לתוספת (Advantage+ Audience)', action: 'set_adset_advantage_audience', campaignId: s.campaign_id, targetId: s.id, params: { enabled: true }, what: `Advantage+ Audience בסט "${s.name}" - הקהלים המותאמים הופכים להצעה` },
       });
-    } else if (customs.length) add('audience_and', { status: 'ok', text: `${customs.length} קהלים מותאמים - כהצעה בלבד (Advantage+ Audience פעיל).`, target });
-    else add('audience_and', { status: 'ok', text: 'אין קהל מותאם שמחייב.', target });
+    } else if (customs.length) add('audience_and', { status: 'ok', now: 'תוספת', text: `${customs.length} קהלים מותאמים - כהצעה בלבד (Advantage+ Audience פעיל).`, target });
+    else add('audience_and', { status: 'ok', now: 'אין קהל מחייב', text: 'אין קהל מותאם שמחייב.', target });
 
     const interests = (tg.flexible_spec || []).flatMap((x: any) => Object.values(x || {}).flat() as any[]).filter((x: any) => x?.name);
-    if (interests.length && !adv) add('interests_narrow', { status: 'warn', text: `תחומי עניין כתנאי חובה: ${interests.slice(0, 6).map((x: any) => x.name).join(', ')}. עם Advantage+ Audience הם הופכים להצעה.`, target, fix: { label: '✅ להפוך להצעה (Advantage+ Audience)', action: 'set_adset_advantage_audience', campaignId: s.campaign_id, targetId: s.id, params: { enabled: true }, what: `Advantage+ Audience בסט "${s.name}"` } });
+    if (interests.length && !adv) add('interests_narrow', { status: 'warn', now: `חובה: ${interests.length} תחומים`, text: `תחומי עניין כתנאי חובה: ${interests.slice(0, 6).map((x: any) => x.name).join(', ')}. עם Advantage+ Audience הם הופכים להצעה.`, target, fix: { label: '✅ להפוך להצעה (Advantage+ Audience)', action: 'set_adset_advantage_audience', campaignId: s.campaign_id, targetId: s.id, params: { enabled: true }, what: `Advantage+ Audience בסט "${s.name}"` } });
     else if (interests.length) add('interests_narrow', { status: 'ok', text: `תחומי עניין כהצעה בלבד (${interests.length}).`, target });
 
     const radii = [...(geo.cities || []), ...(geo.custom_locations || [])].map((x: any) => ({ name: x.name || x.address_string || 'נקודה', km: x.distance_unit === 'mile' ? n0(x.radius) * 1.609 : n0(x.radius) }));
     const small = radii.filter(r => r.km > 0 && r.km < 8);
-    if (small.length && !adv && radii.every(r => r.km < 8)) add('radius', { status: 'warn', text: `רדיוס קטן: ${small.map(r => `${r.name} ${Math.round(r.km)} ק"מ`).join(', ')}.`, target });
+    if (small.length && !adv && radii.every(r => r.km < 8)) add('radius', { status: 'warn', now: small.map(r => `${r.name} ${Math.round(r.km)} ק"מ`).join(', '), text: `רדיוס קטן: ${small.map(r => `${r.name} ${Math.round(r.km)} ק"מ`).join(', ')}.`, target });
     else if (radii.length) add('radius', { status: 'ok', text: radii.map(r => `${r.name}${r.km ? ` ${Math.round(r.km)} ק"מ` : ''}`).join(', '), target });
 
     const ex = tg.excluded_custom_audiences || [];
     if (ex.length) add('exclusions', { status: 'info', text: `מוחרגים: ${ex.map((a: any) => a.name || a.id).join(', ')}.`, target });
 
     // placements
-    if (tg.publisher_platforms?.includes('audience_network')) add('audience_network', { status: 'warn', text: 'הסט מוצג גם ב-Audience Network.', target, fix: { label: '✅ להסיר את Audience Network', action: 'remove_audience_network', campaignId: s.campaign_id, targetId: s.id, params: {}, what: `הסרת Audience Network מהסט "${s.name}"` } });
-    else if (!tg.publisher_platforms) add('audience_network', { status: 'info', text: 'מיקומים אוטומטיים (Advantage+ placements) - כוללים גם Audience Network. אם מגיעים לידים לא אמיתיים - להסיר.', target, fix: { label: '✅ להסיר את Audience Network', action: 'remove_audience_network', campaignId: s.campaign_id, targetId: s.id, params: {}, what: `הסרת Audience Network מהסט "${s.name}"` } });
-    else add('audience_network', { status: 'ok', text: `רק ${tg.publisher_platforms.join(', ')}.`, target });
+    if (tg.publisher_platforms?.includes('audience_network')) add('audience_network', { status: 'warn', now: 'דולק', text: 'הסט מוצג גם ב-Audience Network.', target, fix: { label: '✅ להסיר את Audience Network', action: 'remove_audience_network', campaignId: s.campaign_id, targetId: s.id, params: {}, what: `הסרת Audience Network מהסט "${s.name}"` } });
+    else if (!tg.publisher_platforms) add('audience_network', { status: 'info', now: 'אוטומטי (כולל)', text: 'מיקומים אוטומטיים (Advantage+ placements) - כוללים גם Audience Network. אם מגיעים לידים לא אמיתיים - להסיר.', target, fix: { label: '✅ להסיר את Audience Network', action: 'remove_audience_network', campaignId: s.campaign_id, targetId: s.id, params: {}, what: `הסרת Audience Network מהסט "${s.name}"` } });
+    else add('audience_network', { status: 'ok', now: 'כבוי', text: `רק ${tg.publisher_platforms.join(', ')}.`, target });
 
     // bidding / optimisation / learning
     if (['LOWEST_COST_WITH_BID_CAP', 'COST_CAP', 'LOWEST_COST_WITH_MIN_ROAS'].includes(s.bid_strategy) || n0(s.bid_amount) > 0)
-      add('bid_cap', { status: 'warn', text: `הגבלת מחיר: ${s.bid_strategy || ''}${s.bid_amount ? ` (${accMoney(s.bid_amount)})` : ''}. אם ההפצה תקועה - זה החשוד הראשון.`, target });
-    else add('bid_cap', { status: 'ok', text: 'בלי הגבלת מחיר (מחיר נמוך ביותר).', target });
+      add('bid_cap', { status: 'warn', now: 'יש הגבלה', text: `הגבלת מחיר: ${s.bid_strategy || ''}${s.bid_amount ? ` (${accMoney(s.bid_amount)})` : ''}. אם ההפצה תקועה - זה החשוד הראשון.`, target });
+    else add('bid_cap', { status: 'ok', now: 'אין הגבלה', text: 'בלי הגבלת מחיר (מחיר נמוך ביותר).', target });
     const camp = camps.find((c: any) => c.id === s.campaign_id);
     const leadCampaign = /LEAD/.test(camp?.objective || '') || s.destination_type === 'ON_AD';
     if (leadCampaign && s.optimization_goal && !['LEAD_GENERATION', 'QUALITY_LEAD', 'OFFSITE_CONVERSIONS', 'CONVERSATIONS', 'QUALITY_CALL'].includes(s.optimization_goal))
-      add('optimization_goal', { status: 'warn', text: `קמפיין לידים שמבצע אופטימיזציה ל-${s.optimization_goal} - מטא תחפש ${s.optimization_goal === 'LINK_CLICKS' ? 'לוחצים' : 'חשיפות'}, לא אנשים שמשאירים פרטים.`, target });
-    else if (s.optimization_goal) add('optimization_goal', { status: 'ok', text: `אופטימיזציה ל-${s.optimization_goal}.`, target });
+      add('optimization_goal', { status: 'warn', now: s.optimization_goal, text: `קמפיין לידים שמבצע אופטימיזציה ל-${s.optimization_goal} - מטא תחפש ${s.optimization_goal === 'LINK_CLICKS' ? 'לוחצים' : 'חשיפות'}, לא אנשים שמשאירים פרטים.`, target });
+    else if (s.optimization_goal) add('optimization_goal', { status: 'ok', now: 'לידים', text: `אופטימיזציה ל-${s.optimization_goal}.`, target });
     const ls = s.learning_stage_info?.status;
-    if (ls === 'FAIL') add('learning', { status: 'warn', text: 'למידה מוגבלת - מעט מדי תוצאות. בדרך כלל: להרחיב קהל, לאחד סטים או להגדיל תקציב.', target });
-    else if (ls === 'LEARNING') add('learning', { status: 'info', text: 'בשלב למידה - לא לשנות את הסט כמה ימים.', target });
-    else if (ls) add('learning', { status: 'ok', text: 'יצא משלב הלמידה.', target });
+    if (ls === 'FAIL') add('learning', { status: 'warn', now: 'למידה מוגבלת', text: 'למידה מוגבלת - מעט מדי תוצאות. בדרך כלל: להרחיב קהל, לאחד סטים או להגדיל תקציב.', target });
+    else if (ls === 'LEARNING') add('learning', { status: 'info', now: 'בלמידה', text: 'בשלב למידה - לא לשנות את הסט כמה ימים.', target });
+    else if (ls) add('learning', { status: 'ok', now: 'יצא מלמידה', text: 'יצא משלב הלמידה.', target });
     if (s.end_time) {
       const left = (new Date(s.end_time).getTime() - Date.now()) / 86400000;
       if (left < 3) add('end_dates', { status: left < 0 ? 'fail' : 'warn', text: left < 0 ? 'תאריך הסיום של הסט עבר.' : `נשארו ${Math.max(0, Math.floor(left))} ימים עד סיום הסט.`, target });
     }
     const f = freq.get(s.id);
-    if (f != null) add('frequency', { status: f > 4 ? 'warn' : 'ok', text: `תדירות ב-7 ימים: ${r2(f)}${f > 4 ? ' - הקהל ראה את המודעות הרבה; מודעות חדשות או קהל רחב יותר.' : ''}`, target });
+    if (f != null) add('frequency', { status: f > 4 ? 'warn' : 'ok', now: String(r2(f)), text: `תדירות ב-7 ימים: ${r2(f)}${f > 4 ? ' - הקהל ראה את המודעות הרבה; מודעות חדשות או קהל רחב יותר.' : ''}`, target });
     if (s.issues_info?.length) add('campaign_state', { status: 'fail', text: `בסט "${s.name}": ${s.issues_info.map((i: any) => i.error_message || i.error_summary).join(' · ')}`, target });
   }
   if (!runningSets.length && camps.length) add('audience_and', { status: 'skip', text: 'אין סטים פעילים לבדיקה.' });
@@ -467,7 +467,7 @@ export async function runHealthCheck(): Promise<any> {
     const target = { type: 'adset' as const, id: s.id, name: `${s.name} (${campName(s.campaign_id)})` };
     if (!sizes[i]?.ok || !d) { add('audience_size', { status: 'info', text: `מטא לא החזירה הערכה (${sizes[i] ? metaErr(sizes[i]!.data) : 'שגיאה'}).`, target }); return; }
     const lo = n0(d.estimate_mau_lower_bound), hi = n0(d.estimate_mau_upper_bound);
-    add('audience_size', { status: hi && hi < 10000 ? 'fail' : hi && hi < 50000 ? 'warn' : 'ok', text: `${lo.toLocaleString('he-IL')}-${hi.toLocaleString('he-IL')} אנשים בחודש.${hi && hi < 50000 ? ' קהל קטן - להרחיב רדיוס / להפעיל Advantage+ Audience / להוריד תנאים.' : ''}`, target });
+    add('audience_size', { status: hi && hi < 10000 ? 'fail' : hi && hi < 50000 ? 'warn' : 'ok', now: `${Math.round(lo / 1000)}K-${Math.round(hi / 1000)}K`, text: `${lo.toLocaleString('he-IL')}-${hi.toLocaleString('he-IL')} אנשים בחודש.${hi && hi < 50000 ? ' קהל קטן - להרחיב רדיוס / להפעיל Advantage+ Audience / להוריד תנאים.' : ''}`, target });
   });
   if (audiences?.ok) {
     for (const a of Object.values(audiences.data || {}) as any[]) {
@@ -483,22 +483,22 @@ export async function runHealthCheck(): Promise<any> {
     const own = adsAll.filter((a: any) => a.adset_id === s.id);
     const active = own.filter((a: any) => ACTIVE_STATES.includes(a.effective_status));
     const target = { type: 'adset' as const, id: s.id, name: `${s.name} (${campName(s.campaign_id)})` };
-    if (!active.length) add('adset_active_ads', { status: 'fail', text: 'אין בסט אף מודעה פעילה.', target });
-    else add('adset_active_ads', { status: active.length === 1 ? 'info' : 'ok', text: `${active.length} מודעות פעילות${active.length === 1 ? ' - מודעה אחת נשחקת מהר, כדאי עוד 2-3' : ''}.`, target });
+    if (!active.length) add('adset_active_ads', { status: 'fail', now: '0', text: 'אין בסט אף מודעה פעילה.', target });
+    else add('adset_active_ads', { status: active.length === 1 ? 'info' : 'ok', now: String(active.length), text: `${active.length} מודעות פעילות${active.length === 1 ? ' - מודעה אחת נשחקת מהר, כדאי עוד 2-3' : ''}.`, target });
   }
   for (const a of adsAll) {
     const target = { type: 'ad' as const, id: a.id, name: `${a.name} (${campName(a.campaign_id)})` };
     if (a.effective_status === 'DISAPPROVED' || a.effective_status === 'WITH_ISSUES' || a.issues_info?.length) {
       const fb = a.ad_review_feedback?.global ? Object.entries(a.ad_review_feedback.global).map(([k, v]) => `${k}: ${v}`).join(' · ') : '';
-      add('ads_rejected', { status: 'fail', text: `${a.effective_status === 'DISAPPROVED' ? 'נדחתה' : 'יש בעיה'}${fb ? ` - ${fb}` : ''}${a.issues_info?.length ? ` - ${a.issues_info.map((i: any) => i.error_message || i.error_summary).join(' · ')}` : ''}`.slice(0, 400), target });
+      add('ads_rejected', { status: 'fail', now: a.effective_status === 'DISAPPROVED' ? 'נדחתה' : 'בעיה', text: `${a.effective_status === 'DISAPPROVED' ? 'נדחתה' : 'יש בעיה'}${fb ? ` - ${fb}` : ''}${a.issues_info?.length ? ` - ${a.issues_info.map((i: any) => i.error_message || i.error_summary).join(' · ')}` : ''}`.slice(0, 400), target });
     }
     if (a.effective_status === 'PENDING_REVIEW' || a.effective_status === 'IN_PROCESS') {
       const hrs = (Date.now() - new Date(a.updated_time || a.created_time).getTime()) / 3600000;
-      add('ads_pending', { status: hrs > 24 ? 'warn' : 'info', text: `בבדיקה של מטא ${Math.round(hrs)} שעות.`, target });
+      add('ads_pending', { status: hrs > 24 ? 'warn' : 'info', now: `${Math.round(hrs)} שעות`, text: `בבדיקה של מטא ${Math.round(hrs)} שעות.`, target });
     }
   }
-  if (!res.has('ads_rejected')) add('ads_rejected', { status: 'ok', text: 'אין מודעות שנדחו.' });
-  if (!res.has('ads_pending')) add('ads_pending', { status: 'ok', text: 'אין מודעות בבדיקה.' });
+  if (!res.has('ads_rejected')) add('ads_rejected', { status: 'ok', now: 'אין', text: 'אין מודעות שנדחו.' });
+  if (!res.has('ads_pending')) add('ads_pending', { status: 'ok', now: 'אין', text: 'אין מודעות בבדיקה.' });
 
   // ---- lead forms ----
   const formIds = new Set<string>();
@@ -517,15 +517,15 @@ export async function runHealthCheck(): Promise<any> {
       if (!r.ok) { ['form_verification', 'form_status'].forEach(id => add(id, { status: 'info', text: `לא הצלחתי לקרוא את הטופס ${fid} (${r.error}) - לבדוק ידנית במנהל המודעות. משמש את: ${usedBy}` })); continue; }
       const f = r.data;
       const target = { type: 'form' as const, id: fid, name: f.name || fid };
-      add('form_status', { status: f.status && f.status !== 'ACTIVE' ? 'fail' : 'ok', text: `"${f.name}": ${f.status || 'פעיל'} · משמש את: ${usedBy}`, target });
+      add('form_status', { status: f.status && f.status !== 'ACTIVE' ? 'fail' : 'ok', now: f.status && f.status !== 'ACTIVE' ? f.status : 'פעיל', text: `"${f.name}": ${f.status || 'פעיל'} · משמש את: ${usedBy}`, target });
       const ver = verificationIn(f);
-      if (ver.length) add('form_verification', { status: 'fail', text: `בטופס "${f.name}" מופעל אימות טלפון (${ver.slice(0, 2).join(' · ')}). זה מוריד את הלידים כמעט לאפס - לשכפל את הטופס בלי אימות SMS ולהחליף במודעות (טופס קיים לא ניתן לעריכה במטא).`, target });
-      else if (f.is_optimized_for_quality) add('form_verification', { status: 'warn', text: `"${f.name}" הוא טופס "כוונה גבוהה" - ושם מטא מאפשרת אימות SMS. מטא לא מחזירה דרך ה-API אם האימות דולק, אז אי אפשר לאשר מכאן שהוא כבוי: לפתוח את הטופס במנהל המודעות ולוודא. גם "אחוז ההמרה" למעלה יקפוץ אם הוא חוסם.`, target });
-      else add('form_verification', { status: 'ok', text: `"${f.name}" - טופס רגיל (כמות גבוהה), בלי אימות SMS.`, target });
-      add('form_higher_intent', { status: f.is_optimized_for_quality ? 'warn' : 'ok', text: f.is_optimized_for_quality ? `"${f.name}": כוונה גבוהה - מסך אישור נוסף לפני שליחה. פחות לידים, יותר איכותיים. אם הכמות חשובה יותר - טופס "כמות גבוהה".` : `"${f.name}": כמות גבוהה (בלי מסך אישור).`, target });
+      if (ver.length) add('form_verification', { status: 'fail', now: 'דולק', text: `בטופס "${f.name}" מופעל אימות טלפון (${ver.slice(0, 2).join(' · ')}). זה מוריד את הלידים כמעט לאפס - לשכפל את הטופס בלי אימות SMS ולהחליף במודעות (טופס קיים לא ניתן לעריכה במטא).`, target });
+      else if (f.is_optimized_for_quality) add('form_verification', { status: 'warn', now: 'לא ידוע (טופס כוונה גבוהה)', text: `"${f.name}" הוא טופס "כוונה גבוהה" - ושם מטא מאפשרת אימות SMS. מטא לא מחזירה דרך ה-API אם האימות דולק, אז אי אפשר לאשר מכאן שהוא כבוי: לפתוח את הטופס במנהל המודעות ולוודא. גם "אחוז ההמרה" למעלה יקפוץ אם הוא חוסם.`, target });
+      else add('form_verification', { status: 'ok', now: 'כבוי', text: `"${f.name}" - טופס רגיל (כמות גבוהה), בלי אימות SMS.`, target });
+      add('form_higher_intent', { status: f.is_optimized_for_quality ? 'warn' : 'ok', now: f.is_optimized_for_quality ? 'כוונה גבוהה' : 'כמות גבוהה', text: f.is_optimized_for_quality ? `"${f.name}": כוונה גבוהה - מסך אישור נוסף לפני שליחה. פחות לידים, יותר איכותיים. אם הכמות חשובה יותר - טופס "כמות גבוהה".` : `"${f.name}": כמות גבוהה (בלי מסך אישור).`, target });
       const qs: any[] = f.questions || [];
       const typed = qs.filter(q => !PREFILL.includes(String(q.type || '').toUpperCase()));
-      add('form_questions', { status: qs.length > 6 || typed.length > 2 ? 'warn' : 'ok', text: `"${f.name}": ${qs.length} שאלות, ${typed.length} שהלקוח מקליד/בוחר בעצמו${typed.length ? ` (${typed.slice(0, 4).map(q => q.label || q.key || q.type).join(', ')})` : ''}.`, target });
+      add('form_questions', { status: qs.length > 6 || typed.length > 2 ? 'warn' : 'ok', now: `${qs.length} שאלות, ${typed.length} פתוחות`, text: `"${f.name}": ${qs.length} שאלות, ${typed.length} שהלקוח מקליד/בוחר בעצמו${typed.length ? ` (${typed.slice(0, 4).map(q => q.label || q.key || q.type).join(', ')})` : ''}.`, target });
     }
   }
 
@@ -537,7 +537,7 @@ export async function runHealthCheck(): Promise<any> {
     else {
       const apps = (sub.data?.data || []) as any[];
       const lead = apps.filter(a => (a.subscribed_fields || []).includes('leadgen'));
-      add('leadgen_webhook', { status: lead.length ? 'ok' : formIds.size ? 'fail' : 'warn', text: lead.length ? `מחובר: ${lead.map(a => a.name || a.id).join(', ')}.` : `אף אפליקציה לא רשומה ל-leadgen של הדף${apps.length ? ` (רשומות: ${apps.map(a => a.name || a.id).join(', ')})` : ''} - לידים מהטופס לא יגיעו אוטומטית ל-CRM.`, target: { type: 'page', id: page.pageId, name: 'הדף העסקי' } });
+      add('leadgen_webhook', { status: lead.length ? 'ok' : formIds.size ? 'fail' : 'warn', now: lead.length ? 'מחובר' : 'לא מחובר', text: lead.length ? `מחובר: ${lead.map(a => a.name || a.id).join(', ')}.` : `אף אפליקציה לא רשומה ל-leadgen של הדף${apps.length ? ` (רשומות: ${apps.map(a => a.name || a.id).join(', ')})` : ''} - לידים מהטופס לא יגיעו אוטומטית ל-CRM.`, target: { type: 'page', id: page.pageId, name: 'הדף העסקי' } });
     }
   }
   const pixelIds = [...new Set(runningSets.map((s: any) => s.promoted_object?.pixel_id).filter(Boolean))] as string[];
@@ -546,7 +546,7 @@ export async function runHealthCheck(): Promise<any> {
     const px = await gget(pid, token, { fields: 'name,last_fired_time,is_unavailable' });
     const last = px.data?.last_fired_time ? new Date(px.data.last_fired_time) : null;
     const hrs = last ? (Date.now() - last.getTime()) / 3600000 : null;
-    add('pixel', { status: !px.ok ? 'info' : hrs == null || hrs > 48 ? 'fail' : hrs > 24 ? 'warn' : 'ok', text: !px.ok ? `לא הצלחתי לקרוא את הפיקסל ${pid}.` : `${px.data.name || pid}: ${last ? `אירוע אחרון לפני ${Math.round(hrs!)} שעות` : 'לא שלח אירועים'}.`, target: { type: 'account', id: pid, name: px.data?.name || pid } });
+    add('pixel', { status: !px.ok ? 'info' : hrs == null || hrs > 48 ? 'fail' : hrs > 24 ? 'warn' : 'ok', now: hrs == null ? 'אין אירועים' : `לפני ${Math.round(hrs)} שעות`, text: !px.ok ? `לא הצלחתי לקרוא את הפיקסל ${pid}.` : `${px.data.name || pid}: ${last ? `אירוע אחרון לפני ${Math.round(hrs!)} שעות` : 'לא שלח אירועים'}.`, target: { type: 'account', id: pid, name: px.data?.name || pid } });
   }
 
   return finish(res, { at, targets, numbers, account: { id: accountId, name: acc.name, currency } });
