@@ -19,6 +19,7 @@ import { registerOrganicRoutes, registerOrganicPublicRoutes } from './server/org
 import { registerImportRoutes } from './server/importOld.js';
 import { registerSwitcherRoutes } from './server/switcher.js';
 import { registerAnalystCron, registerAnalystRoutes } from './server/analyst.js';
+import { registerHealthCron, registerHealthRoutes } from './server/healthCheck.js';
 import { registerCopywriterRoutes } from './server/copywriter.js';
 import { registerCreativeRoutes } from './server/creativeAgent.js';
 import { registerVideoStudioRoutes } from './server/videoStudio.js';
@@ -56,6 +57,8 @@ export async function createApp({ serveFrontend }: { serveFrontend: boolean }) {
   registerOrganicPublicRoutes(app);
   // the analyst's daily run (Vercel cron)
   registerAnalystCron(app);
+  // 🩺 the daily self-test of the campaigns (Vercel cron)
+  registerHealthCron(app);
   // 🎬 the owner approves a film from a signed link (no login)
   registerVideoReviewPublicRoutes(app);
 
@@ -87,6 +90,7 @@ export async function createApp({ serveFrontend }: { serveFrontend: boolean }) {
   registerAdEditRoutes(app);
   // 🧠 the analyst: the whole account, every day - numbers, alerts, notes, recommendations for the agents
   registerAnalystRoutes(app);
+  registerHealthRoutes(app);
   // ✍️ the copywriter agent: new texts from an analyst recommendation → approval → new paused ads / swapped in
   registerCopywriterRoutes(app);
   // 🎨 the creative agent: picture concepts → AI pictures in the right sizes → new paused ads

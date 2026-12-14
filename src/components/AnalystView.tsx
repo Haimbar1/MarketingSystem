@@ -14,6 +14,7 @@ import CreativePanel from './CreativePanel';
 import PlannerPanel from './PlannerPanel';
 import ManualChangePanel, { RISK_HE } from './ManualChangePanel';
 import AnalystChat from './AnalystChat';
+import HealthCheckPanel, { useHealthCount } from './HealthCheckPanel';
 import MediaPerformance, { useMediaPerf, VideoWatch, fbVideoLink } from './MediaPerformance';
 
 const AGENTS: Record<string, { label: string; cls: string }> = {
@@ -152,14 +153,14 @@ function AdCard({ a, cur, perf }: { a: any; cur: string; perf?: Map<string, any>
   );
 }
 
-export default function AnalystView({ onBack, onOpenCampaign, onOpenDraft, initialTab, focusCampaign, allCampaigns, openVideo }: { onBack: () => void; onOpenCampaign: (c: { id: string; name: string }) => void; onOpenDraft?: (id: number) => void; initialTab?: 'status' | 'recs' | 'weeks' | 'changes' | 'manual' | 'details' | 'campaign' | 'media'; focusCampaign?: { id: string; name: string } | null; allCampaigns?: { id: string; name: string; status: string }[]; openVideo?: { jobId: number; videoId: string } | null }) {
+export default function AnalystView({ onBack, onOpenCampaign, onOpenDraft, initialTab, focusCampaign, allCampaigns, openVideo }: { onBack: () => void; onOpenCampaign: (c: { id: string; name: string }) => void; onOpenDraft?: (id: number) => void; initialTab?: 'status' | 'health' | 'recs' | 'weeks' | 'changes' | 'manual' | 'details' | 'campaign' | 'media'; focusCampaign?: { id: string; name: string } | null; allCampaigns?: { id: string; name: string; status: string }[]; openVideo?: { jobId: number; videoId: string } | null }) {
   const [rep, setRep] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [openCamp, setOpenCamp] = useState<Record<string, boolean>>({});
   const [showDone, setShowDone] = useState(false);
-  const [tab, setTab] = useState<'status' | 'recs' | 'weeks' | 'changes' | 'manual' | 'details' | 'campaign' | 'media'>(initialTab || 'status');
+  const [tab, setTab] = useState<'status' | 'health' | 'recs' | 'weeks' | 'changes' | 'manual' | 'details' | 'campaign' | 'media'>(initialTab || 'status');
   const [focus, setFocus] = useState<{ id: string; name: string } | null>(focusCampaign || null);
   const [failCount, setFailCount] = useState(0);
   const [recFilter, setRecFilter] = useState<'all' | 'impact' | 'safe' | 'direct'>('all');
@@ -172,6 +173,8 @@ export default function AnalystView({ onBack, onOpenCampaign, onOpenDraft, initi
   const mediaPerf = useMediaPerf(rep?.day, focus?.id, !!rep?.report && (tab === 'media' || tab === 'details'));
   const [pending, setPending] = useState<any>(null);
   const [chatOpen, setChatOpen] = useState(false);
+  const healthFails0 = useHealthCount();
+  const [healthFails, setHealthFails] = useState<number | null>(null);
 
   // the analysis runs in short steps (summary, then each campaign's suggestions), one request each, so none
   // passes Vercel's 60s; the last finished analysis stays on screen until the new one is done
@@ -283,16 +286,17 @@ export default function AnalystView({ onBack, onOpenCampaign, onOpenDraft, initi
             {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <RefreshCw className="w-4 h-4" />} נתח עכשיו
           </button>
         </div>
-        {(rep?.report || focus) && (
+        {(
           <div className="flex gap-1.5 flex-wrap sm:flex-nowrap">
-            {rep?.report && <Tab id="status" n={1} label="מצב" />}
-            {rep?.report && <Tab id="recs" n={2} label="הצעות" count={openRecs.length} />}
-            {rep?.report && <Tab id="weeks" n={3} label="📈 שבועות" />}
-            <Tab id="changes" n={4} label="שינויים" count={failCount} />
-            {focus && <Tab id="campaign" n={5} label="סטים ומודעות" />}
-            {rep?.report && <Tab id="media" n={focus ? 6 : 5} label="🖼️ מדיה" />}
-            {rep?.report && <Tab id="manual" n={focus ? 7 : 6} label="ידני" />}
-            {rep?.report && <Tab id="details" n={focus ? 8 : 7} label="פרטים" />}
+            {(() => {
+              // numbered in the order shown
+              const tabs: [boolean, typeof tab, string, number?][] = [
+                [!!rep?.report, 'status', 'מצב'], [true, 'health', '🩺 תקינות', healthFails ?? healthFails0], [!!rep?.report, 'recs', 'הצעות', openRecs.length],
+                [!!rep?.report, 'weeks', '📈 שבועות'], [true, 'changes', 'שינויים', failCount], [!!focus, 'campaign', 'סטים ומודעות'],
+                [!!rep?.report, 'media', '🖼️ מדיה'], [!!rep?.report, 'manual', 'ידני'], [!!rep?.report, 'details', 'פרטים'],
+              ];
+              return tabs.filter(x => x[0]).map((x, i) => <Tab key={x[1]} id={x[1]} n={i + 1} label={x[2]} count={x[3]} />);
+            })()}
           </div>
         )}
       </div>
@@ -331,7 +335,7 @@ export default function AnalystView({ onBack, onOpenCampaign, onOpenDraft, initi
         {loading && <p className="text-sm text-gray-500 flex items-center gap-2"><Loader2 className="w-4 h-4 animate-spin" /> טוען…</p>}
         {busy && <p className="text-sm text-gray-600 bg-gray-50 rounded-lg p-3 flex items-center gap-2"><Loader2 className="w-4 h-4 animate-spin" /> {busy}</p>}
         {error && <p className="text-sm text-red-700 bg-red-50 rounded-lg p-3">{error}</p>}
-        {!loading && !rep && !busy && tab !== 'campaign' && tab !== 'changes' && <p className="text-sm text-gray-600">עדיין אין ניתוח. לוחצים "נתח עכשיו" (לוקח כדקה), ומחר בבוקר הוא כבר יחכה כאן.</p>}
+        {!loading && !rep && !busy && tab !== 'campaign' && tab !== 'changes' && tab !== 'health' && <p className="text-sm text-gray-600">עדיין אין ניתוח. לוחצים "נתח עכשיו" (לוקח כדקה), ומחר בבוקר הוא כבר יחכה כאן.</p>}
 
         {/* ---------- 1. status ---------- */}
         {rep?.report && tab === 'status' && (
@@ -408,6 +412,7 @@ export default function AnalystView({ onBack, onOpenCampaign, onOpenDraft, initi
             onChanged={() => fetch('/api/activity?days=30').then(r => r.json()).then(a => setFailCount(a?.failures?.length || 0)).catch(() => {})}
           />
         )}
+        {tab === 'health' && <HealthCheckPanel onFailCount={setHealthFails} />}
         {tab === 'changes' && <ActivityPanel campaignId={focus?.id} currency={cur} campaignName={campName} />}
         {tab === 'campaign' && focus && <CampaignOptimizer key={focus.id} campaign={focus} embedded onBack={() => setTab('status')} onOpenAnalyst={t => setTab(t)} />}
 

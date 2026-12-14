@@ -85,7 +85,7 @@ export async function readEdge(path: string, token: string, fields: string[], ex
 }
 
 // One object (the account itself), same field retry.
-async function readNode(path: string, token: string, fields: string[]): Promise<{ ok: boolean; data: any; error?: string; droppedFields?: string[] }> {
+export async function readNode(path: string, token: string, fields: string[]): Promise<{ ok: boolean; data: any; error?: string; droppedFields?: string[] }> {
   let use = [...fields];
   const dropped: string[] = [];
   for (let attempt = 0; attempt < 6; attempt++) {

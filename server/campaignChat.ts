@@ -21,6 +21,7 @@
 // reply (`prompt.kind = 'show'`).
 import express from 'express';
 import { collectDaily } from './analyst.js';
+import { latestHealth, runAndStore, healthText } from './healthCheck.js';
 import jwt from 'jsonwebtoken';
 import { db, ensureTables } from './db.js';
 import { aiJson } from './ai.js';
@@ -380,9 +381,8 @@ const BOT_PREFIX_RE = /^\s*(?:בוט|🤖)[\s:,-]/;
 const menuRows = (): ListRow[] => [
   STATUS_ROW,
   { id: 'mk_q_recent', title: '🕐 היום / אתמול / יומיים', description: 'כל הקמפיינים: מה קרה ביום-יומיים האחרונים' },
-  { id: 'mk_q_all_7', title: '📊 7 ימים אחרונים', description: 'כל הקמפיינים: הוצאה, לידים, תורים, רכישות' },
-  { id: 'mk_q_all_30', title: '📊 30 ימים אחרונים', description: 'כל הקמפיינים: הוצאה, לידים, תורים, רכישות' },
-  { id: 'mk_q_all_60', title: '📊 60 ימים אחרונים', description: 'כל הקמפיינים: הוצאה, לידים, תורים, רכישות' },
+  { id: 'mk_q_health', title: '🩺 בדיקת תקינות', description: 'תקלות בקמפיין: טופס, קהל, הפצה, לידים שלא הגיעו' },
+  { id: 'mk_q_long', title: '📊 7 / 30 / 60 ימים', description: 'כל הקמפיינים: הוצאה, לידים, תורים, רכישות' },
   { id: 'mk_q_cost', title: '💰 עלות לליד/תור/רוכש', description: 'יומיים / 7 / 30 / 60 ימים זה מול זה' },
   { id: 'mk_q_camps', title: '📣 לפי קמפיין', description: 'לבחור קמפיין ולראות את הנתונים שלו' },
   { id: 'mk_q_new', title: '✨ קמפיין חדש', description: 'לבנות קמפיין בשיחה עם נועם' },
@@ -453,6 +453,8 @@ async function crmNumbers(campaign: { id: string; name: string } | null, days: n
   let got = opts.force ? null : await cached(campaign).catch(() => null);
   // a cache made before a period was added (e.g. "today") lacks it - read live
   if (got && !days.every(d => got!.n.some(x => x.days === d))) got = null;
+  // "today" / "the last two days" change all day - the morning cache (05:30) is read live after 30 minutes
+  if (got && days.some(d => d === 1 || d === 2) && Date.now() - new Date(got.at).getTime() > 30 * 60000) got = null;
   if (!got) { await opts.wait?.(); got = await refresh(campaign).catch(() => null); }
   if (!got) return null;
   return Object.assign(got.n.filter(x => days.includes(x.days)), { at: got.at });
@@ -501,6 +503,8 @@ async function statusText(opts: { force?: boolean; wait?: () => Promise<unknown>
     crmNumbers(null, [7], { force: opts.force, wait }).catch(() => null),
   ]);
   const lines = [`📈 *מצב הקמפיינים · 7 ימים אחרונים*`];
+  const h = await latestHealth(24).catch(() => null);
+  if (h?.summary) lines.push('', h.summary.fail ? `🔴 *בדיקת תקינות: ${h.summary.fail} תקלות* - "🩺 בדיקת תקינות" בתפריט` : h.summary.warn ? `🟡 בדיקת תקינות: תקין, ${h.summary.warn} דברים לבדוק` : '🟢 בדיקת תקינות: הכל תקין');
   if (!running.length) lines.push('', 'אין כרגע קמפיין שרץ.');
   running.forEach((c: any, i: number) => {
     const n = each[i]?.[0];
@@ -534,7 +538,17 @@ async function answerQuestion(idIn: string, send: (m: OutMsg[], prompt?: any) =>
   const opts = { force, wait: () => viaBotApp(phone, [{ text: '⏳ אוסף את הנתונים מה-CRM... רגע' }]) };
   if ((m = /^mk_q_all_(1|2|y|7|30|60)$/.exec(id))) return send([withMenu(statsText('כל הקמפיינים', await crmNumbers(null, [codeDays(m[1])], opts)), refreshId)]);
   if (id === 'mk_q_recent') return send([{ text: '🕐 על איזה יום?', buttons: [{ id: 'mk_q_all_1', title: 'היום' }, { id: 'mk_q_all_y', title: 'אתמול' }, { id: 'mk_q_all_2', title: 'יומיים (אתמול+היום)' }] }]);
+  if (id === 'mk_q_long') return send([{ text: '📊 על איזו תקופה?', buttons: [{ id: 'mk_q_all_7', title: '7 ימים' }, { id: 'mk_q_all_30', title: '30 ימים' }, { id: 'mk_q_all_60', title: '60 ימים' }] }]);
   if (id === 'mk_q_status') return send([withMenu(await statusText(opts), refreshId)]);
+  // 🩺 the daily self-test (server/healthCheck.ts): today's run, else one now (~20s); "🔄" = a new run
+  if (id === 'mk_q_health') {
+    let h = force ? null : await latestHealth(6).catch(() => null);
+    if (!h) { await viaBotApp(phone, [{ text: '⏳ בודק את הקמפיינים (טופס, קהל, הפצה, לידים)... עד חצי דקה' }]); h = await runAndStore('whatsapp').catch(() => null); }
+    if (!h) return send([withMenu('לא הצלחתי להריץ את הבדיקה כרגע. נסו שוב בעוד דקה.')]);
+    const t = new Date(h.createdAt || h.at).toLocaleTimeString('he-IL', { timeZone: 'Asia/Jerusalem', hour: '2-digit', minute: '2-digit' });
+    return send([withMenu(`${healthText(h)}
+_נבדק ב-${t}_`, refreshId)]);
+  }
   if (id === 'mk_q_cost') return send([withMenu(costsText('כל הקמפיינים', await crmNumbers(null, [2, 7, 30, 60], opts)), refreshId)]);
   if (id === 'mk_q_camps') {
     const b = await listBases();
@@ -649,6 +663,7 @@ async function ownerMessage(input: { phone: string; text: string; buttonId?: str
 
   // the conversation before building
   // "what's the state?" - in any conversation (the open one stays where it was)
+  if (/תקינות|תקלות|יש תקלה|בדיקה יומית|בדיקת מערכת/.test(text)) { await answerQuestion('mk_q_health', send, phone); return { handled: true }; }
   if (/מה המצב|מצב ה?קמפיינ|איך הולך|איך הקמפיינ/.test(text)) { await answerQuestion('mk_q_status', send, phone); return { handled: true }; }
   const open = await openWaBrief(phone);
   const startNew = fresh(th.prompt) && th.prompt.kind === 'newbrief';
