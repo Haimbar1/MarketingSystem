@@ -8,6 +8,8 @@ allowed. If the session has to start on a `claude/...` branch, merge it into `ma
 in the same step as the branch push, so no change is ever left unmerged. Don't open a pull request
 unless asked.
 
+**Repeated by Haim on 2026-12-14:** "always push, I'm not afraid of the loads" — every finished change goes to `main` and production in the same turn, with no question first. Asking him for approval to push is itself what he doesn't want.
+
 Read automatically by Claude Code. See `SETUP.md` for running / deploying.
 
 ## What this system is
