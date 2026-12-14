@@ -379,10 +379,11 @@ const BOT_PREFIX_RE = /^\s*(?:בוט|🤖)[\s:,-]/;
 
 const menuRows = (): ListRow[] => [
   STATUS_ROW,
+  { id: 'mk_q_recent', title: '🕐 היום / אתמול / יומיים', description: 'כל הקמפיינים: מה קרה ביום-יומיים האחרונים' },
   { id: 'mk_q_all_7', title: '📊 7 ימים אחרונים', description: 'כל הקמפיינים: הוצאה, לידים, תורים, רכישות' },
   { id: 'mk_q_all_30', title: '📊 30 ימים אחרונים', description: 'כל הקמפיינים: הוצאה, לידים, תורים, רכישות' },
   { id: 'mk_q_all_60', title: '📊 60 ימים אחרונים', description: 'כל הקמפיינים: הוצאה, לידים, תורים, רכישות' },
-  { id: 'mk_q_cost', title: '💰 עלות לליד/תור/רוכש', description: '7 / 30 / 60 ימים זה מול זה' },
+  { id: 'mk_q_cost', title: '💰 עלות לליד/תור/רוכש', description: 'יומיים / 7 / 30 / 60 ימים זה מול זה' },
   { id: 'mk_q_camps', title: '📣 לפי קמפיין', description: 'לבחור קמפיין ולראות את הנתונים שלו' },
   { id: 'mk_q_new', title: '✨ קמפיין חדש', description: 'לבנות קמפיין בשיחה עם נועם' },
   { id: 'mk_q_saved', title: '📂 טיוטות ומושהים', description: 'מה מחכה לאישור או להפעלה' },
@@ -396,7 +397,17 @@ const nf = (n: number) => Math.round(n).toLocaleString('he-IL');
 const ilsF = (n: number | null | undefined) => (n == null || !isFinite(n) ? '—' : `₪${nf(n)}`);
 const perF = (spend: number | null | undefined, n: number) => (spend != null && n > 0 ? ilsF(spend / n) : '—');
 const dm = (d: string) => `${d.slice(8, 10)}.${d.slice(5, 7)}`;
-const periodOf = (days: number) => { const until = israelToday(); return { key: `d${days}`, since: shiftDay(until, -(days - 1)), until }; };
+// days: 1 = today (so far), 2 = yesterday + today, YESTERDAY = yesterday alone, else the last N days (Haim,
+// 2026-12-14 - "campaign questions should also have answers for the last day or two")
+const YESTERDAY = -1;
+const periodOf = (days: number) => {
+  const today = israelToday();
+  if (days === YESTERDAY) { const y = shiftDay(today, -1); return { key: 'y1', since: y, until: y, days }; }
+  return { key: `d${days}`, since: shiftDay(today, -(days - 1)), until: today, days };
+};
+const periodTitle = (days: number) =>
+  days === 1 ? 'היום (עד עכשיו)' : days === YESTERDAY ? 'אתמול' : days === 2 ? 'יומיים אחרונים (אתמול והיום)' : `${days} ימים אחרונים`;
+const periodShort = (days: number) => (days === 1 ? 'היום' : days === YESTERDAY ? 'אתמול' : days === 2 ? 'יומיים' : `${days} ימים`);
 
 // One CRM call for 7 / 30 / 60 days at once (campaign = null → every campaign's bottom line). It can take a
 // while (the CRM reads each period's spend from Meta) - Haim, 2026-11-21: "maybe it times out; prepare the
@@ -404,7 +415,7 @@ const periodOf = (days: number) => { const until = israelToday(); return { key: 
 // `/api/cron/warm-stats`, and after every live read), "🔄 לרענן עכשיו" reads live (up to 45s).
 type Num = { key: string; since: string; until: string; days: number; spend: number | null; leads: number; booked: number; buyers: number; revenue: number; fbLeads?: number; accountSpend: number | null };
 type Nums = Num[] & { at?: string };
-const ALL_DAYS = [7, 30, 60];
+const ALL_DAYS = [1, YESTERDAY, 2, 7, 30, 60];
 async function crmLive(campaign: { id: string; name: string } | null): Promise<Num[] | null> {
   const periods = ALL_DAYS.map(periodOf);
   // the CRM requires a campaign id + name (its own row); for "all campaigns" only its bottom line (`total`) is read,
@@ -414,7 +425,7 @@ async function crmLive(campaign: { id: string; name: string } | null): Promise<N
   return periods.map(p => {
     const x: any = r.periods.find((y: any) => y.key === p.key) || {};
     const t = campaign ? { spendIls: x.spendIls, leads: x.leads || 0, booked: x.booked || 0, buyers: x.buyers || 0, revenue: x.revenue || 0, fbLeads: x.fbLeads } : (x.total || {});
-    return { ...p, days: Number(p.key.slice(1)), spend: t.spendIls ?? null, leads: Number(t.leads) || 0, booked: Number(t.booked) || 0, buyers: Number(t.buyers) || 0, revenue: Number(t.revenue) || 0, fbLeads: t.fbLeads, accountSpend: x.total?.spendIls ?? null };
+    return { ...p, spend: t.spendIls ?? null, leads: Number(t.leads) || 0, booked: Number(t.booked) || 0, buyers: Number(t.buyers) || 0, revenue: Number(t.revenue) || 0, fbLeads: t.fbLeads, accountSpend: x.total?.spendIls ?? null };
   });
 }
 const cacheKey = (campaign: { id: string } | null) => `crm:${campaign?.id || 'all'}`;
@@ -440,6 +451,8 @@ async function refresh(campaign: { id: string; name: string } | null): Promise<{
 // the asked days of a campaign / all campaigns: from the cache unless `force`; `wait` says "⏳" before a live read
 async function crmNumbers(campaign: { id: string; name: string } | null, days: number[], opts: { force?: boolean; wait?: () => Promise<unknown> } = {}): Promise<Nums | null> {
   let got = opts.force ? null : await cached(campaign).catch(() => null);
+  // a cache made before a period was added (e.g. "today") lacks it - read live
+  if (got && !days.every(d => got!.n.some(x => x.days === d))) got = null;
   if (!got) { await opts.wait?.(); got = await refresh(campaign).catch(() => null); }
   if (!got) return null;
   return Object.assign(got.n.filter(x => days.includes(x.days)), { at: got.at });
@@ -450,9 +463,9 @@ function statsText(title: string, n: Nums | null): string {
   if (!n) return 'לא הצלחתי לקרוא כרגע את הנתונים מה-CRM. נסו שוב בעוד דקה.';
   const p = n[0];
   const roas = p.spend ? p.revenue / p.spend : null;
-  const ripe = p.days <= 7 ? ' (מוקדם לדעת - הלידים עוד לא הספיקו לקנות)' : p.days <= 30 ? ' (עוד מבשיל - רכישות עוד מגיעות)' : '';
+  const ripe = p.days <= 2 ? ' (מוקדם מאוד - קניות מגיעות בדרך כלל אחרי שבוע-שבועיים)' : p.days <= 7 ? ' (מוקדם לדעת - הלידים עוד לא הספיקו לקנות)' : p.days <= 30 ? ' (עוד מבשיל - רכישות עוד מגיעות)' : '';
   return [
-    `📊 *${title} · ${p.days} ימים אחרונים* (${dm(p.since)}–${dm(p.until)})`,
+    `📊 *${title} · ${periodTitle(p.days)}* (${p.since === p.until ? dm(p.since) : `${dm(p.since)}–${dm(p.until)}`})`,
     `• 💸 הוצאה: *${ilsF(p.spend)}*`,
     `• 👥 לידים: *${nf(p.leads)}* · ${perF(p.spend, p.leads)} לליד`,
     `• 📅 קבעו תור: *${nf(p.booked)}* · ${perF(p.spend, p.booked)} לתור`,
@@ -463,7 +476,7 @@ function statsText(title: string, n: Nums | null): string {
 
 function costsText(title: string, n: Nums | null): string {
   if (!n) return 'לא הצלחתי לקרוא כרגע את הנתונים מה-CRM. נסו שוב בעוד דקה.';
-  return [`💰 *${title} - עלות לכל סוג*`, ...n.map(p => `\n*${p.days} ימים* (${dm(p.since)}–${dm(p.until)}) · הוצאה ${ilsF(p.spend)}\n• לליד: ${perF(p.spend, p.leads)} (${nf(p.leads)})\n• לתור: ${perF(p.spend, p.booked)} (${nf(p.booked)})\n• לרוכש: ${perF(p.spend, p.buyers)} (${nf(p.buyers)})`)].join('\n') + asOf(n);
+  return [`💰 *${title} - עלות לכל סוג*`, ...n.map(p => `\n*${periodShort(p.days)}* (${dm(p.since)}–${dm(p.until)}) · הוצאה ${ilsF(p.spend)}\n• לליד: ${perF(p.spend, p.leads)} (${nf(p.leads)})\n• לתור: ${perF(p.spend, p.booked)} (${nf(p.booked)})\n• לרוכש: ${perF(p.spend, p.buyers)} (${nf(p.buyers)})`)].join('\n') + asOf(n);
 }
 
 // "📈 מצב הקמפיינים": what runs now (Meta's state) and each one's last 7 days from the CRM, plus the campaigns
@@ -503,7 +516,14 @@ async function statusText(opts: { force?: boolean; wait?: () => Promise<unknown>
 }
 
 // what the approver asked, in words → days (7 / 30 / 60)
-const daysOf = (t: string) => (/60|חודשיים/.test(t) ? 60 : /\b7\b|שבוע|השבוע/.test(t) ? 7 : 30);
+const daysOf = (t: string) =>
+  /60|חודשיים/.test(t) ? 60
+  : /יומיים|48 שעות|אתמול והיום|היום ואתמול/.test(t) ? 2
+  : /אתמול/.test(t) ? YESTERDAY
+  : /היום|הבוקר|עד עכשיו/.test(t) ? 1
+  : /\b7\b|שבוע|השבוע/.test(t) ? 7 : 30;
+const dayCode = (d: number) => (d === YESTERDAY ? 'y' : String(d));
+const codeDays = (c: string) => (c === 'y' ? YESTERDAY : Number(c));
 
 async function answerQuestion(idIn: string, send: (m: OutMsg[], prompt?: any) => Promise<any>, phone: string) {
   let m: RegExpExecArray | null;
@@ -512,9 +532,10 @@ async function answerQuestion(idIn: string, send: (m: OutMsg[], prompt?: any) =>
   const id = force ? `mk_q_${idIn.slice('mk_q_r_'.length)}` : idIn;
   const refreshId = `mk_q_r_${id.slice('mk_q_'.length)}`;
   const opts = { force, wait: () => viaBotApp(phone, [{ text: '⏳ אוסף את הנתונים מה-CRM... רגע' }]) };
-  if ((m = /^mk_q_all_(7|30|60)$/.exec(id))) return send([withMenu(statsText('כל הקמפיינים', await crmNumbers(null, [Number(m[1])], opts)), refreshId)]);
+  if ((m = /^mk_q_all_(1|2|y|7|30|60)$/.exec(id))) return send([withMenu(statsText('כל הקמפיינים', await crmNumbers(null, [codeDays(m[1])], opts)), refreshId)]);
+  if (id === 'mk_q_recent') return send([{ text: '🕐 על איזה יום?', buttons: [{ id: 'mk_q_all_1', title: 'היום' }, { id: 'mk_q_all_y', title: 'אתמול' }, { id: 'mk_q_all_2', title: 'יומיים (אתמול+היום)' }] }]);
   if (id === 'mk_q_status') return send([withMenu(await statusText(opts), refreshId)]);
-  if (id === 'mk_q_cost') return send([withMenu(costsText('כל הקמפיינים', await crmNumbers(null, [7, 30, 60], opts)), refreshId)]);
+  if (id === 'mk_q_cost') return send([withMenu(costsText('כל הקמפיינים', await crmNumbers(null, [2, 7, 30, 60], opts)), refreshId)]);
   if (id === 'mk_q_camps') {
     const b = await listBases();
     if (!b?.success || !b.campaigns.length) return send([withMenu('לא מצאתי קמפיינים בחשבון המודעות.')]);
@@ -523,12 +544,13 @@ async function answerQuestion(idIn: string, send: (m: OutMsg[], prompt?: any) =>
     return send([{ text: `📣 על איזה קמפיין? (${active.length ? 'הפעילים' : 'האחרונים'})`, list: { button: 'לבחור קמפיין', rows: [...rows, { id: 'mk_menu', title: '↩️ חזרה לתפריט' }] } }]);
   }
   if ((m = /^mk_q_c_(\d+)$/.exec(id))) {
-    return send([{ text: 'לאיזו תקופה?', buttons: [{ id: `mk_q_c_${m[1]}_7`, title: '7 ימים' }, { id: `mk_q_c_${m[1]}_30`, title: '30 ימים' }, { id: `mk_q_c_${m[1]}_60`, title: '60 ימים' }] }]);
+    const rows = [1, YESTERDAY, 2, 7, 30, 60].map(d => ({ id: `mk_q_c_${m![1]}_${dayCode(d)}`, title: periodShort(d) }));
+    return send([{ text: 'לאיזו תקופה?', list: { button: 'לבחור תקופה', rows: [...rows, { id: 'mk_menu', title: '↩️ חזרה לתפריט' }] } }]);
   }
-  if ((m = /^mk_q_c_(\d+)_(7|30|60)$/.exec(id))) {
+  if ((m = /^mk_q_c_(\d+)_(1|2|y|7|30|60)$/.exec(id))) {
     const b = await listBases();
     const c = (b?.campaigns || []).find((x: any) => String(x.id) === m![1]);
-    const n = await crmNumbers({ id: m[1], name: c?.name || '' }, [Number(m[2])], opts);
+    const n = await crmNumbers({ id: m[1], name: c?.name || '' }, [codeDays(m[2])], opts);
     const extra = n?.[0]?.accountSpend != null && n[0].spend != null && n[0].accountSpend !== n[0].spend ? `\n_(כל הקמפיינים יחד באותם ימים: הוצאה ${ilsF(n[0].accountSpend)})_` : '';
     return send([withMenu(statsText(c?.name || 'הקמפיין', n) + extra + '\n_הלידים משויכים לקמפיין לפי השם שלו ב-CRM - כמו בטבלה בדשבורד._', refreshId)]);
   }
@@ -636,7 +658,7 @@ async function ownerMessage(input: { phone: string; text: string; buttonId?: str
     if (STATS_RE.test(text) && !NEW_RE.test(text)) {
       const days = daysOf(text);
       const cost = /עלות ל|כמה עול|כמה עלה/.test(text) && !/הוצאה/.test(text);
-      await answerQuestion(cost ? 'mk_q_cost' : `mk_q_all_${days}`, send, phone);
+      await answerQuestion(cost ? 'mk_q_cost' : `mk_q_all_${dayCode(days)}`, send, phone);
       return { handled: true };
     }
     if (!MARKETING_RE.test(text)) {
