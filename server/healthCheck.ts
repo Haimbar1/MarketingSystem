@@ -23,7 +23,8 @@ import { currentTenant, currentUser, runWithTenant, OPTICS_TENANT } from './tena
 import { getSettings, sendToOwner } from './campaignChat.js';
 
 type Status = 'ok' | 'warn' | 'fail' | 'info' | 'skip';
-type Finding = { status: Status; text: string; now?: string; target?: { type: 'account' | 'campaign' | 'adset' | 'ad' | 'form' | 'page'; id: string; name: string }; fix?: Fix };
+type Link = { label: string; url: string };
+type Finding = { status: Status; text: string; now?: string; links?: Link[]; target?: { type: 'account' | 'campaign' | 'adset' | 'ad' | 'form' | 'page'; id: string; name: string }; fix?: Fix };
 type Fix = { label: string; action: string; campaignId: string; targetId: string; params: Record<string, any>; what: string };
 type CheckResult = { id: string; status: Status; findings: Finding[] };
 export type Targets = { leadsPerDay: number; cplMin: number; cplMax: number; currency: 'USD' | 'ILS' };
@@ -222,7 +223,7 @@ export async function runHealthCheck(): Promise<any> {
   const page = await pageCredsForCurrentBusiness().catch(() => null);
 
   const [account, campaigns, adsets, ads, daily, adset7, crm, dbgAds] = await Promise.all([
-    readNode(accountId, token, ['id', 'name', 'account_status', 'disable_reason', 'currency', 'amount_spent', 'spend_cap', 'min_daily_budget', 'timezone_name', 'funding_source_details']),
+    readNode(accountId, token, ['id', 'name', 'account_status', 'disable_reason', 'currency', 'amount_spent', 'spend_cap', 'min_daily_budget', 'timezone_name', 'funding_source_details', 'business{id}']),
     readEdge(`${accountId}/campaigns`, token, ['id', 'name', 'status', 'effective_status', 'objective', 'daily_budget', 'lifetime_budget', 'stop_time', 'issues_info'], { filtering: statusFilter(ACTIVE_STATES) }),
     readEdge(`${accountId}/adsets`, token, ['id', 'name', 'campaign_id', 'status', 'effective_status', 'optimization_goal', 'bid_strategy', 'bid_amount', 'daily_budget', 'lifetime_budget', 'targeting', 'promoted_object', 'destination_type', 'learning_stage_info', 'end_time', 'issues_info'],
       { filtering: statusFilter([...ACTIVE_STATES, 'PENDING_REVIEW', 'DISAPPROVED']) }),
@@ -503,8 +504,9 @@ export async function runHealthCheck(): Promise<any> {
   // ---- lead forms ----
   const formIds = new Set<string>();
   const formAds = new Map<string, string[]>();
+  const formAdIds = new Map<string, string[]>();
   for (const a of adsAll.filter((x: any) => ACTIVE_STATES.includes(x.effective_status))) {
-    for (const f of formIdsIn(a.creative)) { formIds.add(f); formAds.set(f, [...(formAds.get(f) || []), a.name]); }
+    for (const f of formIdsIn(a.creative)) { formIds.add(f); formAds.set(f, [...(formAds.get(f) || []), a.name]); formAdIds.set(f, [...(formAdIds.get(f) || []), a.id]); }
   }
   if (!formIds.size) {
     ['form_verification', 'form_higher_intent', 'form_questions', 'form_status'].forEach(id => add(id, { status: 'skip', text: 'אין במודעות הפעילות טופס לידים של מטא (קמפיין לאתר / וואטסאפ, או טופס שלא נמצא במודעה).' }));
@@ -537,7 +539,12 @@ export async function runHealthCheck(): Promise<any> {
     else {
       const apps = (sub.data?.data || []) as any[];
       const lead = apps.filter(a => (a.subscribed_fields || []).includes('leadgen'));
-      add('leadgen_webhook', { status: lead.length ? 'ok' : formIds.size ? 'fail' : 'warn', now: lead.length ? 'מחובר' : 'לא מחובר', text: lead.length ? `מחובר: ${lead.map(a => a.name || a.id).join(', ')}.` : `אף אפליקציה לא רשומה ל-leadgen של הדף${apps.length ? ` (רשומות: ${apps.map(a => a.name || a.id).join(', ')})` : ''} - לידים מהטופס לא יגיעו אוטומטית ל-CRM.`, target: { type: 'page', id: page.pageId, name: 'הדף העסקי' } });
+      // with a Page token Meta lists only the token's own app — a webhook of another app (the one that sends
+      // the CRM its leads) isn't shown. The real test is whether Meta leads reach the CRM (Haim, 2026-12-14).
+      const crmMeta = n0(crmY?.leads) + n0(crmT?.leads) + n0(crmW?.leads);
+      if (!lead.length && crmMeta > 0) add('leadgen_webhook', { status: 'ok', now: 'מחובר', text: `לידים ממטא מגיעים ל-CRM (${crmMeta} בשבוע האחרון). הטוקן של הדף לא מראה את האפליקציה שמחוברת - זה רגיל כשהחיבור הוא דרך אפליקציה אחרת.`, target: { type: 'page', id: page.pageId, name: 'הדף העסקי' } });
+      else if (!lead.length && formIds.size && crm && n0(y.leads) + n0(t.leads) === 0) add('leadgen_webhook', { status: 'info', now: 'לא ידוע', text: 'אין עדיין לידים לבדוק לפיהם שהחיבור עובד, והטוקן של הדף לא מראה אפליקציה מחוברת.', target: { type: 'page', id: page.pageId, name: 'הדף העסקי' } });
+      else add('leadgen_webhook', { status: lead.length ? 'ok' : formIds.size ? 'fail' : 'warn', now: lead.length ? 'מחובר' : 'לא מחובר', text: lead.length ? `מחובר: ${lead.map(a => a.name || a.id).join(', ')}.` : `אף אפליקציה לא רשומה ל-leadgen של הדף${apps.length ? ` (רשומות: ${apps.map(a => a.name || a.id).join(', ')})` : ''} - לידים מהטופס לא יגיעו אוטומטית ל-CRM.`, target: { type: 'page', id: page.pageId, name: 'הדף העסקי' } });
     }
   }
   const pixelIds = [...new Set(runningSets.map((s: any) => s.promoted_object?.pixel_id).filter(Boolean))] as string[];
@@ -549,7 +556,66 @@ export async function runHealthCheck(): Promise<any> {
     add('pixel', { status: !px.ok ? 'info' : hrs == null || hrs > 48 ? 'fail' : hrs > 24 ? 'warn' : 'ok', now: hrs == null ? 'אין אירועים' : `לפני ${Math.round(hrs)} שעות`, text: !px.ok ? `לא הצלחתי לקרוא את הפיקסל ${pid}.` : `${px.data.name || pid}: ${last ? `אירוע אחרון לפני ${Math.round(hrs!)} שעות` : 'לא שלח אירועים'}.`, target: { type: 'account', id: pid, name: px.data?.name || pid } });
   }
 
+  // a link to the exact place in Meta where each problem is fixed, with this business's own ids
+  addLinks(res, { act: String(accountId).replace(/^act_/, ''), pageId: page?.pageId, businessId: acc.business?.id, formAdIds });
   return finish(res, { at, targets, numbers, account: { id: accountId, name: acc.name, currency } });
+}
+
+// Deep links into Ads Manager / Business Suite / Events Manager for the "how to fix it yourself" part
+// (Haim, 2026-12-14 — "give me a link to that place, with all my ids, so I don't have to work hard").
+// Meta's URLs aren't documented and change: each link opens the closest stable screen, filtered to the object.
+export function addLinks(res: Map<string, Finding[]>, ids: { act: string; pageId?: string; businessId?: string; formAdIds?: Map<string, string[]> }) {
+  const am = 'https://adsmanager.facebook.com/adsmanager/manage';
+  const act = ids.act;
+  const biz = ids.businessId ? `business_id=${ids.businessId}` : '';
+  const q = (...p: string[]) => p.filter(Boolean).join('&');
+  const L = {
+    campaigns: { label: 'מנהל המודעות · הקמפיינים', url: `${am}/campaigns?${q(`act=${act}`, biz)}` },
+    campaign: (id: string) => ({ label: 'פתח את הקמפיין לעריכה', url: `${am}/campaigns/edit?${q(`act=${act}`, biz, `selected_campaign_ids=${id}`)}` }),
+    adset: (id: string) => ({ label: 'פתח את הסט לעריכה', url: `${am}/adsets/edit?${q(`act=${act}`, biz, `selected_adset_ids=${id}`)}` }),
+    ad: (id: string) => ({ label: 'פתח את המודעה לעריכה', url: `${am}/ads/edit?${q(`act=${act}`, biz, `selected_ad_ids=${id}`)}` }),
+    billing: { label: 'חיוב ותשלומים של החשבון', url: `https://business.facebook.com/billing_hub/accounts/details?${q(`asset_id=${act}`, biz)}` },
+    accountSettings: { label: 'הגדרות חשבון המודעות', url: `https://business.facebook.com/settings/ad-accounts/${act}?${biz}` },
+    forms: ids.pageId ? { label: 'ספריית הטפסים של הדף', url: `https://business.facebook.com/latest/instant_forms?asset_id=${ids.pageId}${biz ? `&${biz}` : ''}` } : null,
+    leadsAccess: { label: 'גישה ללידים (CRM מחוברים)', url: `https://business.facebook.com/settings/leads-accesses${ids.businessId ? `?business_id=${ids.businessId}` : ''}` },
+    apps: { label: 'האפליקציה במטא למפתחים · Webhooks', url: 'https://developers.facebook.com/apps/' },
+    systemUsers: { label: 'משתמשי מערכת (טוקן)', url: `https://business.facebook.com/settings/system-users${ids.businessId ? `?business_id=${ids.businessId}` : ''}` },
+    pixel: (id: string) => ({ label: 'הפיקסל במנהל האירועים', url: `https://business.facebook.com/events_manager2/list/pixel/${id}/overview${biz ? `?${biz}` : ''}` }),
+    crm: { label: 'ה-CRM', url: 'https://crm.smartesek.com' },
+  };
+  const byTarget = (f: Finding): Link[] => {
+    const t = f.target;
+    if (!t) return [];
+    if (t.type === 'campaign') return [L.campaign(t.id)];
+    if (t.type === 'adset') return [L.adset(t.id)];
+    if (t.type === 'ad') return [L.ad(t.id)];
+    if (t.type === 'form') {
+      const ads = (ids.formAdIds?.get(t.id) || []).slice(0, 2);
+      return [...ads.map((a, i) => ({ ...L.ad(a), label: `פתח מודעה עם הטופס${ads.length > 1 ? ` ${i + 1}` : ''} (שם מחליפים טופס)` })), ...(L.forms ? [L.forms] : [])];
+    }
+    return [];
+  };
+  const byCheck: Record<string, (f: Finding) => (Link | null)[]> = {
+    account_status: () => [L.billing, L.accountSettings],
+    spend_cap: () => [L.billing],
+    token: () => [L.systemUsers],
+    leadgen_webhook: () => [L.leadsAccess, L.apps],
+    pixel: f => (f.target?.id ? [L.pixel(f.target.id)] : []),
+    crm_reachable: () => [L.crm],
+    crm_match: () => [L.leadsAccess, L.crm],
+    leads_yesterday: () => [L.campaigns], leads_today: () => [L.campaigns], cpl_yesterday: () => [L.campaigns], cpl_trend: () => [L.campaigns],
+    conversion_drop: () => [L.campaigns, L.forms], budget_vs_target: () => [L.campaigns],
+  };
+  for (const [checkId, findings] of res) {
+    for (const f of findings) {
+      if (f.status === 'ok' || f.status === 'skip') continue;
+      const links = [...byTarget(f), ...(byCheck[checkId]?.(f) || [])].filter(Boolean) as Link[];
+      const seen = new Set<string>();
+      const uniq = links.filter(l => (seen.has(l.url) ? false : (seen.add(l.url), true)));
+      if (!uniq.length) uniq.push(L.campaigns);
+      f.links = uniq.slice(0, 3);
+    }
+  }
 }
 
 function finish(res: Map<string, Finding[]>, meta: any) {

@@ -148,10 +148,11 @@ export default function HealthCheckPanel({ onFailCount }: { onFailCount?: (n: nu
                         <button onClick={() => fix(c.id, i, f.fix)} disabled={fixing === key} className="text-xs font-bold bg-gray-900 text-white rounded px-2.5 py-1 disabled:opacity-50">{fixing === key ? 'מבצע…' : `בצע: ${f.fix.label.replace(/^✅\s*/, '')}`}</button>
                       )) : null}
                       <button onClick={() => setOpen(o => ({ ...o, [key]: !o[key] }))} className="text-xs text-gray-700 underline">{f.fix ? 'או לבד' : '🛠️ איך לתקן'}</button>
+                      {(f.links || []).slice(0, f.fix ? 0 : 1).map((l: any) => <a key={l.url} href={l.url} target="_blank" rel="noreferrer" className="text-xs font-bold text-blue-700 bg-white border border-blue-300 rounded px-2 py-0.5 hover:bg-blue-50">↗ {l.label}</a>)}
                       {st?.state === 'failed' && !fixMsg[key] && <span className="text-xs text-red-700">✖ {st.error}</span>}
                       {fixMsg[key] && <span className="text-xs">{fixMsg[key]}</span>}
                     </div>
-                    {open[key] && <div className="mt-1 text-xs bg-white rounded p-2 border border-gray-200 space-y-1"><div>🛠️ {c.howTo}</div><div className="text-gray-500">{f.text}</div></div>}
+                    {open[key] && <div className="mt-1 text-xs bg-white rounded p-2 border border-gray-200 space-y-1"><div>🛠️ {c.howTo}</div>{(f.links || []).length > 0 && <div className="flex flex-wrap gap-2">{f.links.map((l: any) => <a key={l.url} href={l.url} target="_blank" rel="noreferrer" className="text-blue-700 font-bold hover:underline">↗ {l.label}</a>)}</div>}<div className="text-gray-500">{f.text}</div></div>}
                   </div>
                 );
               })}
