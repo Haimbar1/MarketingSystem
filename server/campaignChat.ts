@@ -21,7 +21,7 @@
 // reply (`prompt.kind = 'show'`).
 import express from 'express';
 import { collectDaily } from './analyst.js';
-import { latestHealth, runAndStore, healthText } from './healthCheck.js';
+import { latestHealth, runAndStore, healthText, summaryText as morningSummary } from './healthCheck.js';
 import jwt from 'jsonwebtoken';
 import { db, ensureTables } from './db.js';
 import { aiJson } from './ai.js';
@@ -381,6 +381,7 @@ const BOT_PREFIX_RE = /^\s*(?:בוט|🤖)[\s:,-]/;
 const menuRows = (): ListRow[] => [
   STATUS_ROW,
   { id: 'mk_q_recent', title: '🕐 היום / אתמול / יומיים', description: 'כל הקמפיינים: מה קרה ביום-יומיים האחרונים' },
+  { id: 'mk_q_summary', title: '📅 אתמול · שבוע · חודש', description: 'סיכום: אתמול, השבוע עד כה והחודש עד כה' },
   { id: 'mk_q_health', title: '🩺 בדיקת תקינות', description: 'תקלות בקמפיין: טופס, קהל, הפצה, לידים שלא הגיעו' },
   { id: 'mk_q_long', title: '📊 7 / 30 / 60 ימים', description: 'כל הקמפיינים: הוצאה, לידים, תורים, רכישות' },
   { id: 'mk_q_cost', title: '💰 עלות לליד/תור/רוכש', description: 'יומיים / 7 / 30 / 60 ימים זה מול זה' },
@@ -540,6 +541,11 @@ async function answerQuestion(idIn: string, send: (m: OutMsg[], prompt?: any) =>
   if (id === 'mk_q_recent') return send([{ text: '🕐 על איזה יום?', buttons: [{ id: 'mk_q_all_1', title: 'היום' }, { id: 'mk_q_all_y', title: 'אתמול' }, { id: 'mk_q_all_2', title: 'יומיים (אתמול+היום)' }] }]);
   if (id === 'mk_q_long') return send([{ text: '📊 על איזו תקופה?', buttons: [{ id: 'mk_q_all_7', title: '7 ימים' }, { id: 'mk_q_all_30', title: '30 ימים' }, { id: 'mk_q_all_60', title: '60 ימים' }] }]);
   if (id === 'mk_q_status') return send([withMenu(await statusText(opts), refreshId)]);
+  if (id === 'mk_q_summary') {
+    await viaBotApp(phone, [{ text: '⏳ אוסף את הנתונים מה-CRM... רגע' }]);
+    const t = await morningSummary().catch(() => null);
+    return send([withMenu(t || 'לא הצלחתי לקרוא כרגע את הנתונים מה-CRM. נסו שוב בעוד דקה.')]);
+  }
   // 🩺 the daily self-test (server/healthCheck.ts): today's run, else one now (~20s); "🔄" = a new run
   if (id === 'mk_q_health') {
     let h = force ? null : await latestHealth(6).catch(() => null);
@@ -663,6 +669,7 @@ async function ownerMessage(input: { phone: string; text: string; buttonId?: str
 
   // the conversation before building
   // "what's the state?" - in any conversation (the open one stays where it was)
+  if (/^(?:ה)?סיכום|סיכום (?:יומי|בוקר|שבוע|חודש)|החודש עד כה|השבוע עד כה/.test(text)) { await answerQuestion('mk_q_summary', send, phone); return { handled: true }; }
   if (/תקינות|תקלות|יש תקלה|בדיקה יומית|בדיקת מערכת/.test(text)) { await answerQuestion('mk_q_health', send, phone); return { handled: true }; }
   if (/מה המצב|מצב ה?קמפיינ|איך הולך|איך הקמפיינ/.test(text)) { await answerQuestion('mk_q_status', send, phone); return { handled: true }; }
   const open = await openWaBrief(phone);

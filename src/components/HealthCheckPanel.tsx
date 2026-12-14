@@ -31,11 +31,14 @@ export default function HealthCheckPanel({ onFailCount }: { onFailCount?: (n: nu
   const [editT, setEditT] = useState<any>(null);
   const [fixMsg, setFixMsg] = useState<Record<string, string>>({});
   const [fixing, setFixing] = useState('');
+  const [preview, setPreview] = useState('');
+  const [repMsg, setRepMsg] = useState('');
+  const [repBusy, setRepBusy] = useState('');
 
   const apply = (d: any) => {
     if (!d?.success) { setErr(d?.error || 'שגיאה'); return; }
     setErr('');
-    setData((old: any) => ({ ...old, ...d, targets: d.targets || d.latest?.targets || old?.targets }));
+    setData((old: any) => ({ ...old, ...d, targets: d.targets || d.latest?.targets || old?.targets, report: d.report || old?.report }));
     onFailCount?.(d.latest?.summary?.fail || 0);
   };
   useEffect(() => { fetch('/api/health-check/latest').then(r => r.json()).then(apply).catch(() => setErr('שגיאת רשת')).finally(() => setLoading(false)); }, []);
@@ -46,6 +49,18 @@ export default function HealthCheckPanel({ onFailCount }: { onFailCount?: (n: nu
     if (!d.success) { setErr(d.error || 'שגיאה'); return; }
     setData((o: any) => ({ ...o, targets: d.targets }));
     setEditT(null);
+  };
+  const saveReport = async (r: any) => {
+    setData((o: any) => ({ ...o, report: r }));
+    setPreview(''); setRepMsg('');
+    const d = await post('/api/health-check/report', r, 'PUT');
+    setRepMsg(d.success ? '✔️ נשמר' : `❌ ${d.error || 'שגיאה'}`);
+  };
+  const showPreview = async () => { setRepBusy('preview'); const d = await post('/api/health-check/report/preview', data?.report); setRepBusy(''); setPreview(d.success ? d.text : `❌ ${d.error}`); };
+  const sendNow = async () => {
+    if (!confirm('לשלוח עכשיו את הודעת הסיכום בוואטסאפ לכל המורשים?')) return;
+    setRepBusy('send'); const d = await post('/api/health-check/report/send'); setRepBusy('');
+    setRepMsg(d.success ? `✔️ נשלח ל-${d.results.filter((x: any) => x.ok).map((x: any) => x.name).join(', ')}${d.error ? ` · לא נשלח: ${d.error}` : ''}` : `❌ ${d.error || 'לא נשלח'}`);
   };
   const fix = async (checkId: string, index: number, f: any) => {
     if (!confirm(`לבצע במטא: ${f.what}?\n\nהשינוי נרשם ב"שינויים" ואפשר לבטל אותו משם.`)) return;
@@ -109,6 +124,30 @@ export default function HealthCheckPanel({ onFailCount }: { onFailCount?: (n: nu
           </div>
         )}
       </div>
+
+      {/* the morning WhatsApp message */}
+      {(() => {
+        const r = data?.report || { summary: true, health: 'always' };
+        return (
+          <div className="rounded-xl border border-gray-200 p-3 text-sm space-y-2">
+            <b>📨 הודעת וואטסאפ כל בוקר (~06:45) למורשים</b>
+            <label className="flex items-center gap-2"><input type="checkbox" checked={r.summary} onChange={e => saveReport({ ...r, summary: e.target.checked })} /> 📅 סיכום: אתמול, השבוע עד כה והחודש עד כה (הוצאה, לידים, תורים, רכישות ועלויות)</label>
+            <div className="flex flex-wrap items-center gap-2">
+              <span>🩺 בדיקת התקינות:</span>
+              {[['always', 'תמיד'], ['problems', 'רק כשיש בעיה'], ['never', 'לא לשלוח']].map(([v, l]) => (
+                <button key={v} onClick={() => saveReport({ ...r, health: v })} className={`text-xs rounded-full px-2.5 py-1 border ${r.health === v ? 'bg-[#075E54] text-white border-[#075E54]' : 'bg-white border-gray-300'}`}>{l}</button>
+              ))}
+            </div>
+            <div className="flex flex-wrap items-center gap-3 text-xs">
+              <button onClick={showPreview} disabled={!!repBusy} className="text-blue-700 hover:underline">{repBusy === 'preview' ? 'מכין…' : '👁️ איך ההודעה תיראה'}</button>
+              <button onClick={sendNow} disabled={!!repBusy} className="text-blue-700 hover:underline">{repBusy === 'send' ? 'שולח…' : '📲 לשלוח עכשיו'}</button>
+              {repMsg && <span>{repMsg}</span>}
+            </div>
+            {preview && <pre dir="rtl" className="whitespace-pre-wrap text-xs bg-[#e7ffdb] rounded-lg p-3 font-sans">{preview}</pre>}
+            <p className="text-[11px] text-gray-500">אפשר גם לשאול בוואטסאפ בכל רגע: "סיכום", "תקינות", "כמה לידים אתמול" - או לבחור מהתפריט של נועם.</p>
+          </div>
+        );
+      })()}
 
       {h && (
         <>

@@ -90,6 +90,7 @@ async function tables() {
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(), result JSONB NOT NULL, fixes JSONB NOT NULL DEFAULT '{}'::jsonb, wa_sent_at TIMESTAMPTZ, wa_result JSONB)`);
   await p.query(`CREATE INDEX IF NOT EXISTS mk_health_checks_t ON mk_health_checks (tenant_id, id DESC)`);
   await p.query(`CREATE TABLE IF NOT EXISTS mk_health_settings (tenant_id TEXT PRIMARY KEY, targets JSONB NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_by TEXT)`);
+  await p.query(`ALTER TABLE mk_health_settings ADD COLUMN IF NOT EXISTS report JSONB`);
   ready = true;
   return p;
 }
@@ -110,6 +111,60 @@ function cleanTargets(t: any): Targets {
   };
   if (out.cplMin > out.cplMax) out.cplMin = out.cplMax;
   return out;
+}
+
+// ---------- the morning WhatsApp message (Haim, 2026-12-14 - "an option to send a message once a day with a
+// summary of the previous day, the week so far and the month") ----------
+// summary: yesterday / this week so far (Sunday → yesterday) / this month so far (1st → yesterday), from the
+// CRM's bottom line (the same numbers as the dashboard and נועם's answers); health: the self-test's part -
+// always / only when something is wrong / never.
+export type ReportSettings = { summary: boolean; health: 'always' | 'problems' | 'never' };
+const DEFAULT_REPORT: ReportSettings = { summary: true, health: 'always' };
+const cleanReport = (r: any): ReportSettings => ({
+  summary: r?.summary === undefined ? DEFAULT_REPORT.summary : !!r.summary,
+  health: ['always', 'problems', 'never'].includes(r?.health) ? r.health : DEFAULT_REPORT.health,
+});
+export async function getReport(): Promise<ReportSettings> {
+  if (!db()) return DEFAULT_REPORT;
+  const p = await tables();
+  return cleanReport((await p.query(`SELECT report FROM mk_health_settings WHERE tenant_id = $1`, [currentTenant()])).rows[0]?.report);
+}
+const HE_DAY = ['א׳', 'ב׳', 'ג׳', 'ד׳', 'ה׳', 'ו׳', 'ש׳'];
+const dow = (d: string) => new Date(`${d}T12:00:00Z`).getUTCDay();
+const dmy = (d: string) => `${Number(d.slice(8, 10))}.${Number(d.slice(5, 7))}`;
+export function summaryPeriods(today = israelToday()) {
+  const y = shiftDay(today, -1);
+  // the week starts on Sunday; on Sunday morning the week so far is empty → last week, whole
+  const sunday = shiftDay(today, -dow(today));
+  // (and on Monday it would be only yesterday again → last week, whole)
+  const lastSunday = shiftDay(sunday, -7);
+  const week = sunday >= y ? { key: 'w', since: lastSunday, until: shiftDay(lastSunday, 6), label: 'שבוע שעבר' } : { key: 'w', since: sunday, until: y, label: 'השבוע עד כה' };
+  const first = `${today.slice(0, 8)}01`;
+  // on the 1st / 2nd the month so far is empty / only yesterday → last month, whole
+  const prevFirst = `${shiftDay(first, -1).slice(0, 8)}01`;
+  const month = first >= y ? { key: 'm', since: prevFirst, until: shiftDay(first, -1), label: 'החודש שעבר' } : { key: 'm', since: first, until: y, label: 'החודש עד כה' };
+  return [{ key: 'y', since: y, until: y, label: `אתמול (${HE_DAY[dow(y)]})` }, week, month];
+}
+export async function summaryText(targets?: Targets): Promise<string | null> {
+  const periods = summaryPeriods();
+  const r = await crmOutcomes({ campaignId: '0', campaignName: 'כל הקמפיינים', adsets: [], ads: [], periods: periods.map(p => ({ key: p.key, since: p.since, until: p.until })) }, 40000).catch(() => null);
+  if (!r?.periods) return null;
+  const t = targets || await getTargets();
+  const ils = (v: any) => (v == null || !isFinite(Number(v)) ? '—' : `₪${Math.round(Number(v)).toLocaleString('he-IL')}`);
+  const per = (spend: any, n: number) => (spend != null && n > 0 ? ils(Number(spend) / n) : '—');
+  const today = israelToday();
+  const lines = [`📅 *סיכום בוקר · יום ${HE_DAY[dow(today)]} ${dmy(today)}*`];
+  for (const p of periods) {
+    const x = r.periods.find((q: any) => q.key === p.key)?.total || {};
+    const days = Math.round((Date.parse(p.until) - Date.parse(p.since)) / 86400000) + 1;
+    const leads = n0(x.leads), booked = n0(x.booked), buyers = n0(x.buyers), spend = x.spendIls;
+    const roas = spend ? n0(x.revenue) / Number(spend) : null;
+    lines.push('', `*${p.label}* ${p.since === p.until ? dmy(p.since) : `${dmy(p.since)}–${dmy(p.until)}`}`);
+    lines.push(`💸 ${ils(spend)} · 👥 ${leads} לידים (${per(spend, leads)} לליד)${days > 1 ? ` · ${r2(leads / days)} ביום (יעד ${t.leadsPerDay})` : ` · יעד ${t.leadsPerDay}`}`);
+    lines.push(`📅 ${booked} תורים (${per(spend, booked)} לתור) · 🛍️ ${buyers} קנו${n0(x.revenue) ? ` · 💰 ${ils(x.revenue)}${roas != null && days > 7 ? ` (החזר ${roas.toFixed(1)}x)` : ''}` : ''}`);
+  }
+  lines.push('', '_לידים, תורים ורכישות לפי ה-CRM. רכישות של לידים מהימים האחרונים עוד מגיעות._');
+  return lines.join('\n');
 }
 
 // ---------- helpers ----------
@@ -547,14 +602,26 @@ export function healthText(h: any): string {
   return lines.join('\n').slice(0, 3800);
 }
 
+// the morning message as the business set it: the summary and / or the self-test (null = nothing to send)
+export async function morningText(result: any | null, rs?: ReportSettings): Promise<string | null> {
+  const s = rs || await getReport();
+  const parts: string[] = [];
+  if (s.summary) { const t = await summaryText(result?.targets).catch(() => null); parts.push(t || '📅 סיכום בוקר: לא הצלחתי לקרוא כרגע את ה-CRM.'); }
+  const problems = result && (result.summary.fail || result.summary.warn);
+  if (result && (s.health === 'always' || (s.health === 'problems' && problems))) parts.push(healthText(result));
+  return parts.length ? parts.join('\n\n━━━━━━━━━━\n\n').slice(0, 3900) : null;
+}
+
 async function sendHealth(id: number, result: any) {
   const p = await tables();
+  const text = await morningText(result);
+  if (!text) return { skipped: 'nothing-to-send (settings)' };
   const claim = (await p.query(`UPDATE mk_health_checks SET wa_sent_at = now() WHERE id = $1 AND tenant_id = $2 AND wa_sent_at IS NULL RETURNING id`, [id, currentTenant()])).rows[0];
   if (!claim) return { skipped: 'sent' };
   const approvers = (await getSettings()).approvers || [];
   const out: any[] = [];
   for (const a of approvers) {
-    const r = await sendToOwner(a.phone, [{ text: healthText(result) }], `בדיקה יומית של הקמפיינים: ${result.summary.fail} תקלות`).catch((e: any) => ({ ok: false, error: e?.message }));
+    const r = await sendToOwner(a.phone, [{ text }], `סיכום הבוקר של הקמפיינים${result.summary.fail ? ` · ${result.summary.fail} תקלות` : ''}`).catch((e: any) => ({ ok: false, error: e?.message }));
     out.push({ name: a.name, ok: r.ok, error: (r as any).error });
   }
   await p.query(`UPDATE mk_health_checks SET wa_result = $2::jsonb WHERE id = $1`, [id, JSON.stringify(out)]);
@@ -595,7 +662,7 @@ export function registerHealthCron(app: express.Express) {
 export function registerHealthRoutes(app: express.Express) {
   const meta = { checks: CHECKS, areas: AREAS };
   app.get('/api/health-check/latest', async (_req, res) => {
-    try { res.json({ success: true, ...meta, latest: await latestHealth(24 * 7), targets: await getTargets() }); }
+    try { res.json({ success: true, ...meta, latest: await latestHealth(24 * 7), targets: await getTargets(), report: await getReport() }); }
     catch (e: any) { res.json({ success: false, error: e?.message }); }
   });
   app.post('/api/health-check/run', async (_req, res) => {
@@ -610,6 +677,37 @@ export function registerHealthRoutes(app: express.Express) {
       await p.query(`INSERT INTO mk_health_settings (tenant_id, targets, updated_by) VALUES ($1, $2::jsonb, $3) ON CONFLICT (tenant_id) DO UPDATE SET targets = EXCLUDED.targets, updated_at = now(), updated_by = EXCLUDED.updated_by`,
         [currentTenant(), JSON.stringify(t), currentUser()?.email || 'unknown']);
       res.json({ success: true, targets: t });
+    } catch (e: any) { res.json({ success: false, error: e?.message }); }
+  });
+  // the morning message: its settings, a preview, and "send now" to the approvers
+  app.put('/api/health-check/report', async (req, res) => {
+    if (!db()) return res.json({ success: false, error: 'צריך מסד נתונים' });
+    try {
+      const r = cleanReport(req.body || {});
+      const p = await tables();
+      await p.query(`INSERT INTO mk_health_settings (tenant_id, targets, report, updated_by) VALUES ($1, $2::jsonb, $3::jsonb, $4) ON CONFLICT (tenant_id) DO UPDATE SET report = EXCLUDED.report, updated_at = now(), updated_by = EXCLUDED.updated_by`,
+        [currentTenant(), JSON.stringify(await getTargets()), JSON.stringify(r), currentUser()?.email || 'unknown']);
+      res.json({ success: true, report: r });
+    } catch (e: any) { res.json({ success: false, error: e?.message }); }
+  });
+  app.post('/api/health-check/report/preview', async (req, res) => {
+    try {
+      const text = await morningText(await latestHealth(36), req.body?.summary !== undefined ? cleanReport(req.body) : undefined);
+      res.json({ success: true, text: text || '(לפי ההגדרות - לא תישלח הודעה)' });
+    } catch (e: any) { res.json({ success: false, error: e?.message }); }
+  });
+  app.post('/api/health-check/report/send', async (_req, res) => {
+    try {
+      const text = await morningText(await latestHealth(36));
+      if (!text) return res.json({ success: false, error: 'לפי ההגדרות אין מה לשלוח' });
+      const approvers = (await getSettings()).approvers || [];
+      if (!approvers.length) return res.json({ success: false, error: 'אין מורשים בוואטסאפ - מוסיפים ב-⚙️ בראש "📣 ממומן"' });
+      const out: any[] = [];
+      for (const a of approvers) {
+        const r = await sendToOwner(a.phone, [{ text }], 'סיכום הקמפיינים').catch((e: any) => ({ ok: false, error: e?.message }));
+        out.push({ name: a.name || a.phone, ok: r.ok, error: (r as any).error });
+      }
+      res.json({ success: out.some(x => x.ok), results: out, error: out.filter(x => !x.ok).map(x => `${x.name}: ${x.error}`).join(' · ') || undefined });
     } catch (e: any) { res.json({ success: false, error: e?.message }); }
   });
   // a finding's fix - taken from the stored run (never from the browser), claimed once per finding
