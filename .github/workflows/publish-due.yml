@@ -1,0 +1,22 @@
+# Organic posts go out on time (Haim, 2026-12-17): Vercel's Hobby plan allows only daily crons, so this calls the
+# publish cron every 10 minutes - it publishes approved posts whose time has come, including the Instagram copies
+# of Facebook posts (server/igMirror.ts), and syncs the automatic Facebook → Instagram copy every ~3 hours.
+# GitHub may start a scheduled run a few minutes late. If CRON_SECRET is set in Vercel, add the same value as
+# this repository's secret CRON_SECRET.
+name: publish-due
+on:
+  schedule:
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+jobs:
+  call:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Call the publish cron
+        env:
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          AUTH=()
+          if [ -n "$CRON_SECRET" ]; then AUTH=(-H "Authorization: Bearer $CRON_SECRET"); fi
+          curl -sS --max-time 90 -A 'vercel-cron/1.0 (github-actions)' "${AUTH[@]}" https://marketing.smartesek.com/api/cron/publish-due | head -c 2000

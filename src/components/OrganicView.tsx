@@ -7,6 +7,7 @@ import PlansPanel from './PlansPanel';
 import PostEditor from './PostEditor';
 import YearWheel from './YearWheel';
 import ImportPanel from './ImportPanel';
+import IgMirrorBar from './IgMirrorBar';
 import { Plan, PostLite, STATUS_COLOR, STATUS_LABEL, Status } from './organicTypes';
 
 export default function OrganicView({ onBrand }: { onBrand: () => void }) {
@@ -32,6 +33,12 @@ export default function OrganicView({ onBrand }: { onBrand: () => void }) {
     }).catch(() => setError('שגיאת רשת')).finally(() => setLoading(false));
   }, [year]);
   useEffect(() => { setLoading(true); load(); }, [load]);
+  // the editor's "פתח" on a Facebook post's Instagram copy
+  useEffect(() => {
+    const h = (e: Event) => setEditor({ id: String((e as CustomEvent).detail) });
+    window.addEventListener('mk-open-post', h);
+    return () => window.removeEventListener('mk-open-post', h);
+  }, []);
   const loadPlanPosts = useCallback((id: string) => {
     fetch(`/api/organic/overview?planId=${id}`).then(r => r.json()).then(d => { if (d?.success) setPlanPosts(d.posts); }).catch(() => {});
   }, []);
@@ -71,6 +78,7 @@ export default function OrganicView({ onBrand }: { onBrand: () => void }) {
         <button onClick={() => setImportOpen(o => !o)} className="px-3 py-1.5 rounded-lg text-sm font-bold bg-gray-100 text-gray-700 hover:bg-gray-200">⬇️ ייבוא מהמערכת הישנה</button>
         <button onClick={onBrand} className="px-3 py-1.5 rounded-lg text-sm font-bold bg-gray-100 text-gray-700 hover:bg-gray-200 mr-auto">🎨 מותג וטקסטים קבועים</button>
       </div>
+      <IgMirrorBar onChanged={load} />
       {importOpen && <ImportPanel onClose={() => setImportOpen(false)} onDone={(year) => { if (year) setYear(year); setLoading(true); load(); }} />}
       {error && <p className="text-sm text-red-700 bg-red-50 rounded-lg p-3">{error}</p>}
       {loading && <p className="text-sm text-gray-500 flex items-center gap-2"><Loader2 className="w-4 h-4 animate-spin" /> טוען…</p>}

@@ -21,7 +21,7 @@ const CAP = 500;
 const MAX_IMG = 4 * 1024 * 1024;
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
 
-const FB_FIELDS = 'id,message,created_time,permalink_url,full_picture,scheduled_publish_time,attachments{type,media_type,target{id},media{image{src}},subattachments{media{image{src}},target{id}}}';
+export const FB_FIELDS = 'id,message,created_time,permalink_url,full_picture,scheduled_publish_time,attachments{type,media_type,target{id},media{image{src}},subattachments{media{image{src}},target{id}}}';
 const IG_FIELDS = 'id,caption,media_type,media_url,thumbnail_url,permalink,timestamp,children{media_url,media_type,thumbnail_url}';
 
 type Old = { idea?: string; instagramPermalink?: string; linkUrl?: string };
@@ -72,6 +72,18 @@ function igShape(m: any): { kind: 'image' | 'carousel' | 'video'; pics: string[]
   if (m.media_type === 'VIDEO') return { kind: 'video', pics: [m.thumbnail_url].filter(Boolean) };
   if (m.media_type === 'CAROUSEL_ALBUM') return { kind: 'carousel', pics: (m.children?.data || []).map((c: any) => c.media_type === 'VIDEO' ? c.thumbnail_url : c.media_url).filter(Boolean).slice(0, 10) };
   return { kind: 'image', pics: [m.media_url].filter(Boolean) };
+}
+
+// Facebook's full_picture / attachment src is a ~720px copy; a photo's own `images` has the original size
+// (better for Instagram). Falls back to the small copies when the photos can't be read.
+async function fbBigPics(fb: any, token: string, small: string[]): Promise<string[]> {
+  const a = fb.attachments?.data?.[0];
+  const ids: string[] = ((a?.subattachments?.data?.length ? a.subattachments.data : [a]) as any[]).map(x => x?.target?.id).filter(Boolean).slice(0, 10);
+  if (!ids.length || ids.length !== small.length) return small;
+  const r = await gget('', token, { ids: ids.join(','), fields: 'images' });
+  if (!r.ok) return small;
+  const big = ids.map((id, i) => { const im: any[] = r.data?.[id]?.images || []; const top = im.sort((x, y) => (y.width || 0) - (x.width || 0))[0]; return top?.source || small[i]; });
+  return big;
 }
 
 type Item = { key: string; source: 'fb' | 'ig'; kind: string; date: string; snippet: string; scheduled: boolean; exists: boolean; update: boolean };
@@ -157,7 +169,7 @@ async function saveAssets(urls: string[], note: string[]): Promise<string[]> {
 
 export type BatchResult = { key: string; ok: boolean; status?: 'imported' | 'updated' | 'skipped'; error?: string; notes?: string[] };
 
-async function importOne(key: string, creds: { pageId: string; accessToken: string }, hist: Map<string, Old>): Promise<BatchResult> {
+export async function importOne(key: string, creds: { pageId: string; accessToken: string }, hist: Map<string, Old>): Promise<BatchResult> {
   const p = await ensureOrganicTables();
   const t = currentTenant();
   const notes: string[] = [];
@@ -188,7 +200,8 @@ async function importOne(key: string, creds: { pageId: string; accessToken: stri
   const platforms: string[] = [];
   if (fb) { platforms.push('fb'); results.fb = { ok: isLive, id: fb.id, permalink: fb.permalink_url }; }
   if (ig) { platforms.push('ig'); results.ig = { ok: true, id: ig.id, permalink: ig.permalink }; }
-  const media = await saveAssets(shape.pics.length ? shape.pics : (ig ? igShape(ig).pics : []), notes);
+  const pics = fb && shape.kind !== 'video' ? await fbBigPics(fb, creds.accessToken, shape.pics) : shape.pics;
+  const media = await saveAssets(pics.length ? pics : (ig ? igShape(ig).pics : []), notes);
   const old = fb ? oldFor(hist, fb.id) || (shape.videoId ? oldFor(hist, shape.videoId) : undefined) : undefined;
   const status = isLive ? 'published' : 'fb_scheduled';
   if (shape.kind === 'video') notes.push('הסרטון עצמו נשאר בפייסבוק - כאן נשמרה רק התמונה שלו');

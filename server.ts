@@ -17,6 +17,7 @@ import { registerAdEditRoutes } from './server/adEdits.js';
 import { registerBrandRoutes } from './server/brand.js';
 import { registerOrganicRoutes, registerOrganicPublicRoutes } from './server/organicPosts.js';
 import { registerImportRoutes } from './server/importOld.js';
+import { registerMirrorRoutes } from './server/igMirror.js';
 import { registerSwitcherRoutes } from './server/switcher.js';
 import { registerAnalystCron, registerAnalystRoutes } from './server/analyst.js';
 import { registerHealthCron, registerHealthRoutes } from './server/healthCheck.js';
@@ -108,6 +109,7 @@ export async function createApp({ serveFrontend }: { serveFrontend: boolean }) {
   registerOrganicRoutes(app);
   // what was published before: Facebook / Instagram + the old system's history → this module.
   registerImportRoutes(app);
+  registerMirrorRoutes(app);
 
   app.use('/api', (_req, res) => res.status(404).json({ success: false, error: 'not-found' }));
 

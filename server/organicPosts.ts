@@ -255,13 +255,23 @@ export async function publishDue(): Promise<any[]> {
     if (Date.now() - t0 > 45000) break;
     await runWithTenant({ tenantId: String(d.tenant_id), email: 'תזמון אוטומטי', role: 'system' }, async () => {
       try {
-        const row = await claim(String(d.id), String(d.tenant_id), ['scheduled']);
+        let row = await claim(String(d.id), String(d.tenant_id), ['scheduled']);
         if (!row) return;
+        const prep = await (await import('./igMirror.js')).prepareMirror(row);
+        if (prep.stop) { out.push({ id: String(d.id), tenantId: String(d.tenant_id), stopped: prep.stop }); return; }
+        row = prep.row;
+        if (prep.downloaded) { // the video was just downloaded from Facebook - it goes to Instagram in the next run (one function has 60s)
+          await p.query(`UPDATE mk_posts SET status='scheduled', updated_at=now() WHERE id=$1 AND tenant_id=$2 AND status='publishing'`, [row.id, row.tenant_id]);
+          out.push({ id: String(d.id), tenantId: String(d.tenant_id), status: 'video copied, next run' });
+          return;
+        }
         const done = await publishRow(row);
         out.push({ id: String(d.id), tenantId: String(d.tenant_id), status: done?.status });
       } catch (e: any) { out.push({ id: String(d.id), error: e?.message }); }
     });
   }
+  // 📸 the automatic Facebook → Instagram copy, with the time left (each business at most every 3 hours)
+  try { out.push({ igMirror: await (await import('./igMirror.js')).syncAllMirrors(t0 + 55000) }); } catch (e: any) { out.push({ igMirror: e?.message }); }
   return out;
 }
 
@@ -508,7 +518,8 @@ export function registerOrganicRoutes(app: express.Express) {
     if (!db()) return res.json(noDb);
     try {
       const p = await ensureOrganicTables();
-      const r = await p.query(`DELETE FROM mk_posts WHERE id=$1 AND tenant_id=$2 AND status IN ('draft','scheduled','failed') RETURNING id`, [String(req.params.id).replace(/\D/g, '') || 0, currentTenant()]);
+      const r = await p.query(`DELETE FROM mk_posts WHERE id=$1 AND tenant_id=$2 AND status IN ('draft','scheduled','failed') RETURNING id, external_key`, [String(req.params.id).replace(/\D/g, '') || 0, currentTenant()]);
+      if (String(r.rows[0]?.external_key || '').startsWith('igm:')) await (await import('./igMirror.js')).skipMirror(String(r.rows[0].external_key).slice(4));
       res.json(r.rows[0] ? { success: true } : { success: false, error: 'אפשר למחוק רק טיוטה, פוסט מתוזמן או שנכשל (פוסט שעלה נמחק בפייסבוק / באינסטגרם)' });
     } catch (e) { fail(res, e); }
   });
@@ -562,10 +573,14 @@ export function registerOrganicRoutes(app: express.Express) {
       const t = currentTenant(), id = String(req.params.id).replace(/\D/g, '') || '0';
       const cur = (await p.query('SELECT * FROM mk_posts WHERE id=$1 AND tenant_id=$2', [id, t])).rows[0];
       if (!cur) return res.json({ success: false, error: 'הפוסט לא נמצא' });
-      const pr = problems(cur, true);
+      const mirrorVideo = String(cur.external_key || '').startsWith('igm:') && cur.kind === 'video' && !(cur.media || []).length; // its video comes from Facebook
+      const pr = problems(cur, true).filter(x => !(mirrorVideo && x === 'חסר סרטון'));
       if (pr.length) return res.json({ success: false, error: pr.join(' · ') });
-      const row = await claim(id, t, ['draft', 'scheduled', 'failed']);
+      let row = await claim(id, t, ['draft', 'scheduled', 'failed']);
       if (!row) return res.json({ success: false, error: 'הפוסט כבר מתפרסם או פורסם' });
+      const prep = await (await import('./igMirror.js')).prepareMirror(row);
+      if (prep.stop) return res.json({ success: false, error: prep.stop });
+      row = prep.row;
       const done = await publishRow(row);
       res.json({ success: done.status === 'published', post: await fullPost(done), error: done.status === 'published' ? undefined : done.error });
     } catch (e) { fail(res, e); }

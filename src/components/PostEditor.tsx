@@ -39,6 +39,13 @@ export default function PostEditor({ id, startAt, planId, onClose, onChanged }: 
     fetch('/api/brand').then(r => r.json()).then(x => x?.success && setBrand({ fixedTexts: x.brand.fixedTexts || [], logo: x.brand.logo || null })).catch(() => {});
   }, [id]);
 
+  // 📸 a Facebook post (imported from the Page): its Instagram copy, or the button that makes one
+  const isFbOnly = !!post?.imported && post.platforms.includes('fb') && !post.platforms.includes('ig');
+  const [igCopy, setIgCopy] = useState<PostFull | null | undefined>(undefined);
+  useEffect(() => {
+    if (!isFbOnly || !post) return;
+    fetch(`/api/organic/posts/${post.id}/mirror-ig`).then(r => r.json()).then(x => setIgCopy(x?.success ? x.copy : null)).catch(() => setIgCopy(null));
+  }, [isFbOnly, post?.id]);
   const locked = post?.status === 'published' || post?.status === 'publishing' || post?.status === 'fb_scheduled';
   const set = (patch: Partial<Draft>) => setD(prev => ({ ...prev, ...patch }));
   const togglePf = (p: Platform) => set({ platforms: d.platforms.includes(p) ? d.platforms.filter(x => x !== p) : [...d.platforms, p] });
@@ -136,6 +143,14 @@ export default function PostEditor({ id, startAt, planId, onClose, onChanged }: 
     if (!confirm('למחוק את הפוסט?')) return;
     const x = await json(`/api/organic/posts/${post!.id}`, undefined, 'DELETE');
     if (x?.success) { onChanged(); onClose(); } else setMsg(x?.error || 'המחיקה נכשלה');
+  });
+  const mirrorIg = () => run('ig', async () => {
+    const later = post!.status === 'fb_scheduled';
+    if (!confirm(later ? 'לתזמן את הפוסט גם לאינסטגרם, לאותה שעה שהוא מתוזמן בפייסבוק?' : 'לפרסם את הפוסט גם באינסטגרם? הוא יעלה תוך דקות.')) return;
+    const x = await json(`/api/organic/posts/${post!.id}/mirror-ig`, {});
+    if (!x?.success) { setMsg(x?.error || 'לא הצלחנו להכין את הפוסט לאינסטגרם'); return; }
+    setIgCopy(x.post); onChanged();
+    setMsg(x.existed ? '✓ כבר יש לפוסט הזה העתק לאינסטגרם' : later ? '✓ תוזמן גם לאינסטגרם לאותה שעה' : '✓ יעלה לאינסטגרם תוך דקות');
   });
   const duplicate = () => run('dup', async () => {
     const x = await json(`/api/organic/posts/${post!.id}/duplicate`);
@@ -305,6 +320,12 @@ export default function PostEditor({ id, startAt, planId, onClose, onChanged }: 
 
         {post && locked && (
           <div className="flex flex-wrap items-center gap-2 pt-1">
+            {isFbOnly && igCopy === null && <button onClick={mirrorIg} disabled={!!busy} className="bg-pink-600 text-white font-bold rounded-lg px-3 py-2">{busy === 'ig' ? 'מכין…' : status === 'fb_scheduled' ? '📸 תזמן גם באינסטגרם' : '📸 פרסם גם באינסטגרם'}</button>}
+            {isFbOnly && igCopy && <span className="text-xs bg-pink-50 text-pink-800 rounded-lg px-2 py-1">📸 אינסטגרם: {igCopy.status === 'published'
+              ? <>פורסם {igCopy.results?.ig?.permalink && <a href={igCopy.results.ig.permalink} target="_blank" rel="noreferrer" className="underline">לפוסט</a>}</>
+              : igCopy.status === 'scheduled' ? `יעלה ${igCopy.scheduledAt ? new Date(igCopy.scheduledAt).toLocaleString('he-IL', { day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit' }) : ''}`
+              : igCopy.status === 'failed' ? `נכשל - ${igCopy.error || ''}` : igCopy.error || 'טיוטה'}
+              {' '}<button onClick={() => { const c = igCopy; onClose(); setTimeout(() => window.dispatchEvent(new CustomEvent('mk-open-post', { detail: c.id })), 0); }} className="underline font-bold">פתח</button></span>}
             <button onClick={duplicate} disabled={!!busy} className="bg-[#075E54] text-white font-bold rounded-lg px-3 py-2">📋 שכפל כפוסט חדש</button>
             {post.imported && <span className="text-xs text-gray-500">⬇ מיובא מהמערכת הישנה / מ-Meta</span>}
             {status === 'fb_scheduled' && <span className="text-xs text-purple-700">פייסבוק תפרסם אותו בעצמה במועד שנקבע; שינוי או ביטול - ב-Meta Business Suite</span>}
