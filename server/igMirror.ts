@@ -21,7 +21,7 @@ import { gget, metaErr } from './campaignOptimizer.js';
 import { db } from './db.js';
 import { FB_FIELDS, importOne } from './importOld.js';
 import { pageCredsForCurrentBusiness } from './metaAdsSnapshot.js';
-import { ensureOrganicTables, fullPost } from './organicPosts.js';
+import { ensureOrganicTables, fullPost, outPost } from './organicPosts.js';
 import { currentTenant, currentUser, runWithTenant } from './tenant.js';
 
 const MAX_VIDEO = 80 * 1024 * 1024;
@@ -87,14 +87,15 @@ async function copyAsset(id: string): Promise<string> {
   return nid;
 }
 
-const fbIdOf = (row: any) => String(row.external_key || '').replace(/^fb:/, '');
+// the Facebook post id: an imported row's key, or the id our own publisher got back
+const fbIdOf = (row: any): string => String(row.external_key || '').startsWith('fb:') ? String(row.external_key).slice(3) : String(row.results?.fb?.ok && row.results.fb.id || '');
 
 // Makes the Instagram copy of an imported Facebook row (or returns the one already there).
 export async function mirrorRow(fb: any, when: Date, by: string): Promise<{ ok: boolean; post?: any; existed?: boolean; error?: string }> {
   const p = await tables();
   const t = currentTenant();
   const fbId = fbIdOf(fb);
-  if (!fb.external_key?.startsWith('fb:')) return { ok: false, error: 'זה לא פוסט פייסבוק מיובא' };
+  if (!fbId) return { ok: false, error: 'הפוסט עוד לא נמצא בפייסבוק (אם הוא עוד לא פורסם - סמנו בו גם אינסטגרם)' };
   if ((fb.platforms || []).includes('ig') || fb.results?.ig?.ok) return { ok: false, error: 'הפוסט כבר פורסם גם באינסטגרם' };
   const have = (await p.query('SELECT * FROM mk_posts WHERE tenant_id=$1 AND external_key=$2', [t, `igm:${fbId}`])).rows[0];
   if (have) return { ok: true, post: have, existed: true };
@@ -174,10 +175,10 @@ export async function syncMirror(opts: { force?: boolean; deadline?: number } = 
 
   const sch = await gget(`${creds.pageId}/scheduled_posts`, creds.accessToken, { fields: FB_FIELDS, limit: '100' });
   if (!sch.ok) res.errors.push(`פייסבוק (מתוזמנים): ${metaErr(sch.data)}`);
-  const pub = await gget(`${creds.pageId}/published_posts`, creds.accessToken, { fields: FB_FIELDS, limit: '15' });
+  const pub = await gget(`${creds.pageId}/published_posts`, creds.accessToken, { fields: FB_FIELDS, limit: '25' });
   if (!pub.ok) res.errors.push(`פייסבוק (פורסמו): ${metaErr(pub.data)}`);
   const scheduled: any[] = sch.ok ? sch.data.data || [] : [];
-  const published: any[] = (pub.ok ? pub.data.data || [] : []).filter((x: any) => Date.now() - +new Date(x.created_time) < 7 * 24 * 3600 * 1000);
+  const published: any[] = (pub.ok ? pub.data.data || [] : []).filter((x: any) => Date.now() - +new Date(x.created_time) < 14 * 24 * 3600 * 1000);
 
   // 1. into mk_posts (new ones, and a scheduled one that went live since)
   const rows = new Map<string, any>();
@@ -302,15 +303,36 @@ export function registerMirrorRoutes(app: express.Express) {
     } catch (e: any) { res.json({ success: false, error: e?.message }); }
   });
 
+  // The Facebook posts that could go to Instagram: scheduled ahead on Facebook, or published in the last 14 days
+  // (imported or published by us), each with its Instagram copy if there is one. The screen runs a sync first.
+  app.get('/api/organic/ig-mirror/candidates', async (_req, res) => {
+    if (!db()) return res.json(noDb);
+    try {
+      const p = await tables();
+      const t = currentTenant();
+      const rows = (await p.query(`SELECT * FROM mk_posts WHERE tenant_id=$1 AND platforms ? 'fb' AND NOT platforms ? 'ig'
+        AND ((status='fb_scheduled' AND scheduled_at > now() - interval '1 hour') OR (status='published' AND COALESCE(published_at, scheduled_at) > now() - interval '14 days'))
+        ORDER BY scheduled_at DESC NULLS LAST LIMIT 80`, [t])).rows;
+      const copies = new Map<string, any>();
+      for (const c of (await p.query(`SELECT * FROM mk_posts WHERE tenant_id=$1 AND external_key LIKE 'igm:%'`, [t])).rows) copies.set(String(c.external_key).slice(4), c);
+      const items = rows.filter(r => fbIdOf(r)).map(r => {
+        const c = copies.get(fbIdOf(r));
+        return { post: outPost(r, false), copy: c ? { id: String(c.id), status: c.status, scheduledAt: c.scheduled_at, error: c.error, permalink: c.results?.ig?.permalink || null } : null };
+      });
+      res.json({ success: true, items });
+    } catch (e: any) { res.json({ success: false, error: e?.message }); }
+  });
+
   // which Facebook posts already have an Instagram copy (for the editor)
   app.get('/api/organic/posts/:id/mirror-ig', async (req, res) => {
     if (!db()) return res.json(noDb);
     try {
       const p = await tables();
       const t = currentTenant();
-      const fb = (await p.query('SELECT external_key FROM mk_posts WHERE id=$1 AND tenant_id=$2', [String(req.params.id).replace(/\D/g, '') || 0, t])).rows[0];
-      if (!fb?.external_key?.startsWith('fb:')) return res.json({ success: true, copy: null });
-      const c = (await p.query('SELECT * FROM mk_posts WHERE tenant_id=$1 AND external_key=$2', [t, `igm:${fb.external_key.slice(3)}`])).rows[0];
+      const fb = (await p.query('SELECT external_key, results FROM mk_posts WHERE id=$1 AND tenant_id=$2', [String(req.params.id).replace(/\D/g, '') || 0, t])).rows[0];
+      const fbId = fb ? fbIdOf(fb) : '';
+      if (!fbId) return res.json({ success: true, copy: null });
+      const c = (await p.query('SELECT * FROM mk_posts WHERE tenant_id=$1 AND external_key=$2', [t, `igm:${fbId}`])).rows[0];
       res.json({ success: true, copy: c ? await fullPost(c) : null });
     } catch (e: any) { res.json({ success: false, error: e?.message }); }
   });

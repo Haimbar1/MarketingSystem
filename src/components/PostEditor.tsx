@@ -40,7 +40,7 @@ export default function PostEditor({ id, startAt, planId, onClose, onChanged }: 
   }, [id]);
 
   // 📸 a Facebook post (imported from the Page): its Instagram copy, or the button that makes one
-  const isFbOnly = !!post?.imported && post.platforms.includes('fb') && !post.platforms.includes('ig');
+  const isFbOnly = !!post && post.platforms.includes('fb') && !post.platforms.includes('ig') && (!!post.imported || post.status === 'published');
   const [igCopy, setIgCopy] = useState<PostFull | null | undefined>(undefined);
   useEffect(() => {
     if (!isFbOnly || !post) return;
