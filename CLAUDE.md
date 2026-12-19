@@ -87,8 +87,9 @@ Haim is non-technical and tests live — no staging. Push carefully.
 "האופטיקה החברתית פרדס חנה-כרכור", owned by Business Manager "האופטיקה הטובה" (`1158526886428253`):
 Page `1544275992093198`, ads account `act_1164674812812249`, Instagram `@optica_hatova` (on the Page),
 WhatsApp 050-305-4731 (Phone Number ID `1412964588564367`, owned by עסק חכם — the templates are there).
-Pixel / dataset `1152136937034551` is shared with אמירים (owned by צביקה שור); the branches are told apart by
-`custom_data.branch` (`pardes_hanna` / `amirim` / later `shlomi`) — that's the CRM's CAPI, not this repo.
+Conversions API (the CRM's, not this repo): פרדס חנה sends to אמירים' own pixel with אמירים' token, told apart by
+`custom_data.branch` (`pardes_hanna` / `amirim` / later `shlomi`). `1152136937034551`, named in the note as the
+shared dataset, refused the token ("(#100) Missing Permission").
 Token: the system user **Sync** (צביקה שור) was given the Page (Ads, Insights, Leads) and the ads account
 (Manage campaigns), so its existing token covers the branch — check its scopes with `debug_token`.
 **In this app the branch is a business like any other** (one ads account per portal business): its own portal
