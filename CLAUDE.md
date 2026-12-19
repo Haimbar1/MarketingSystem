@@ -82,6 +82,21 @@ Haim is non-technical and tests live — no staging. Push carefully.
 5. CRM buyers → custom audience → lookalike, refreshed.
 6. Organic posts move here from WhastAppSystem (its `facebook-posts` routes, `FacebookPostView.tsx`, the video maker…), gradually; the old screen stays there until the new one works.
 
+## The Pardes Hanna branch (Haim's notes, 2026-12-19; no secrets here)
+
+"האופטיקה החברתית פרדס חנה-כרכור", owned by Business Manager "האופטיקה הטובה" (`1158526886428253`):
+Page `1544275992093198`, ads account `act_1164674812812249`, Instagram `@optica_hatova` (on the Page),
+WhatsApp 050-305-4731 (Phone Number ID `1412964588564367`, owned by עסק חכם — the templates are there).
+Pixel / dataset `1152136937034551` is shared with אמירים (owned by צביקה שור); the branches are told apart by
+`custom_data.branch` (`pardes_hanna` / `amirim` / later `shlomi`) — that's the CRM's CAPI, not this repo.
+Token: the system user **Sync** (צביקה שור) was given the Page (Ads, Insights, Leads) and the ads account
+(Manage campaigns), so its existing token covers the branch — check its scopes with `debug_token`.
+**In this app the branch is a business like any other** (one ads account per portal business): its own portal
+business with the vault keys FB_ADS_ACCESS_TOKEN (Sync), FB_AD_ACCOUNT_ID, FB_PAGE_ID, FB_PAGE_ACCESS_TOKEN;
+approvers + `mk_wa_settings.template` (one of 4731's templates; the optics' default template is tenant 1 only).
+Open on 19.12: no payment method on the ads account, the ads account not yet linked to the pixel.
+WhatsApp 054-540-4183 (אמירים' live bot) and 050-310-0790 above it: never touch.
+
 ## How it's built
 
 - React 19 + Vite + Tailwind 4, no router; Express, run as one Vercel function (`api/index.ts` wraps `createApp({ serveFrontend: false })` from `server.ts`; `vercel.json` sends `/api/:path*` there — a new standalone `api/*.ts` needs its own rewrite before it). Locally `npm run dev` (Vite in middleware mode).
