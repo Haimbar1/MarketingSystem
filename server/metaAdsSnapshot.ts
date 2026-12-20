@@ -115,6 +115,15 @@ const PIXEL_FIELDS = ['id', 'name', 'last_fired_time', 'is_unavailable', 'creati
 const LEAD_FORM_FIELDS = ['id', 'name', 'status', 'locale', 'questions', 'privacy_policy_url', 'thank_you_page', 'context_card', 'created_time', 'leads_count', 'is_optimized_for_quality'];
 const INSIGHT_FIELDS = ['campaign_id', 'adset_id', 'spend', 'impressions', 'reach', 'frequency', 'clicks', 'ctr', 'cpm', 'actions', 'cost_per_action_type'];
 
+// another business's ads token + account (only for a business the signed-in person may also open - foreignBase.ts)
+export async function adsCredsForTenant(tenant: string): Promise<Creds | null> {
+  const token = (await tenantSecret('FB_ADS_ACCESS_TOKEN', tenant)).trim();
+  let accountId = normAccount(await tenantSecret('FB_AD_ACCOUNT_ID', tenant));
+  if (!accountId && tenant === OPTICS_TENANT) accountId = OPTICS_ACCOUNT;
+  if (!token || !accountId) return null;
+  return { token, accountId };
+}
+
 export async function adsCredsForCurrentBusiness(): Promise<Creds | null> {
   const token = (await tenantSecret('FB_ADS_ACCESS_TOKEN')).trim();
   let accountId = normAccount(await tenantSecret('FB_AD_ACCOUNT_ID'));

@@ -7,7 +7,7 @@ import { SESSION_HEADER, sessionFromPortalToken, verifySession } from './session
 const MODULE_KEY = 'marketing';
 const portalBase = () => (process.env.PORTAL_URL || 'https://portal.smartesek.com').replace(/\/+$/, '');
 
-async function callPortal(endpoint: string, email: string, extra: Record<string, unknown> = {}) {
+export async function callPortal(endpoint: string, email: string, extra: Record<string, unknown> = {}) {
   const token = jwt.sign({ email }, process.env.SSO_SHARED_SECRET || '', { expiresIn: '30s' });
   const r = await fetch(`${portalBase()}/api/sso/${endpoint}`, {
     method: 'POST',

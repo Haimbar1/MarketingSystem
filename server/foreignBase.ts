@@ -13,6 +13,9 @@
 //    in the result). A pixel in the promoted object stays (the branches share one).
 import { gget, metaErr } from './campaignOptimizer.js';
 import { tenantSecret } from './secrets.js';
+import { adsCredsForTenant } from './metaAdsSnapshot.js';
+import { callPortal } from './switcher.js';
+import { currentTenant, currentUser } from './tenant.js';
 
 // never the optics' old account (CLAUDE.md)
 const NEVER = new Set(['act_1114184800477395']);
@@ -26,6 +29,70 @@ const leadsOf = (row: any) => {
 };
 
 export function foreignAllowed(accountId: string) { return !NEVER.has(accountId); }
+
+// ---- the person's other businesses (Haim, same day — "give it Amirim's token, its own token surely won't
+// see Amirim"): the businesses the portal says the signed-in person may open this module in. Their own
+// ads token reads their campaigns; nothing is written with it. ----
+const bizCache = new Map<string, { at: number; list: { id: string; name: string }[] }>();
+export async function userOtherBusinesses(): Promise<{ id: string; name: string }[]> {
+  const email = currentUser()?.email;
+  if (!email || !process.env.SSO_SHARED_SECRET) return [];
+  const hit = bizCache.get(email);
+  let list = hit && Date.now() - hit.at < 300_000 ? hit.list : null;
+  if (!list) {
+    const r = await callPortal('tenants', email, { moduleKey: 'marketing' }).catch(() => null);
+    list = (r?.ok && Array.isArray(r.data?.tenants) ? r.data.tenants : []).map((t: any) => ({ id: String(t.id ?? t.tenantId ?? ''), name: String(t.name || t.id || '') })).filter((t: any) => t.id);
+    bizCache.set(email, { at: Date.now(), list: list! });
+  }
+  return list!.filter(t => t.id !== currentTenant());
+}
+
+async function accountCampaigns(accountId: string, token: string, kindOf: (st: any) => string, extra: Record<string, any>) {
+  const [camps, ins, sets] = await Promise.all([
+    gget(`${accountId}/campaigns`, token, { fields: 'id,name,objective,effective_status', limit: '100' }),
+    gget(`${accountId}/insights`, token, { level: 'campaign', date_preset: 'last_30d', fields: 'campaign_id,spend,actions', limit: '200' }),
+    gget(`${accountId}/adsets`, token, { fields: 'campaign_id,destination_type,optimization_goal', limit: '300' }),
+  ]);
+  if (!camps.ok) return { error: metaErr(camps.data), list: [] as any[] };
+  const kinds = new Map<string, string>();
+  for (const st of (sets.ok ? sets.data?.data || [] : [])) if (!kinds.has(String(st.campaign_id))) kinds.set(String(st.campaign_id), kindOf(st));
+  const by = new Map<string, any>((ins.ok ? ins.data?.data || [] : []).map((r: any) => [String(r.campaign_id), r]));
+  const list = (camps.data?.data || []).filter((c: any) => !['DELETED', 'ARCHIVED'].includes(String(c.effective_status)))
+    .map((c: any) => ({ id: String(c.id), name: c.name, objective: c.objective, status: c.effective_status, spend30: Number(by.get(String(c.id))?.spend) || 0, leads30: leadsOf(by.get(String(c.id))), kind: kinds.get(String(c.id)) || 'other', accountId, foreign: true, ...extra }));
+  return { list };
+}
+
+// the campaigns of the person's other businesses, each read with that business's own token
+export async function otherBusinessBases(ownAccountId: string, kindOf: (st: any) => string): Promise<{ list: any[]; errs: string[] }> {
+  const errs: string[] = [];
+  const out: any[] = [];
+  await Promise.all((await userOtherBusinesses()).slice(0, 6).map(async b => {
+    const creds = await adsCredsForTenant(b.id).catch(() => null);
+    if (!creds || creds.accountId === ownAccountId || !foreignAllowed(creds.accountId)) return;
+    const r = await accountCampaigns(creds.accountId, creds.token, kindOf, { accountName: b.name, sourceTenant: b.id });
+    if (r.error) errs.push(`${b.name}: ${r.error}`);
+    out.push(...r.list);
+  }));
+  return { list: out, errs };
+}
+
+// Which token reads this base: a stored source business (a draft made earlier by someone allowed in both),
+// else this business's own token if it can, else the first of the person's other businesses whose token can.
+export async function baseReadCreds(campaignId: string, own: { token: string; accountId: string }, sourceTenant?: string | null): Promise<{ token: string; sourceTenant: string | null }> {
+  if (sourceTenant && sourceTenant !== currentTenant()) {
+    const c = await adsCredsForTenant(sourceTenant).catch(() => null);
+    if (c) return { token: c.token, sourceTenant };
+  }
+  const mine = await gget(campaignId, own.token, { fields: 'id' });
+  if (mine.ok && mine.data?.id) return { token: own.token, sourceTenant: null };
+  for (const b of await userOtherBusinesses().catch(() => [])) {
+    const c = await adsCredsForTenant(b.id).catch(() => null);
+    if (!c) continue;
+    const r = await gget(campaignId, c.token, { fields: 'id' });
+    if (r.ok && r.data?.id) return { token: c.token, sourceTenant: b.id };
+  }
+  return { token: own.token, sourceTenant: null };
+}
 
 // the campaigns of the other ad accounts this token sees: `me/adaccounts`, the ad accounts of the Business
 // Manager that owns this account (owned + client), and any account the person pasted (`extra`). Returns
@@ -112,8 +179,9 @@ async function ownLeadForm(pageId: string, adsToken: string, wantName: string): 
 // Swaps the other account's objects in `base` (in place) for this business's. `map` is the media already
 // copied (kept on the draft). Returns { error } before anything is created, or { pending } while copied
 // videos are still processing at Meta (try again in a minute), else notes for the result.
-export async function localizeBase(base: any, opts: { token: string; accountId: string; map: ForeignMap; post: Post; deadline: number }): Promise<{ error?: string; pending?: boolean; notes: string[]; map: ForeignMap }> {
+export async function localizeBase(base: any, opts: { token: string; readToken?: string; accountId: string; map: ForeignMap; post: Post; deadline: number }): Promise<{ error?: string; pending?: boolean; notes: string[]; map: ForeignMap }> {
   const { token, accountId, map, post } = opts;
+  const readToken = opts.readToken || token; // the source account's objects are read with its own token
   const notes: string[] = [];
   const foreignAcc = String(base.foreign?.accountId || '').replace(/^act_/, '');
   const ownPage = (await tenantSecret('FB_PAGE_ID').catch(() => '')).trim();
@@ -127,7 +195,7 @@ export async function localizeBase(base: any, opts: { token: string; accountId: 
   let formId = '';
   if (forms.size) {
     const first = [...forms][0];
-    const nm = await gget(first, token, { fields: 'name' });
+    const nm = await gget(first, readToken, { fields: 'name' });
     const form = await ownLeadForm(ownPage, token, nm.ok ? String(nm.data?.name || '') : '');
     if (!form) return { error: 'בדף הפייסבוק של העסק אין טופס לידים פעיל. צרו טופס בדף (אפשר לשכפל את הטופס של הקמפיין המקורי בספריית הטפסים) ואז "אשר והעלה" שוב.', notes, map };
     formId = form.id;
@@ -137,16 +205,24 @@ export async function localizeBase(base: any, opts: { token: string; accountId: 
   // pictures: copied into this account's library
   for (const h of collect(creatives, ['hash', 'image_hash'])) {
     if (map.images[h]) continue;
-    const r = await post(`${accountId}/adimages`, token, { copy_from: { source_account_id: foreignAcc, hash: h } });
-    const imgs = r.data?.images || {};
-    const nh = (Object.values(imgs)[0] as any)?.hash;
+    let r = await post(`${accountId}/adimages`, token, { copy_from: { source_account_id: foreignAcc, hash: h } });
+    let nh = (Object.values(r.data?.images || {})[0] as any)?.hash;
+    if (!r.ok || !nh) {
+      // this token can't see the source account: the picture is downloaded (read with the source's token) and uploaded
+      const src = await gget(`act_${foreignAcc}/adimages`, readToken, { hashes: JSON.stringify([h]), fields: 'hash,url,name' });
+      const url = src.data?.data?.[0]?.url;
+      if (url) {
+        const bin = await fetch(url, { signal: AbortSignal.timeout(20000) }).then(x => (x.ok ? x.arrayBuffer() : null)).catch(() => null);
+        if (bin) { r = await post(`${accountId}/adimages`, token, { bytes: Buffer.from(bin).toString('base64'), name: `copy_${h.slice(0, 8)}.jpg` }); nh = (Object.values(r.data?.images || {})[0] as any)?.hash; }
+      }
+    }
     if (!r.ok || !nh) return { error: `העתקת תמונה מהחשבון המקורי נכשלה: ${metaErr(r.data)}`, notes, map };
     map.images[h] = String(nh);
   }
   // videos: uploaded again from their source, then waited for
   for (const v of collect(creatives, ['video_id'])) {
     if (map.videos[v]) continue;
-    const src = await gget(v, token, { fields: 'source,title' });
+    const src = await gget(v, readToken, { fields: 'source,title' });
     if (!src.ok || !src.data?.source) { map.videos[v] = { id: v, kept: true, ready: true }; notes.push('סרטון אחד לא הועתק (מטא לא נתנה לקרוא אותו) - נשאר הסרטון המקורי'); continue; }
     const up = await post(`${accountId}/advideos`, token, { file_url: src.data.source, name: String(src.data.title || `copy ${v}`).slice(0, 100) });
     if (!up.ok || !up.data?.id) return { error: `העתקת סרטון מהחשבון המקורי נכשלה: ${metaErr(up.data)}`, notes, map };

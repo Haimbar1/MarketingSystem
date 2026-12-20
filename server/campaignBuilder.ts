@@ -24,7 +24,7 @@ import { creativeWithMedia, Media } from './adMedia.js';
 import { fixAssetRules, cleanDof } from './assetRules.js';
 import { instagramIdFor, withInstagram, postCreative } from './instagram.js';
 import { tenantSecret } from './secrets.js';
-import { foreignBases, foreignAllowed, localizeBase, type ForeignMap } from './foreignBase.js';
+import { foreignBases, foreignAllowed, localizeBase, otherBusinessBases, baseReadCreds, type ForeignMap } from './foreignBase.js';
 
 // ---------- the campaign's kind: where the ad leads (Haim, 2026-11-20 - "where is it set that it's a
 // WhatsApp campaign?": a draft named "וואטסאפ" was a lead-form campaign, copied from a lead-form base) ----------
@@ -306,22 +306,25 @@ const SYSTEM = `אתה מנהל קמפיינים בכיר של Meta לעסק ק�
 
 // ---------- reading the base ----------
 
-export async function readBase(creds: { token: string; accountId: string }, campaignId: string) {
-  const { token, accountId } = creds;
+export async function readBase(creds: { token: string; accountId: string }, campaignId: string, opts: { sourceTenant?: string | null } = {}) {
+  const { accountId } = creds;
+  // a base of another business the person may also open is read with that business's own token
+  const rc = await baseReadCreds(campaignId, creds, opts.sourceTenant);
+  const token = rc.token;
   const [account, campaign, adsets, ins] = await Promise.all([
-    gget(accountId, token, { fields: 'currency,min_daily_budget' }),
+    gget(accountId, creds.token, { fields: 'currency,min_daily_budget' }),
     gget(campaignId, token, { fields: 'id,name,objective,status,effective_status,buying_type,bid_strategy,daily_budget,lifetime_budget,special_ad_categories,account_id' }),
     gget(`${campaignId}/adsets`, token, { fields: 'id,name,status,effective_status,optimization_goal,billing_event,bid_strategy,bid_amount,bid_constraints,daily_budget,lifetime_budget,targeting,promoted_object,destination_type,attribution_spec,pacing_type,value_rule_set_id,value_rules_applied,dsa_beneficiary,dsa_payor', limit: '50' }),
     gget(`${campaignId}/insights`, token, { level: 'adset', date_preset: 'last_30d', fields: 'adset_id,spend,actions', limit: '100' }),
   ]);
   if (!campaign.ok) throw new Error(metaErr(campaign.data));
   // a campaign of another ad account this token sees = a base copied across (server/foreignBase.ts)
-  let foreign: { accountId: string; accountName: string } | null = null;
+  let foreign: { accountId: string; accountName: string; sourceTenant: string | null } | null = null;
   if (String(campaign.data?.account_id || '') && `act_${campaign.data.account_id}` !== accountId) {
     const fa = `act_${campaign.data.account_id}`;
     if (!foreignAllowed(fa)) throw new Error('אי אפשר להשתמש בקמפיין מהחשבון הזה');
     const an = await gget(fa, token, { fields: 'name' });
-    foreign = { accountId: fa, accountName: String(an.data?.name || fa) };
+    foreign = { accountId: fa, accountName: String(an.data?.name || fa), sourceTenant: rc.sourceTenant };
   }
   const leadsBy = new Map<string, number>((ins.ok ? ins.data?.data || [] : []).map((r: any) => [String(r.adset_id), leadsOf(r)]));
   const sets: any[] = adsets.ok ? adsets.data?.data || [] : [];
@@ -337,7 +340,7 @@ export async function readBase(creds: { token: string; accountId: string }, camp
   const toIls = (minor: any) => (minor == null || minor === '' ? null : Math.round((Number(minor) / 100) * (currency === 'ILS' || !rate ? 1 : rate)));
   const cbo = !!(campaign.data.daily_budget || campaign.data.lifetime_budget);
   return {
-    foreign, ownPageId: '' as string,
+    foreign, ownPageId: '' as string, readToken: token,
     campaign: campaign.data, adsets: sets, best, bestLeads30: leadsBy.get(String(best.id)) || 0, baseAds,
     currency, rate, cbo, minDailyMinor: Number(account.data?.min_daily_budget) || 0,
     baseDailyIls: cbo ? toIls(campaign.data.daily_budget) : toIls(best.daily_budget),
@@ -434,8 +437,16 @@ export async function listBases(opts: { foreign?: boolean; extra?: string[] } = 
       const list = (camps.data?.data || []).map((c: any) => ({ id: String(c.id), name: c.name, objective: c.objective, status: c.effective_status, spend30: Number(by.get(String(c.id))?.spend) || 0, leads30: leadsOf(by.get(String(c.id))), kind: kinds.get(String(c.id)) || 'other' }))
         .sort((a: any, b: any) => b.leads30 - a.leads30 || b.spend30 - a.spend30);
       // + the campaigns of other ad accounts the same token sees (a new branch starts from a proven one)
-      const other = !opts.foreign ? { list: [], why: '' } : await foreignBases(creds.token, creds.accountId, (st: any) => kindOf(st), opts.extra || []).catch((e: any) => ({ list: [], why: String(e?.message || e) }));
-      return ({ success: true, campaigns: [...list, ...other.list], foreignWhy: other.why || undefined });
+      if (!opts.foreign) return ({ success: true, campaigns: list });
+      // + the person's other businesses (each read with its own token), + other accounts this token sees
+      const [biz, other] = await Promise.all([
+        otherBusinessBases(creds.accountId, (st: any) => kindOf(st)).catch((e: any) => ({ list: [] as any[], errs: [String(e?.message || e)] })),
+        foreignBases(creds.token, creds.accountId, (st: any) => kindOf(st), opts.extra || []).catch((e: any) => ({ list: [] as any[], why: String(e?.message || e) })),
+      ]);
+      const seen = new Set(biz.list.map((c: any) => c.id));
+      const all = [...biz.list, ...other.list.filter((c: any) => !seen.has(c.id))].sort((a: any, b: any) => b.leads30 - a.leads30 || b.spend30 - a.spend30);
+      const why = all.length ? '' : [...biz.errs, other.why].filter(Boolean).join(' · ');
+      return ({ success: true, campaigns: [...list, ...all], foreignWhy: why || undefined });
     } catch (e: any) {
       return ({ success: false, error: e?.message });
     }
@@ -493,7 +504,7 @@ export async function publishDraft(draftId: number): Promise<any> {
       if (!row) return ({ success: false, error: 'הטיוטה לא נמצאה' });
       if (row.status !== 'draft') return ({ success: false, error: 'הטיוטה כבר הועלתה', published: row.published });
       const draft: Draft = cleanDraft(row.draft, row.context);
-      const base = await readBase(creds, String(row.base_campaign_id));
+      const base = await readBase(creds, String(row.base_campaign_id), { sourceTenant: row.context?.foreign?.sourceTenant });
       const ctx = contextOf(base);
       const problems = draftProblems(draft, ctx);
       if (problems.length) return ({ success: false, error: problems.join(' · ') });
@@ -690,7 +701,7 @@ async function draftMedia(draft: Draft, token: string): Promise<Media[] | string
 async function localizeIfForeign(p: any, row: any, base: Base, creds: { token: string; accountId: string }, deadline: number): Promise<{ error?: string; notes: string[] }> {
   if (!base.foreign) return { notes: [] };
   const map: ForeignMap = row.context?.foreignMap || { images: {}, videos: {} };
-  const out = await localizeBase(base, { token: creds.token, accountId: creds.accountId, map, post, deadline });
+  const out = await localizeBase(base, { token: creds.token, readToken: base.readToken, accountId: creds.accountId, map, post, deadline });
   await p.query(`UPDATE mk_drafts SET context = COALESCE(context, '{}'::jsonb) || jsonb_build_object('foreignMap', $2::jsonb) WHERE id = $1`, [row.id, JSON.stringify(out.map)]);
   if (out.pending) return { error: '⏳ הסרטונים של הקמפיין המקורי מועתקים לחשבון של העסק ומטא עוד מעבדת אותם. לחצו שוב בעוד דקה - שום דבר עוד לא נוצר.', notes: [] };
   if (out.error) return { error: out.error, notes: [] };
@@ -706,7 +717,7 @@ export async function retryFailedAds(draftId: number): Promise<any> {
   const row = r.rows[0];
   if (!row || row.status !== 'published' || !row.published?.adsetId) return { success: false, error: 'אין כאן סט מודעות להוסיף אליו' };
   const draft: Draft = cleanDraft(row.draft, row.context);
-  const base = await readBase(creds, String(row.base_campaign_id));
+  const base = await readBase(creds, String(row.base_campaign_id), { sourceTenant: row.context?.foreign?.sourceTenant });
   const loc = await localizeIfForeign(p, row, base, creds, Date.now() + 25000);
   if (loc.error) return { success: false, error: loc.error };
   const media = await draftMedia(draft, creds.token);

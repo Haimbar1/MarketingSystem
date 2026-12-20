@@ -273,7 +273,7 @@ export default function NewCampaignBuilder({ onBack, openDraftId }: { onBack: ()
                       for (const b of bases.filter(b => b.foreign)) groups.set(b.accountName || b.accountId || '', [...(groups.get(b.accountName || b.accountId || '') || []), b]);
                       return <>
                         {own.length > 0 && <optgroup label="הקמפיינים של העסק">{own.map(opt)}</optgroup>}
-                        {[...groups.entries()].map(([name, list]) => <optgroup key={name} label={`מחשבון אחר: ${name}`}>{list.map(opt)}</optgroup>)}
+                        {[...groups.entries()].map(([name, list]) => <optgroup key={name} label={`מעסק / חשבון אחר: ${name}`}>{list.map(opt)}</optgroup>)}
                       </>;
                     })()}
                   </select>
