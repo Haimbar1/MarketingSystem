@@ -58,6 +58,7 @@ export default function NewCampaignBuilder({ onBack, openDraftId }: { onBack: ()
   const [activated, setActivated] = useState(false);
   const [saved, setSaved] = useState<{ briefs: any[]; drafts: any[]; published: any[] } | null>(null);
   const [notice, setNotice] = useState('');
+  const [needForm, setNeedForm] = useState('');
 
   // a campaign of another ad account (Haim, 2026-12-20 - Pardes Hanna has none; "Amirim's campaign"):
   // the accounts the token finds by itself, plus one the person pasted (kept in the browser)
@@ -228,12 +229,22 @@ export default function NewCampaignBuilder({ onBack, openDraftId }: { onBack: ()
   const publish = async () => {
     if (!draft || !draftId) return;
     if (!window.confirm(`להעלות למטא את הקמפיין "${draft.name}"?\n\nהוא ייווצר מושהה - שום כסף לא יוצא עד שתלחצו "▶️ להפעיל את הקמפיין".`)) return;
-    setBusy('publish'); setError('');
+    setBusy('publish'); setError(''); setNeedForm('');
     try {
       const d = await fetch(`/api/meta-ads/drafts/${draftId}/publish`, { method: 'POST' }).then(r => r.json());
-      if (!d?.success) { setError(d?.error || 'ההעלאה נכשלה'); return; }
+      if (!d?.success) { setError(d?.error || 'ההעלאה נכשלה'); setNeedForm(d?.needForm || ''); return; }
       setResult(d);
     } catch (e: any) { setError(e?.message || 'שגיאת רשת'); } finally { setBusy(''); }
+  };
+
+  // the Page has no lead form: copy the base campaign's form here (the one form this campaign needs)
+  const copyNeededForm = async () => {
+    if (!needForm || !draftId) return;
+    setBusy('publish');
+    const d = await fetch('/api/lead-forms/copy', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ formId: needForm, draftId }) }).then(r => r.json()).catch(() => ({ success: false, error: 'שגיאת רשת' }));
+    setBusy('');
+    if (d?.success) { setNeedForm(''); setError(''); setNotice(`📋 הטופס "${d.name}" הועתק לדף של העסק${d.notes?.length ? ` (${d.notes.join(' · ')})` : ''}. עכשיו "אשר והעלה" שוב.`); }
+    else setError(d?.error || 'העתקת הטופס נכשלה');
   };
 
   const activate = async () => {
@@ -360,6 +371,8 @@ export default function NewCampaignBuilder({ onBack, openDraftId }: { onBack: ()
           </div>
         )}
         {error && <p className="text-xs text-red-700 bg-red-50 rounded-lg p-2 whitespace-pre-wrap">{error}</p>}
+        {needForm && <button onClick={copyNeededForm} disabled={!!busy} className="bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold rounded-lg px-3 py-1.5 disabled:opacity-50">{busy === 'publish' ? 'מעתיק…' : '📋 העתק את הטופס של הקמפיין המקורי לדף של העסק'}</button>}
+        {draft && notice && <p className="text-xs text-green-800 bg-green-50 rounded-lg p-2">{notice}</p>}
 
         {/* 2. the draft */}
         {draft && ctx && !result && (

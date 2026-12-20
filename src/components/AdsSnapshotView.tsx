@@ -11,6 +11,7 @@ import MyVideos from './MyVideos';
 import { useHealthCount } from './HealthCheckPanel';
 import AnalystView from './AnalystView';
 import { VideoWatch } from './MediaPerformance';
+import LeadFormsPanel from './LeadFormsPanel';
 
 type Part = { ok: boolean; data: any[]; error?: string; droppedFields?: string[] };
 type Snapshot = {
@@ -308,6 +309,7 @@ export default function AdsSnapshotView() {
   const [analyst, setAnalyst] = useState<false | { tab?: 'recs' | 'changes' | 'campaign' | 'status'; focus?: { id: string; name: string }; video?: { jobId: number; videoId: string } }>(false);
   const [videosOpen, setVideosOpen] = useState(false);
   const [approversOpen, setApproversOpen] = useState(false);
+  const [formsOpen, setFormsOpen] = useState(false);
   const [ownCampaigns, setOwnCampaigns] = useState<string[]>([]);
   useEffect(() => { fetch('/api/meta-ads/deletable').then(r => r.json()).then(d => { if (d?.success) setOwnCampaigns(d.campaigns || []); }).catch(() => {}); }, [snap]);
   // "🗑️" only on campaigns this system created (Haim, 2026-11-20) - final in Meta
@@ -387,6 +389,7 @@ export default function AdsSnapshotView() {
             <button onClick={() => setAnalyst({ tab: 'status' })} title="בדיקת תקינות יומית של הקמפיינים" className={`text-[11px] font-bold rounded-md px-2 py-1 whitespace-nowrap border ${healthFails ? 'bg-red-50 border-red-300 text-red-700' : 'bg-white border-gray-300 text-gray-700'}`}>🩺 תקינות{healthFails ? ` (${healthFails})` : ''}</button>
             <button onClick={() => setBuilding(true)} className="bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-bold rounded-md px-2 py-1 whitespace-nowrap">✨ קמפיין חדש</button>
             <button onClick={() => setVideosOpen(o => !o)} className={`text-[11px] font-bold rounded-md px-2 py-1 whitespace-nowrap ${videosOpen ? 'bg-purple-700 text-white' : 'bg-purple-600 hover:bg-purple-700 text-white'}`}>🎬 סרטונים</button>
+            <button onClick={() => setFormsOpen(o => !o)} title="טפסי הלידים של הדף: רשימה, העתקה מעסק אחר, ארכיון" className={`text-[11px] font-bold rounded-md px-2 py-1 whitespace-nowrap border ${formsOpen ? 'bg-gray-200 border-gray-400' : 'bg-white border-gray-300 text-gray-700'}`}>📋 טפסים</button>
             <span className="flex-1" />
             <button onClick={() => setApproversOpen(o => !o)} title="הגדרות: מורשים לאשר בוואטסאפ" className={`p-1.5 rounded-md text-base leading-none ${approversOpen ? 'bg-gray-200' : 'hover:bg-gray-100'}`}>⚙️</button>
             <button onClick={load} disabled={loading} title="קרא שוב" className="p-1.5 rounded-md hover:bg-gray-100 text-gray-600 disabled:opacity-50">
@@ -413,6 +416,7 @@ export default function AdsSnapshotView() {
 
         <div className="p-4 space-y-3">
           {approversOpen && <WaApprovers onClose={() => setApproversOpen(false)} />}
+          {formsOpen && <LeadFormsPanel onClose={() => setFormsOpen(false)} />}
           {videosOpen && <MyVideos onOpen={(jobId, videoId) => { setVideosOpen(false); setAnalyst({ video: { jobId, videoId } }); }} />}
           {loading && !snap && <p className="text-sm text-gray-500 flex items-center gap-2"><Loader2 className="w-4 h-4 animate-spin" /> קורא את כל הקמפיינים מחשבון המודעות…</p>}
           {error && <p className="text-sm text-red-700 bg-red-50 rounded-lg p-3">{error}</p>}

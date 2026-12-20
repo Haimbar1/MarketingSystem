@@ -14,7 +14,7 @@
 import { gget, metaErr } from './campaignOptimizer.js';
 import { metaErrWithAccess } from './writeAccess.js';
 import { tenantSecret } from './secrets.js';
-import { adsCredsForTenant } from './metaAdsSnapshot.js';
+import { adsCredsForTenant, pageCredsForCurrentBusiness } from './metaAdsSnapshot.js';
 import { callPortal } from './switcher.js';
 import { currentTenant, currentUser } from './tenant.js';
 
@@ -164,8 +164,9 @@ function swap(o: any, fn: (k: string, v: any) => any): any {
 }
 
 async function ownLeadForm(pageId: string, adsToken: string, wantName: string): Promise<{ id: string; name: string } | null> {
+  const pc = await pageCredsForCurrentBusiness().catch(() => null);
   const pageToken = (await tenantSecret('FB_PAGE_ACCESS_TOKEN').catch(() => '')).trim();
-  for (const t of [pageToken, adsToken].filter(Boolean)) {
+  for (const t of [pc?.accessToken, pageToken, adsToken].filter(Boolean) as string[]) {
     const r = await gget(`${pageId}/leadgen_forms`, t, { fields: 'id,name,status,created_time', limit: '100' });
     if (!r.ok) continue;
     const forms: any[] = (r.data?.data || []).filter((f: any) => String(f.status || 'ACTIVE') === 'ACTIVE');
@@ -180,7 +181,7 @@ async function ownLeadForm(pageId: string, adsToken: string, wantName: string): 
 // Swaps the other account's objects in `base` (in place) for this business's. `map` is the media already
 // copied (kept on the draft). Returns { error } before anything is created, or { pending } while copied
 // videos are still processing at Meta (try again in a minute), else notes for the result.
-export async function localizeBase(base: any, opts: { token: string; readToken?: string; accountId: string; map: ForeignMap; post: Post; deadline: number }): Promise<{ error?: string; pending?: boolean; notes: string[]; map: ForeignMap }> {
+export async function localizeBase(base: any, opts: { token: string; readToken?: string; accountId: string; map: ForeignMap; post: Post; deadline: number }): Promise<{ error?: string; pending?: boolean; needForm?: string; notes: string[]; map: ForeignMap }> {
   const { token, accountId, map, post } = opts;
   const readToken = opts.readToken || token; // the source account's objects are read with its own token
   const notes: string[] = [];
@@ -198,7 +199,7 @@ export async function localizeBase(base: any, opts: { token: string; readToken?:
     const first = [...forms][0];
     const nm = await gget(first, readToken, { fields: 'name' });
     const form = await ownLeadForm(ownPage, token, nm.ok ? String(nm.data?.name || '') : '');
-    if (!form) return { error: 'בדף הפייסבוק של העסק אין טופס לידים פעיל. צרו טופס בדף (אפשר לשכפל את הטופס של הקמפיין המקורי בספריית הטפסים) ואז "אשר והעלה" שוב.', notes, map };
+    if (!form) return { error: 'בדף הפייסבוק של העסק אין טופס לידים פעיל. אפשר להעתיק לכאן את הטופס של הקמפיין המקורי בלחיצה (הכפתור למטה), ואז "אשר והעלה" שוב.', needForm: first, notes, map };
     formId = form.id;
     notes.push(`טופס הלידים: "${form.name}" מהדף של העסק`);
   }

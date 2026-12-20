@@ -511,7 +511,7 @@ export async function publishDraft(draftId: number): Promise<any> {
       if (problems.length) return ({ success: false, error: problems.join(' · ') });
       const { token, accountId } = creds;
       const loc = await localizeIfForeign(p, row, base, creds, Date.now() + 15000);
-      if (loc.error) return ({ success: false, error: loc.error });
+      if (loc.error) return ({ success: false, error: loc.error, needForm: loc.needForm });
       const minorFromIls = (ils: number) => Math.round((ils / (base.currency === 'ILS' || !base.rate ? 1 : base.rate)) * 100);
       const budgetMinor = Math.max(minorFromIls(draft.dailyBudgetIls), base.minDailyMinor || 0);
       const steps: string[] = [];
@@ -701,13 +701,13 @@ async function draftMedia(draft: Draft, token: string): Promise<Media[] | string
 }
 
 // a base from another ad account: its Page / form / media swapped for this business's (server/foreignBase.ts)
-async function localizeIfForeign(p: any, row: any, base: Base, creds: { token: string; accountId: string }, deadline: number): Promise<{ error?: string; notes: string[] }> {
+async function localizeIfForeign(p: any, row: any, base: Base, creds: { token: string; accountId: string }, deadline: number): Promise<{ error?: string; needForm?: string; notes: string[] }> {
   if (!base.foreign) return { notes: [] };
   const map: ForeignMap = row.context?.foreignMap || { images: {}, videos: {} };
   const out = await localizeBase(base, { token: creds.token, readToken: base.readToken, accountId: creds.accountId, map, post, deadline });
   await p.query(`UPDATE mk_drafts SET context = COALESCE(context, '{}'::jsonb) || jsonb_build_object('foreignMap', $2::jsonb) WHERE id = $1`, [row.id, JSON.stringify(out.map)]);
   if (out.pending) return { error: '⏳ הסרטונים של הקמפיין המקורי מועתקים לחשבון של העסק ומטא עוד מעבדת אותם. לחצו שוב בעוד דקה - שום דבר עוד לא נוצר.', notes: [] };
-  if (out.error) return { error: out.error, notes: [] };
+  if (out.error) return { error: out.error, needForm: out.needForm, notes: [] };
   return { notes: [`הבסיס מחשבון אחר ("${base.foreign.accountName}") - הועתק לחשבון של העסק`, ...out.notes] };
 }
 

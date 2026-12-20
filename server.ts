@@ -11,6 +11,7 @@ import { registerAdsSnapshotRoutes } from './server/metaAdsSnapshot.js';
 import { registerOptimizerRoutes } from './server/campaignOptimizer.js';
 import { registerAdMediaRoutes } from './server/adMedia.js';
 import { registerBuilderRoutes } from './server/campaignBuilder.js';
+import { registerLeadFormRoutes } from './server/leadForms.js';
 import { registerChatRoutes, registerBotRoutes } from './server/campaignChat.js';
 import { registerDeleteRoutes } from './server/deleteObjects.js';
 import { registerAdEditRoutes } from './server/adEdits.js';
@@ -86,6 +87,8 @@ export async function createApp({ serveFrontend }: { serveFrontend: boolean }) {
   registerAdMediaRoutes(app);
   // A new campaign from an instruction (draft → review → published PAUSED).
   registerBuilderRoutes(app);
+  // 📋 the Page's lead forms: list, copy chosen forms from another business, archive / reactivate
+  registerLeadFormRoutes(app);
   registerChatRoutes(app);
   registerDeleteRoutes(app);
   registerAdEditRoutes(app);

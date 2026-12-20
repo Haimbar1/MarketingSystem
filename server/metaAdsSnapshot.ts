@@ -183,8 +183,12 @@ export async function buildAdsSnapshot(creds: Creds, page: PageCreds) {
 // The business's Facebook Page (for its lead forms): FB_PAGE_ID + FB_PAGE_ACCESS_TOKEN from the
 // vault. The saved token may be a user / system-user token - turned into the Page's own token.
 export async function pageCredsForCurrentBusiness(): Promise<PageCreds> {
-  const pageId = (await tenantSecret('FB_PAGE_ID')).trim();
-  const token = (await tenantSecret('FB_PAGE_ACCESS_TOKEN')).trim();
+  return pageCredsForTenant(currentTenant());
+}
+// another business's Page (lead forms of the person's other businesses - leadForms.ts)
+export async function pageCredsForTenant(tenant: string): Promise<PageCreds> {
+  const pageId = (await tenantSecret('FB_PAGE_ID', tenant)).trim();
+  const token = (await tenantSecret('FB_PAGE_ACCESS_TOKEN', tenant)).trim();
   if (!pageId || !token) return null;
   const r = await graph(pageId, token, { fields: 'access_token' });
   return { pageId, accessToken: r.ok && typeof r.data?.access_token === 'string' && r.data.access_token ? r.data.access_token : token };
