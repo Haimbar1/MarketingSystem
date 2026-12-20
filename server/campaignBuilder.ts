@@ -373,7 +373,7 @@ export function contextOf(b: Base) {
 
 export function registerBuilderRoutes(app: express.Express) {
   // the campaigns to start from, the one with the most leads in 30 days first
-  app.get('/api/meta-ads/builder/bases', async (_req, res) => res.json(await listBases({ foreign: true })));
+  app.get('/api/meta-ads/builder/bases', async (req, res) => res.json(await listBases({ foreign: true, extra: String(req.query.extra || '').split(',').map(x => x.trim()).filter(Boolean).slice(0, 3) })));
 
   // 🎤 a voice instruction → text (the browser records, Gemini transcribes)
   app.post('/api/transcribe', express.raw({ type: () => true, limit: '4mb' }), async (req, res) => {
@@ -418,7 +418,7 @@ export function registerBuilderRoutes(app: express.Express) {
   });
 }
 
-export async function listBases(opts: { foreign?: boolean } = {}): Promise<any> {
+export async function listBases(opts: { foreign?: boolean; extra?: string[] } = {}): Promise<any> {
     try {
       const creds = await adsCredsForCurrentBusiness();
       if (!creds) return ({ success: false, error: 'חסר טוקן פרסום של פייסבוק בפורטל' });
@@ -434,8 +434,8 @@ export async function listBases(opts: { foreign?: boolean } = {}): Promise<any> 
       const list = (camps.data?.data || []).map((c: any) => ({ id: String(c.id), name: c.name, objective: c.objective, status: c.effective_status, spend30: Number(by.get(String(c.id))?.spend) || 0, leads30: leadsOf(by.get(String(c.id))), kind: kinds.get(String(c.id)) || 'other' }))
         .sort((a: any, b: any) => b.leads30 - a.leads30 || b.spend30 - a.spend30);
       // + the campaigns of other ad accounts the same token sees (a new branch starts from a proven one)
-      const other = !opts.foreign ? [] : await foreignBases(creds.token, creds.accountId, (st: any) => kindOf(st)).catch(() => []);
-      return ({ success: true, campaigns: [...list, ...other] });
+      const other = !opts.foreign ? { list: [], why: '' } : await foreignBases(creds.token, creds.accountId, (st: any) => kindOf(st), opts.extra || []).catch((e: any) => ({ list: [], why: String(e?.message || e) }));
+      return ({ success: true, campaigns: [...list, ...other.list], foreignWhy: other.why || undefined });
     } catch (e: any) {
       return ({ success: false, error: e?.message });
     }

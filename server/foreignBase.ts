@@ -27,10 +27,31 @@ const leadsOf = (row: any) => {
 
 export function foreignAllowed(accountId: string) { return !NEVER.has(accountId); }
 
-// the campaigns of the other ad accounts this token sees
-export async function foreignBases(token: string, ownAccountId: string, kindOf: (st: any) => string): Promise<any[]> {
-  const acc = await gget('me/adaccounts', token, { fields: 'id,name,account_status', limit: '50' });
-  const accounts = (acc.ok ? acc.data?.data || [] : []).filter((a: any) => a.id !== ownAccountId && foreignAllowed(String(a.id)) && Number(a.account_status) !== 2).slice(0, 5);
+// the campaigns of the other ad accounts this token sees: `me/adaccounts`, the ad accounts of the Business
+// Manager that owns this account (owned + client), and any account the person pasted (`extra`). Returns
+// `why` when none was found, with Meta's own answers, so the screen can say what is missing.
+export async function foreignBases(token: string, ownAccountId: string, kindOf: (st: any) => string, extra: string[] = []): Promise<{ list: any[]; why: string }> {
+  const found = new Map<string, any>();
+  const errs: string[] = [];
+  const add = (a: any) => { if (a?.id && a.id !== ownAccountId && foreignAllowed(String(a.id)) && Number(a.account_status) !== 2 && !found.has(a.id)) found.set(a.id, a); };
+  const me = await gget('me/adaccounts', token, { fields: 'id,name,account_status', limit: '50' });
+  if (me.ok) (me.data?.data || []).forEach(add); else errs.push(`me/adaccounts: ${metaErr(me.data)}`);
+  const own = await gget(ownAccountId, token, { fields: 'business{id,name}' });
+  const biz = own.data?.business?.id;
+  if (biz) {
+    for (const edge of ['owned_ad_accounts', 'client_ad_accounts']) {
+      const r = await gget(`${biz}/${edge}`, token, { fields: 'id,name,account_status', limit: '50' });
+      if (r.ok) (r.data?.data || []).forEach(add); else errs.push(`${edge}: ${metaErr(r.data)}`);
+    }
+  }
+  for (const x of extra) {
+    const id = `act_${String(x).replace(/\D/g, '')}`;
+    if (id === 'act_') continue;
+    if (!foreignAllowed(id)) { errs.push(`${id}: החשבון הזה לא בשימוש`); continue; }
+    const r = await gget(id, token, { fields: 'id,name,account_status' });
+    if (r.ok && r.data?.id) { found.delete(r.data.id); add(r.data); } else errs.push(`${id}: ${metaErr(r.data)}`);
+  }
+  const accounts = [...found.values()].slice(0, 6);
   const out: any[] = [];
   await Promise.all(accounts.map(async (a: any) => {
     const [camps, ins, sets] = await Promise.all([
@@ -38,7 +59,7 @@ export async function foreignBases(token: string, ownAccountId: string, kindOf: 
       gget(`${a.id}/insights`, token, { level: 'campaign', date_preset: 'last_30d', fields: 'campaign_id,spend,actions', limit: '200' }),
       gget(`${a.id}/adsets`, token, { fields: 'campaign_id,destination_type,optimization_goal', limit: '300' }),
     ]);
-    if (!camps.ok) return;
+    if (!camps.ok) { errs.push(`${a.name || a.id}: ${metaErr(camps.data)}`); return; }
     const kinds = new Map<string, string>();
     for (const st of (sets.ok ? sets.data?.data || [] : [])) if (!kinds.has(String(st.campaign_id))) kinds.set(String(st.campaign_id), kindOf(st));
     const by = new Map<string, any>((ins.ok ? ins.data?.data || [] : []).map((r: any) => [String(r.campaign_id), r]));
@@ -47,7 +68,8 @@ export async function foreignBases(token: string, ownAccountId: string, kindOf: 
       out.push({ id: String(c.id), name: c.name, objective: c.objective, status: c.effective_status, spend30: Number(by.get(String(c.id))?.spend) || 0, leads30: leadsOf(by.get(String(c.id))), kind: kinds.get(String(c.id)) || 'other', accountId: String(a.id), accountName: a.name || a.id, foreign: true });
     }
   }));
-  return out.sort((x, y) => y.leads30 - x.leads30 || y.spend30 - x.spend30);
+  const why = out.length ? '' : (errs.length ? errs.join(' · ') : 'הטוקן של העסק לא רואה אף חשבון מודעות אחר');
+  return { list: out.sort((x, y) => y.leads30 - x.leads30 || y.spend30 - x.spend30), why };
 }
 
 // every value under one of these keys, anywhere in the object

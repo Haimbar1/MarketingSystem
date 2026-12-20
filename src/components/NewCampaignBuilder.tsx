@@ -59,12 +59,29 @@ export default function NewCampaignBuilder({ onBack, openDraftId }: { onBack: ()
   const [saved, setSaved] = useState<{ briefs: any[]; drafts: any[]; published: any[] } | null>(null);
   const [notice, setNotice] = useState('');
 
-  useEffect(() => {
-    fetch('/api/meta-ads/builder/bases').then(r => r.json()).then(d => {
-      if (d?.success) { setBases(d.campaigns); if (d.campaigns[0]) setBaseId(d.campaigns[0].id); }
-      else setError(d?.error || 'לא הצלחנו לקרוא את הקמפיינים');
+  // a campaign of another ad account (Haim, 2026-12-20 - Pardes Hanna has none; "Amirim's campaign"):
+  // the accounts the token finds by itself, plus one the person pasted (kept in the browser)
+  const [foreignWhy, setForeignWhy] = useState('');
+  const [extraAcc, setExtraAcc] = useState(() => { try { return localStorage.getItem('mk_extra_ad_account') || ''; } catch { return ''; } });
+  const [extraInput, setExtraInput] = useState('');
+  const loadBases = (extra = extraAcc) => {
+    setBases(null);
+    fetch(`/api/meta-ads/builder/bases${extra ? `?extra=${encodeURIComponent(extra)}` : ''}`).then(r => r.json()).then(d => {
+      if (d?.success) {
+        setBases(d.campaigns); setForeignWhy(d.foreignWhy || '');
+        setBaseId(id => (d.campaigns.some((c: any) => c.id === id) ? id : d.campaigns[0]?.id || ''));
+      } else setError(d?.error || 'לא הצלחנו לקרוא את הקמפיינים');
     }).catch(() => setError('שגיאת רשת'));
-  }, []);
+  };
+  useEffect(() => { loadBases(); }, []);
+  const addAccount = () => {
+    const t = extraInput.trim();
+    const m = t.match(/act[=_](\d{6,})/) || t.match(/(\d{6,})/);
+    if (!m) { setError('לא מצאתי מזהה חשבון מודעות - הדביקו מספר כמו 950741540610683 או קישור ממנהל המודעות'); return; }
+    setError(''); setExtraAcc(m[1]); setExtraInput('');
+    try { localStorage.setItem('mk_extra_ad_account', m[1]); } catch { /* storage blocked */ }
+    loadBases(m[1]);
+  };
 
   useEffect(() => {
     fetch('/api/meta-ads/wa-approval/settings').then(r => r.json()).then(d => { if (d?.success) setApprovers(d.approvers || []); }).catch(() => {});
@@ -260,7 +277,23 @@ export default function NewCampaignBuilder({ onBack, openDraftId }: { onBack: ()
                       </>;
                     })()}
                   </select>
-                ) : <span className="text-amber-700">אין קמפיינים בחשבון המודעות של העסק, והטוקן לא רואה חשבונות אחרים להעתיק מהם.</span>) : <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                ) : <span className="text-amber-700">אין קמפיינים בחשבון המודעות של העסק, ולא נמצא חשבון אחר להעתיק ממנו.</span>) : <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              </div>
+            )}
+            {chat.length === 0 && bases && (
+              <div className="text-xs space-y-1">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-gray-600">קמפיין מחשבון מודעות אחר (למשל אמירים):</span>
+                  <input value={extraInput} onChange={e => setExtraInput(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') addAccount(); }} placeholder="מזהה חשבון המודעות או קישור ממנהל המודעות" className={`${input} w-72 max-w-full`} dir="ltr" />
+                  <button onClick={addAccount} disabled={!extraInput.trim()} className={btn}>➕ הוסף</button>
+                  {extraAcc && <span className="text-gray-500" dir="ltr">act_{extraAcc}</span>}
+                </div>
+                {foreignWhy && !bases.some(b => b.foreign) && (
+                  <p className="text-amber-800 bg-amber-50 rounded-lg p-2">
+                    לא נמצאו קמפיינים בחשבון אחר. מה שמטא ענתה: <span dir="ltr" className="break-all">{foreignWhy}</span>
+                    <br />אם כתוב שאין הרשאה - צריך לתת למשתמש המערכת שהטוקן שלו בפורטל (Sync) גישה לחשבון המודעות של אמירים: Business Settings ← Users ← System users ← Sync ← Assign assets ← Ad accounts.
+                  </p>
+                )}
               </div>
             )}
             {chat.length === 0 && bases?.find(b => b.id === baseId)?.foreign && (
