@@ -163,19 +163,44 @@ function swap(o: any, fn: (k: string, v: any) => any): any {
   return o;
 }
 
-async function ownLeadForm(pageId: string, adsToken: string, wantName: string): Promise<{ id: string; name: string } | null> {
+// The tokens that may read / write this Page's lead forms, in order: the portal's Page token, the raw vault
+// Page token, the Page token the ads token gives, the ads token. Meta wants pages_manage_ads to read
+// `leadgen_forms` too — a token without it may answer an EMPTY list rather than an error (Haim, 2026-12-20:
+// the form was copied, yet publishing said "no form on the page"), so an empty answer moves to the next token.
+export async function pageFormTokens(pageId: string, adsToken?: string): Promise<{ label: string; token: string }[]> {
+  const out: { label: string; token: string }[] = [];
+  const add = (label: string, token?: string) => { if (token && !out.some(o => o.token === token)) out.push({ label, token }); };
   const pc = await pageCredsForCurrentBusiness().catch(() => null);
-  const pageToken = (await tenantSecret('FB_PAGE_ACCESS_TOKEN').catch(() => '')).trim();
-  for (const t of [pc?.accessToken, pageToken, adsToken].filter(Boolean) as string[]) {
-    const r = await gget(`${pageId}/leadgen_forms`, t, { fields: 'id,name,status,created_time', limit: '100' });
-    if (!r.ok) continue;
-    const forms: any[] = (r.data?.data || []).filter((f: any) => String(f.status || 'ACTIVE') === 'ACTIVE');
-    if (!forms.length) return null;
-    const same = wantName && forms.find(f => String(f.name).trim() === wantName.trim());
-    const pick = same || [...forms].sort((a, b) => String(b.created_time).localeCompare(String(a.created_time)))[0];
-    return { id: String(pick.id), name: String(pick.name || pick.id) };
+  add('טוקן הדף (FB_PAGE_ACCESS_TOKEN)', pc?.accessToken);
+  add('טוקן הדף (FB_PAGE_ACCESS_TOKEN)', (await tenantSecret('FB_PAGE_ACCESS_TOKEN').catch(() => '')).trim());
+  const ads = adsToken || (await tenantSecret('FB_ADS_ACCESS_TOKEN').catch(() => '')).trim();
+  if (ads) {
+    const via = await gget(pageId, ads, { fields: 'access_token' });
+    if (via.ok) add('טוקן הדף דרך טוקן הפרסום', via.data?.access_token);
+    add('טוקן הפרסום (FB_ADS_ACCESS_TOKEN)', ads);
   }
-  return null;
+  return out;
+}
+
+// The Page's forms, read with the first token that sees any
+export async function readPageForms(pageId: string, fields: string, adsToken?: string): Promise<{ forms: any[]; error?: string }> {
+  let error = '';
+  for (const t of await pageFormTokens(pageId, adsToken)) {
+    const r = await gget(`${pageId}/leadgen_forms`, t.token, { fields, limit: '100' });
+    if (!r.ok) { error = error || metaErr(r.data); continue; }
+    const forms: any[] = r.data?.data || [];
+    if (forms.length) return { forms };
+  }
+  return { forms: [], error: error || undefined };
+}
+
+async function ownLeadForm(pageId: string, adsToken: string, wantName: string): Promise<{ id: string; name: string } | null> {
+  const { forms: all } = await readPageForms(pageId, 'id,name,status,created_time', adsToken);
+  const forms = all.filter((f: any) => String(f.status || 'ACTIVE').toUpperCase() === 'ACTIVE');
+  if (!forms.length) return null;
+  const same = wantName && forms.find(f => String(f.name).trim() === wantName.trim());
+  const pick = same || [...forms].sort((a, b) => String(b.created_time).localeCompare(String(a.created_time)))[0];
+  return { id: String(pick.id), name: String(pick.name || pick.id) };
 }
 
 // Swaps the other account's objects in `base` (in place) for this business's. `map` is the media already

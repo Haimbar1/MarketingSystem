@@ -12,7 +12,7 @@
 import type express from 'express';
 import { gget, metaErr } from './campaignOptimizer.js';
 import { pageCredsForCurrentBusiness, pageCredsForTenant, adsCredsForCurrentBusiness, adsCredsForTenant } from './metaAdsSnapshot.js';
-import { userOtherBusinesses } from './foreignBase.js';
+import { userOtherBusinesses, pageFormTokens, readPageForms } from './foreignBase.js';
 import { db, ensureTables } from './db.js';
 import { currentTenant } from './tenant.js';
 
@@ -27,14 +27,22 @@ async function post(path: string, token: string, body: Record<string, any>) {
 }
 
 const LIST_FIELDS = 'id,name,status,locale,created_time,leads_count,questions{type,label,key}';
-async function pageForms(pageId: string, token: string) {
-  const r = await gget(`${pageId}/leadgen_forms`, token, { fields: LIST_FIELDS, limit: '100' });
-  if (!r.ok) return { error: metaErr(r.data), forms: [] as any[] };
-  const forms = (r.data?.data || []).map((f: any) => ({
+function formRows(list: any[]) {
+  return list.map((f: any) => ({
     id: String(f.id), name: f.name, status: f.status, locale: f.locale, created: f.created_time, leads: f.leads_count ?? null,
     questions: (f.questions || []).map((q: any) => q.label || q.type),
   })).sort((a: any, b: any) => String(b.created).localeCompare(String(a.created)));
-  return { forms };
+}
+// another business's Page, read with its own token
+async function pageForms(pageId: string, token: string) {
+  const r = await gget(`${pageId}/leadgen_forms`, token, { fields: LIST_FIELDS, limit: '100' });
+  if (!r.ok) return { error: metaErr(r.data), forms: [] as any[] };
+  return { forms: formRows(r.data?.data || []) };
+}
+// this business's Page, read with every token that may see its forms
+async function ownPageForms(pageId: string) {
+  const r = await readPageForms(pageId, LIST_FIELDS);
+  return { forms: formRows(r.forms), error: r.error };
 }
 
 // a form read in full; a field Meta doesn't know is dropped and asked again
@@ -115,12 +123,11 @@ export async function copyForm(formId: string, sourceTenant: string | null, priv
   const notes: string[] = [];
   // the tokens that may create it: the Page's own token (from the portal's Page token), the Page token the
   // ads token gives, the ads token itself — Meta wants pages_manage_ads on the one that writes
-  const writers: { label: string; token: string }[] = [{ label: 'טוקן הדף (FB_PAGE_ACCESS_TOKEN)', token: pc.accessToken }];
-  if (own?.token) {
-    const viaAds = await gget(pc.pageId, own.token, { fields: 'access_token' });
-    if (viaAds.ok && viaAds.data?.access_token && viaAds.data.access_token !== pc.accessToken) writers.push({ label: 'טוקן הדף דרך טוקן הפרסום', token: viaAds.data.access_token });
-    writers.push({ label: 'טוקן הפרסום (FB_ADS_ACCESS_TOKEN)', token: own.token });
-  }
+  const writers = await pageFormTokens(pc.pageId, own?.token);
+  // already on the Page (an earlier copy) — use it, don't make a second one
+  const existing = (await readPageForms(pc.pageId, 'id,name,status', own?.token)).forms
+    .find((f: any) => String(f.name).trim() === String(form.name).trim() && String(f.status || 'ACTIVE').toUpperCase() === 'ACTIVE');
+  if (existing) return { success: true, id: String(existing.id), name: form.name, existed: true, notes: ['הטופס כבר קיים בדף של העסק - משתמשים בו'] };
   let lastErr = '';
   let perm = false;
   let otherErr = ''; // a token that was allowed but Meta refused the form itself — that is the real problem
@@ -158,7 +165,7 @@ export function registerLeadFormRoutes(app: express.Express) {
     try {
       const pc = await pageCredsForCurrentBusiness().catch(() => null);
       if (!pc) return res.json({ success: false, error: 'חסר דף הפייסבוק של העסק בפורטל (FB_PAGE_ID + FB_PAGE_ACCESS_TOKEN)' });
-      const mine = await pageForms(pc.pageId, pc.accessToken);
+      const mine = await ownPageForms(pc.pageId);
       const others: any[] = [];
       if (req.query.others) {
         for (const b of (await userOtherBusinesses()).slice(0, 6)) {
@@ -200,10 +207,11 @@ export function registerLeadFormRoutes(app: express.Express) {
       const pc = await pageCredsForCurrentBusiness().catch(() => null);
       if (!pc) return res.json({ success: false, error: 'חסר דף הפייסבוק של העסק בפורטל' });
       const id = String(req.params.id).replace(/\D/g, '');
-      const mine = await pageForms(pc.pageId, pc.accessToken);
+      const mine = await ownPageForms(pc.pageId);
       if (!mine.forms.some((f: any) => f.id === id)) return res.json({ success: false, error: 'הטופס לא שייך לדף של העסק' });
-      const r = await post(id, pc.accessToken, { status });
-      res.json(r.ok ? { success: true } : { success: false, error: metaErr(r.data) });
+      let r: any = null;
+      for (const t of await pageFormTokens(pc.pageId)) { r = await post(id, t.token, { status }); if (r.ok) break; }
+      res.json(r?.ok ? { success: true } : { success: false, error: metaErr(r?.data) });
     } catch (e: any) { res.json({ success: false, error: e?.message || 'שגיאה' }); }
   });
 }
