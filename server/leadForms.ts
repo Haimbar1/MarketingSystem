@@ -71,8 +71,10 @@ function questionsOf(f: any) {
   return (f.questions || []).map((q: any) => {
     const o: any = { type: q.type };
     if (q.key) o.key = q.key;
-    if (q.type === 'CUSTOM' || q.label) o.label = q.label;
-    if (Array.isArray(q.options) && q.options.length) o.options = q.options.map((x: any) => ({ key: x.key, value: x.value }));
+    // label / options only on custom questions — Meta refuses them on its standard ones (#100/1892063)
+    const custom = q.type === 'CUSTOM';
+    if (custom && q.label) o.label = q.label;
+    if (custom && Array.isArray(q.options) && q.options.length) o.options = q.options.map((x: any) => ({ key: x.key, value: x.value }));
     if (q.inline_context) o.inline_context = q.inline_context;
     return o;
   });
@@ -121,7 +123,9 @@ export async function copyForm(formId: string, sourceTenant: string | null, priv
   }
   let lastErr = '';
   let perm = false;
+  let otherErr = ''; // a token that was allowed but Meta refused the form itself — that is the real problem
   for (const w of writers) {
+    let refused = false;
     for (const [body, left] of [[full, ''], [middle, 'עמוד התודה, כרטיס הפתיחה וההצהרה המשפטית'], [minimal, 'כל מה שמעבר לשאלות ולמדיניות הפרטיות']] as [Record<string, any>, string][]) {
       const r = await post(`${pc.pageId}/leadgen_forms`, w.token, body);
       if (r.ok && r.data?.id) {
@@ -130,9 +134,11 @@ export async function copyForm(formId: string, sourceTenant: string | null, priv
         return { success: true, id: String(r.data.id), name: form.name, notes };
       }
       lastErr = metaErr(r.data);
-      if (Number(r.data?.error?.code) === 200) { perm = true; break; } // a permission: the next token, not a smaller form
+      if (Number(r.data?.error?.code) === 200) { perm = true; refused = true; break; } // a permission: the next token, not a smaller form
     }
+    if (!refused && lastErr && !otherErr) otherErr = lastErr;
   }
+  if (otherErr) return { success: false, error: `יצירת הטופס בדף נכשלה: ${otherErr}` };
   if (!perm) return { success: false, error: `יצירת הטופס בדף נכשלה: ${lastErr}` };
   // which token is missing what (Haim, 2026-12-20 — "Requires pages_manage_ads permission")
   const lines: string[] = [];
