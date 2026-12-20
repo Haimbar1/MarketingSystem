@@ -238,11 +238,15 @@ export default function NewCampaignBuilder({ onBack, openDraftId }: { onBack: ()
   };
 
   // the Page has no lead form: copy the base campaign's form here (the one form this campaign needs)
-  const copyNeededForm = async () => {
+  const copyNeededForm = async (privacyUrl = '') => {
     if (!needForm || !draftId) return;
     setBusy('publish');
-    const d = await fetch('/api/lead-forms/copy', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ formId: needForm, draftId }) }).then(r => r.json()).catch(() => ({ success: false, error: 'שגיאת רשת' }));
+    const d = await fetch('/api/lead-forms/copy', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ formId: needForm, draftId, privacyUrl }) }).then(r => r.json()).catch(() => ({ success: false, error: 'שגיאת רשת' }));
     setBusy('');
+    if (!d?.success && d?.needPrivacy && !privacyUrl) {
+      const u = window.prompt('לא נמצא בטופס המקורי קישור למדיניות פרטיות. הדביקו כאן קישור למדיניות הפרטיות של העסק (https://...):', '');
+      if (u && u.trim()) return copyNeededForm(u.trim());
+    }
     if (d?.success) { setNeedForm(''); setError(''); setNotice(`📋 הטופס "${d.name}" הועתק לדף של העסק${d.notes?.length ? ` (${d.notes.join(' · ')})` : ''}. עכשיו "אשר והעלה" שוב.`); }
     else setError(d?.error || 'העתקת הטופס נכשלה');
   };
@@ -371,7 +375,7 @@ export default function NewCampaignBuilder({ onBack, openDraftId }: { onBack: ()
           </div>
         )}
         {error && <p className="text-xs text-red-700 bg-red-50 rounded-lg p-2 whitespace-pre-wrap">{error}</p>}
-        {needForm && <button onClick={copyNeededForm} disabled={!!busy} className="bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold rounded-lg px-3 py-1.5 disabled:opacity-50">{busy === 'publish' ? 'מעתיק…' : '📋 העתק את הטופס של הקמפיין המקורי לדף של העסק'}</button>}
+        {needForm && <button onClick={() => copyNeededForm()} disabled={!!busy} className="bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold rounded-lg px-3 py-1.5 disabled:opacity-50">{busy === 'publish' ? 'מעתיק…' : '📋 העתק את הטופס של הקמפיין המקורי לדף של העסק'}</button>}
         {draft && notice && <p className="text-xs text-green-800 bg-green-50 rounded-lg p-2">{notice}</p>}
 
         {/* 2. the draft */}

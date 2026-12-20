@@ -29,10 +29,16 @@ export default function LeadFormsPanel({ onClose }: { onClose: () => void }) {
     if (!window.confirm(`להעתיק ${ids.length === 1 ? 'טופס אחד' : `${ids.length} טפסים`} לדף של העסק?`)) return;
     setLog([]); setError('');
     const all = (data?.others || []).flatMap(o => o.forms);
+    let privacy = ''; // asked once, used for the rest
     for (const [i, id] of ids.entries()) {
       const f = all.find(x => x.id === id);
       setBusy(`מעתיק ${i + 1} מתוך ${ids.length}…`);
-      const d = await fetch('/api/lead-forms/copy', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ formId: id, sourceTenant: picked[id] }) }).then(r => r.json()).catch(() => ({ success: false, error: 'שגיאת רשת' }));
+      const send = (privacyUrl = '') => fetch('/api/lead-forms/copy', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ formId: id, sourceTenant: picked[id], privacyUrl }) }).then(r => r.json()).catch(() => ({ success: false, error: 'שגיאת רשת' }));
+      let d = await send(privacy);
+      if (!d?.success && d?.needPrivacy) {
+        const u = window.prompt(`לטופס "${f?.name || id}" לא נמצא קישור למדיניות פרטיות. הדביקו קישור למדיניות הפרטיות של העסק (https://...):`, privacy);
+        if (u && u.trim()) { privacy = u.trim(); d = await send(privacy); }
+      }
       setLog(l => [...l, d?.success ? `✅ "${f?.name || id}" הועתק${d.notes?.length ? ` — ${d.notes.join(' · ')}` : ''}` : `❌ "${f?.name || id}": ${d?.error || 'נכשל'}`]);
     }
     setBusy(''); setPicked({}); load();

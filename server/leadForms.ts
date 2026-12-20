@@ -40,7 +40,7 @@ async function pageForms(pageId: string, token: string) {
 // a form read in full; a field Meta doesn't know is dropped and asked again
 const FULL = ['name', 'questions{key,label,type,options,inline_context}', 'privacy_policy_url', 'follow_up_action_url', 'locale',
   'thank_you_page{title,body,button_type,button_text,website_url,business_phone_number,country_code}',
-  'context_card{title,style,content,button_text}', 'legal_content{custom_disclaimer{title,body,checkboxes{key,text,is_required,is_checked_by_default}}}',
+  'context_card{title,style,content,button_text}', 'legal_content{privacy_policy{url,link_text},custom_disclaimer{title,body,checkboxes{key,text,is_required,is_checked_by_default}}}',
   'is_optimized_for_quality', 'question_page_custom_headline', 'block_display_for_non_targeted_viewer'];
 async function readForm(formId: string, tokens: string[]): Promise<{ form?: any; error?: string }> {
   let last = '';
@@ -52,7 +52,16 @@ async function readForm(formId: string, tokens: string[]): Promise<{ form?: any;
       last = metaErr(r.data);
       const bad = String(r.data?.error?.message || '').match(/nonexisting field \(([^)]+)\)/)?.[1];
       if (!bad) break;
-      fields = fields.filter(f => !f.startsWith(bad));
+      const next = fields.filter(f => !f.startsWith(bad) && !f.includes(bad));
+      if (next.length === fields.length) break;
+      fields = next;
+    }
+    // a nested field Meta refuses: the privacy policy on its own, then the basics
+    const lc = await gget(formId, t, { fields: 'name,questions{key,label,type,options},privacy_policy_url,locale,follow_up_action_url' });
+    if (lc.ok && lc.data?.name) {
+      const pp = await gget(formId, t, { fields: 'legal_content{privacy_policy{url,link_text}}' });
+      if (pp.ok && pp.data?.legal_content) lc.data.legal_content = pp.data.legal_content;
+      return { form: lc.data };
     }
   }
   return { error: last || 'לא הצלחנו לקרוא את הטופס' };
@@ -69,7 +78,7 @@ function questionsOf(f: any) {
   });
 }
 
-export async function copyForm(formId: string, sourceTenant: string | null): Promise<any> {
+export async function copyForm(formId: string, sourceTenant: string | null, privacyUrl = ''): Promise<any> {
   const pc = await pageCredsForCurrentBusiness().catch(() => null);
   if (!pc) return { success: false, error: 'חסר דף הפייסבוק של העסק בפורטל (FB_PAGE_ID + FB_PAGE_ACCESS_TOKEN)' };
   const tokens: string[] = [];
@@ -84,10 +93,13 @@ export async function copyForm(formId: string, sourceTenant: string | null): Pro
   if (own) tokens.push(own.token);
   const { form, error } = await readForm(formId, tokens);
   if (!form) return { success: false, error: `קריאת הטופס המקורי נכשלה: ${error}` };
-  if (!form.privacy_policy_url) return { success: false, error: 'לטופס המקורי אין קישור למדיניות פרטיות - מטא לא תאפשר ליצור טופס בלעדיו' };
+  // the privacy policy: the old field, else legal_content (newer forms), else what the person typed
+  const pp = form.legal_content?.privacy_policy;
+  const ppUrl = String(form.privacy_policy_url || pp?.url || privacyUrl || '').trim();
+  if (!/^https?:\/\//i.test(ppUrl)) return { success: false, needPrivacy: true, error: 'לא מצאנו בטופס המקורי קישור למדיניות פרטיות, ומטא לא יוצרת טופס בלעדיו. הדביקו קישור למדיניות הפרטיות של העסק (למשל מהאתר) ונסו שוב.' };
   const minimal: Record<string, any> = {
     name: form.name, questions: questionsOf(form), locale: form.locale || 'he_IL',
-    privacy_policy: { url: form.privacy_policy_url, link_text: 'מדיניות פרטיות' },
+    privacy_policy: { url: ppUrl, link_text: pp?.link_text || 'מדיניות פרטיות' },
   };
   if (form.follow_up_action_url) minimal.follow_up_action_url = form.follow_up_action_url;
   const middle: Record<string, any> = { ...minimal };
@@ -148,7 +160,7 @@ export function registerLeadFormRoutes(app: express.Express) {
         if (!(await userOtherBusinesses()).some(b => b.id === want)) return res.json({ success: false, error: 'אין לך גישה לעסק הזה' });
         source = want;
       }
-      res.json(await copyForm(formId, source));
+      res.json(await copyForm(formId, source, String(req.body?.privacyUrl || '').slice(0, 500)));
     } catch (e: any) { res.json({ success: false, error: e?.message || 'שגיאה' }); }
   });
 
