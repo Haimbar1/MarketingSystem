@@ -15,7 +15,7 @@
 //     `create_campaign` (undo = archive it).
 import express from 'express';
 import { adsCredsForCurrentBusiness } from './metaAdsSnapshot.js';
-import { aiJson } from './ai.js';
+import { aiJson, transcribeAudio } from './ai.js';
 import { brandForAi } from './brand.js';
 import { db, ensureTables } from './db.js';
 import { currentTenant, currentUser } from './tenant.js';
@@ -24,6 +24,7 @@ import { creativeWithMedia, Media } from './adMedia.js';
 import { fixAssetRules, cleanDof } from './assetRules.js';
 import { instagramIdFor, withInstagram, postCreative } from './instagram.js';
 import { tenantSecret } from './secrets.js';
+import { foreignBases, foreignAllowed, localizeBase, type ForeignMap } from './foreignBase.js';
 
 // ---------- the campaign's kind: where the ad leads (Haim, 2026-11-20 - "where is it set that it's a
 // WhatsApp campaign?": a draft named "וואטסאפ" was a lead-form campaign, copied from a lead-form base) ----------
@@ -300,6 +301,7 @@ const SYSTEM = `אתה מנהל קמפיינים בכיר של Meta לעסק ק�
 אם יש agreed - זה מה שסוכם עם בעל העסק בשיחה לפני הבנייה (מיקום, תקציב, גיל, מסר...): לבנות בדיוק לפיו ולא לשנות דבר שסוכם.
 - waPrefill / waWelcome / waQuickReplies - רק כשהקמפיין מוביל לוואטסאפ (kind = "whatsapp" או base.kind = "whatsapp"), אחרת null: waPrefill = ההודעה שהלקוח שולח בלחיצה (גוף ראשון, קצרה, מכוונת לקבוע תור / בדיקה לפי ההצעה, למשל "היי, אשמח לקבוע בדיקת ראייה 👓"); waWelcome = משפט פתיחה של העסק שמזמין לקבוע; waQuickReplies = 2-3 כפתורים קצרים, הראשון לקביעת תור.
 - kind: "whatsapp" אם ההוראה (או agreed.kind) מבקשת שהמודעה תוביל לשיחה בוואטסאפ ו-base.kind אחר; אחרת null (כמו בבסיס).
+אם base.foreign קיים - הבסיס הוא קמפיין של סניף / חשבון אחר (base.foreign.accountName): לקחת ממנו את המבנה, ההצעה והסגנון, אבל לא להעתיק לטקסטים שם יישוב, כתובת, טלפון או שם סניף של החשבון ההוא; המיקום והפרטים לפי ההוראה וה-brand של העסק הזה.
 החזר JSON בלבד: { "name", "kind", "waPrefill", "waWelcome", "waQuickReplies", "dailyBudgetIls", "places", "ageMin", "ageMax", "genders", "texts": { "bodies": [], "titles": [], "descriptions": [] }, "explanation" }`;
 
 // ---------- reading the base ----------
@@ -313,7 +315,14 @@ export async function readBase(creds: { token: string; accountId: string }, camp
     gget(`${campaignId}/insights`, token, { level: 'adset', date_preset: 'last_30d', fields: 'adset_id,spend,actions', limit: '100' }),
   ]);
   if (!campaign.ok) throw new Error(metaErr(campaign.data));
-  if (String(campaign.data?.account_id || '') && `act_${campaign.data.account_id}` !== accountId) throw new Error('הקמפיין לא שייך לחשבון המודעות של העסק');
+  // a campaign of another ad account this token sees = a base copied across (server/foreignBase.ts)
+  let foreign: { accountId: string; accountName: string } | null = null;
+  if (String(campaign.data?.account_id || '') && `act_${campaign.data.account_id}` !== accountId) {
+    const fa = `act_${campaign.data.account_id}`;
+    if (!foreignAllowed(fa)) throw new Error('אי אפשר להשתמש בקמפיין מהחשבון הזה');
+    const an = await gget(fa, token, { fields: 'name' });
+    foreign = { accountId: fa, accountName: String(an.data?.name || fa) };
+  }
   const leadsBy = new Map<string, number>((ins.ok ? ins.data?.data || [] : []).map((r: any) => [String(r.adset_id), leadsOf(r)]));
   const sets: any[] = adsets.ok ? adsets.data?.data || [] : [];
   if (!sets.length) throw new Error('לקמפיין הבסיס אין סטי מודעות');
@@ -328,6 +337,7 @@ export async function readBase(creds: { token: string; accountId: string }, camp
   const toIls = (minor: any) => (minor == null || minor === '' ? null : Math.round((Number(minor) / 100) * (currency === 'ILS' || !rate ? 1 : rate)));
   const cbo = !!(campaign.data.daily_budget || campaign.data.lifetime_budget);
   return {
+    foreign, ownPageId: '' as string,
     campaign: campaign.data, adsets: sets, best, bestLeads30: leadsBy.get(String(best.id)) || 0, baseAds,
     currency, rate, cbo, minDailyMinor: Number(account.data?.min_daily_budget) || 0,
     baseDailyIls: cbo ? toIls(campaign.data.daily_budget) : toIls(best.daily_budget),
@@ -355,6 +365,7 @@ export function contextOf(b: Base) {
     baseAds: b.baseAds.map(a => ({ id: String(a.id), name: a.name, ...adTexts(a) })),
     optimizationGoal: b.best.optimization_goal, valueRuleSet: b.best.value_rule_set_id || null,
     kind: kindOf(b.best, b.baseAds),
+    foreign: b.foreign,
   };
 }
 
@@ -362,7 +373,15 @@ export function contextOf(b: Base) {
 
 export function registerBuilderRoutes(app: express.Express) {
   // the campaigns to start from, the one with the most leads in 30 days first
-  app.get('/api/meta-ads/builder/bases', async (_req, res) => res.json(await listBases()));
+  app.get('/api/meta-ads/builder/bases', async (_req, res) => res.json(await listBases({ foreign: true })));
+
+  // 🎤 a voice instruction → text (the browser records, Gemini transcribes)
+  app.post('/api/transcribe', express.raw({ type: () => true, limit: '4mb' }), async (req, res) => {
+    const buf = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+    if (buf.length < 500) return res.json({ success: false, error: 'ההקלטה קצרה מדי' });
+    const out = await transcribeAudio(buf, String(req.headers['content-type'] || 'audio/webm'));
+    res.json(out.text != null ? { success: true, text: out.text } : { success: false, error: out.error });
+  });
 
   app.get('/api/meta-ads/geo-search', async (req, res) => {
     const creds = await adsCredsForCurrentBusiness();
@@ -399,7 +418,7 @@ export function registerBuilderRoutes(app: express.Express) {
   });
 }
 
-export async function listBases(): Promise<any> {
+export async function listBases(opts: { foreign?: boolean } = {}): Promise<any> {
     try {
       const creds = await adsCredsForCurrentBusiness();
       if (!creds) return ({ success: false, error: 'חסר טוקן פרסום של פייסבוק בפורטל' });
@@ -414,7 +433,9 @@ export async function listBases(): Promise<any> {
       const by = new Map<string, any>((ins.ok ? ins.data?.data || [] : []).map((r: any) => [String(r.campaign_id), r]));
       const list = (camps.data?.data || []).map((c: any) => ({ id: String(c.id), name: c.name, objective: c.objective, status: c.effective_status, spend30: Number(by.get(String(c.id))?.spend) || 0, leads30: leadsOf(by.get(String(c.id))), kind: kinds.get(String(c.id)) || 'other' }))
         .sort((a: any, b: any) => b.leads30 - a.leads30 || b.spend30 - a.spend30);
-      return ({ success: true, campaigns: list });
+      // + the campaigns of other ad accounts the same token sees (a new branch starts from a proven one)
+      const other = !opts.foreign ? [] : await foreignBases(creds.token, creds.accountId, (st: any) => kindOf(st)).catch(() => []);
+      return ({ success: true, campaigns: [...list, ...other] });
     } catch (e: any) {
       return ({ success: false, error: e?.message });
     }
@@ -477,6 +498,8 @@ export async function publishDraft(draftId: number): Promise<any> {
       const problems = draftProblems(draft, ctx);
       if (problems.length) return ({ success: false, error: problems.join(' · ') });
       const { token, accountId } = creds;
+      const loc = await localizeIfForeign(p, row, base, creds, Date.now() + 15000);
+      if (loc.error) return ({ success: false, error: loc.error });
       const minorFromIls = (ils: number) => Math.round((ils / (base.currency === 'ILS' || !base.rate ? 1 : base.rate)) * 100);
       const budgetMinor = Math.max(minorFromIls(draft.dailyBudgetIls), base.minDailyMinor || 0);
       const steps: string[] = [];
@@ -561,6 +584,7 @@ export async function publishDraft(draftId: number): Promise<any> {
       if (typeof media === 'string') return fail(media);
       const { created, errors, notes } = await buildAds(draft, base, media, token, accountId, adsetId, undefined, toKind === 'whatsapp');
       if (noRules) notes.push('כללי הערך למיקום לא התאימו לקמפיין וואטסאפ - הסט נוצר בלעדיהם');
+      notes.unshift(...loc.notes);
       if (!created.length) return fail(`לא נוצרה אף מודעה: ${errors.join(' · ') || 'אין מודעות בסט הבסיס'}`);
       steps.push('ads');
       const published = { campaignId, adsetId, ads: created, errors, notes, at: new Date().toISOString() };
@@ -574,6 +598,7 @@ export async function publishDraft(draftId: number): Promise<any> {
 
 // the ads of a new ad set: each base ad as a new creative with the approved texts (and the new media)
 async function baseInstagram(base: Base, token: string): Promise<string> {
+  if (base.foreign) return instagramIdFor(token, { pageId: base.ownPageId });
   return instagramIdFor(token, {
     oss: base.baseAds.map((a: any) => a.creative?.object_story_spec),
     creativeIds: base.baseAds.map((a: any) => String(a.creative?.id || '')),
@@ -661,6 +686,17 @@ async function draftMedia(draft: Draft, token: string): Promise<Media[] | string
   return media;
 }
 
+// a base from another ad account: its Page / form / media swapped for this business's (server/foreignBase.ts)
+async function localizeIfForeign(p: any, row: any, base: Base, creds: { token: string; accountId: string }, deadline: number): Promise<{ error?: string; notes: string[] }> {
+  if (!base.foreign) return { notes: [] };
+  const map: ForeignMap = row.context?.foreignMap || { images: {}, videos: {} };
+  const out = await localizeBase(base, { token: creds.token, accountId: creds.accountId, map, post, deadline });
+  await p.query(`UPDATE mk_drafts SET context = COALESCE(context, '{}'::jsonb) || jsonb_build_object('foreignMap', $2::jsonb) WHERE id = $1`, [row.id, JSON.stringify(out.map)]);
+  if (out.pending) return { error: '⏳ הסרטונים של הקמפיין המקורי מועתקים לחשבון של העסק ומטא עוד מעבדת אותם. לחצו שוב בעוד דקה - שום דבר עוד לא נוצר.', notes: [] };
+  if (out.error) return { error: out.error, notes: [] };
+  return { notes: [`הבסיס מחשבון אחר ("${base.foreign.accountName}") - הועתק לחשבון של העסק`, ...out.notes] };
+}
+
 // "🔁 לנסות שוב את המודעות שנכשלו": the base ads that didn't become ads, into the same ad set
 export async function retryFailedAds(draftId: number): Promise<any> {
   const p = await ensureDraftTable();
@@ -671,6 +707,8 @@ export async function retryFailedAds(draftId: number): Promise<any> {
   if (!row || row.status !== 'published' || !row.published?.adsetId) return { success: false, error: 'אין כאן סט מודעות להוסיף אליו' };
   const draft: Draft = cleanDraft(row.draft, row.context);
   const base = await readBase(creds, String(row.base_campaign_id));
+  const loc = await localizeIfForeign(p, row, base, creds, Date.now() + 25000);
+  if (loc.error) return { success: false, error: loc.error };
   const media = await draftMedia(draft, creds.token);
   if (typeof media === 'string') return { success: false, error: media };
   const done = new Set((row.published.ads || []).map((a: any) => String(a.name)));

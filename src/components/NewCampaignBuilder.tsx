@@ -8,6 +8,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { ArrowRight, Loader2, X, Plus } from 'lucide-react';
 import MediaLibrary, { LibItem } from './MediaLibrary';
 import { uploadMedia, UploadedMedia } from '../utils/mediaUpload';
+import VoiceButton from './VoiceButton';
 
 type Place = { key: string; name: string; type: 'city' | 'region' | 'country'; region?: string; radiusKm?: number | null };
 type Draft = {
@@ -24,7 +25,7 @@ type Ctx = {
   baseDailyIls: number | null; minDailyIls: number | null; bestLeads30: number; baseAdvantage: boolean;
   baseTargeting: any; kind?: string; baseAds: { id: string; name: string; bodies: string[]; titles: string[] }[]; optimizationGoal: string; valueRuleSet: string | null;
 };
-type Base = { id: string; name: string; status: string; spend30: number; leads30: number; kind?: string };
+type Base = { id: string; name: string; status: string; spend30: number; leads30: number; kind?: string; foreign?: boolean; accountId?: string; accountName?: string };
 
 const TYPE_HE: Record<string, string> = { city: 'עיר', region: 'אזור', country: 'מדינה' };
 const KIND_HE: Record<string, string> = { lead_form: '📋 טופס לידים', whatsapp: '💬 וואטסאפ', website: '🌐 אתר', messenger: '💬 מסנג׳ר', other: 'אחר' };
@@ -246,12 +247,26 @@ export default function NewCampaignBuilder({ onBack, openDraftId }: { onBack: ()
             {chat.length === 0 && (
               <div className="flex flex-wrap items-center gap-2 text-xs">
                 <span className="text-gray-600">על בסיס הקמפיין:</span>
-                {bases ? (
+                {bases ? (bases.length ? (
                   <select value={baseId} onChange={e => setBaseId(e.target.value)} disabled={!!busy} className={`${input} max-w-full`}>
-                    {bases.map(b => <option key={b.id} value={b.id}>{b.name} · {KIND_HE[b.kind || ''] || ''} · {b.leads30} לידים ב-30 יום</option>)}
+                    {(() => {
+                      const opt = (b: Base) => <option key={b.id} value={b.id}>{b.name} · {KIND_HE[b.kind || ''] || ''} · {b.leads30} לידים ב-30 יום</option>;
+                      const own = bases.filter(b => !b.foreign);
+                      const groups = new Map<string, Base[]>();
+                      for (const b of bases.filter(b => b.foreign)) groups.set(b.accountName || b.accountId || '', [...(groups.get(b.accountName || b.accountId || '') || []), b]);
+                      return <>
+                        {own.length > 0 && <optgroup label="הקמפיינים של העסק">{own.map(opt)}</optgroup>}
+                        {[...groups.entries()].map(([name, list]) => <optgroup key={name} label={`מחשבון אחר: ${name}`}>{list.map(opt)}</optgroup>)}
+                      </>;
+                    })()}
                   </select>
-                ) : <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                ) : <span className="text-amber-700">אין קמפיינים בחשבון המודעות של העסק, והטוקן לא רואה חשבונות אחרים להעתיק מהם.</span>) : <Loader2 className="w-3.5 h-3.5 animate-spin" />}
               </div>
+            )}
+            {chat.length === 0 && bases?.find(b => b.id === baseId)?.foreign && (
+              <p className="text-xs text-blue-900 bg-blue-50 rounded-lg p-2">
+                🔁 קמפיין מחשבון אחר ({bases.find(b => b.id === baseId)?.accountName}): ההגדרות, הטקסטים, התמונות והסרטונים יועתקו לחשבון של העסק הזה, עם טופס הלידים של הדף של העסק. קהלים מותאמים / דומים וכללי ערך למיקומים שייכים לחשבון המקורי ולא עוברים. כדאי לכתוב בהוראה את המיקום החדש.
+              </p>
             )}
             {chat.length > 0 && (
               <div ref={chatBox} className="space-y-2 bg-gray-50 rounded-xl p-2 max-h-[28rem] overflow-y-auto">
@@ -275,6 +290,7 @@ export default function NewCampaignBuilder({ onBack, openDraftId }: { onBack: ()
               className="w-full border border-gray-300 rounded-lg p-2" />
             <div className="flex items-center gap-2 text-xs">
               <button onClick={talk} disabled={!instruction.trim() || !baseId || !!busy} className="bg-blue-600 text-white font-bold rounded-lg px-4 py-1.5 disabled:opacity-50">{chat.length ? 'שלח' : 'התחל'}</button>
+              <VoiceButton disabled={!!busy} onText={t => setInstruction(v => (v.trim() ? `${v.trim()}\n${t}` : t))} />
               {chat.length > 0 && <button onClick={saveForLater} disabled={!!busy} className={btn}>💾 שמור והמשך אחר כך</button>}
               {chat.length > 0 && <button onClick={restart} disabled={!!busy} className="text-gray-500 underline">להתחיל מחדש</button>}
               <span className="text-gray-400">נועם יסכם מה הבין וישאל מה שלא ברור - שום דבר לא נבנה עד שתאשרו.</span>

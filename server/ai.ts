@@ -82,3 +82,34 @@ export async function aiJson(system: string, user: string, feature: string, deta
   }
   return { text: null, error: lastErr || 'ה-AI לא ענה' };
 }
+
+// A voice instruction → text (Haim, 2026-12-20 — "add a voice instruction"): the recording from the
+// browser (webm / ogg / mp4 audio, ≤4MB) to Gemini as inline audio; Hebrew text back, word for word.
+export async function transcribeAudio(audio: Buffer, mime: string): Promise<{ text: string | null; error?: string }> {
+  const { key, fromVault } = await geminiKey();
+  if (!key) return { text: null, error: 'אין מפתח Gemini (בפורטל: "מזהים וחיבורים" ← בינה מלאכותית)' };
+  const mimeType = (mime || 'audio/webm').split(';')[0];
+  let lastErr = '';
+  for (const model of await flashModels(key)) {
+    try {
+      const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
+        method: 'POST', headers: { 'x-goog-api-key': key, 'content-type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{ role: 'user', parts: [
+            { text: 'תמלל את ההקלטה מילה במילה בעברית (מספרים בספרות, ש"ח / שקל כמו שנאמר). החזר רק את הטקסט המתומלל, בלי הקדמה. אם אין דיבור - החזר מחרוזת ריקה.' },
+            { inline_data: { mime_type: mimeType, data: audio.toString('base64') } },
+          ] }],
+          generationConfig: { temperature: 0, maxOutputTokens: 4000 },
+        }),
+        signal: AbortSignal.timeout(45000),
+      });
+      const d: any = await r.json().catch(() => ({}));
+      if (!r.ok) { lastErr = d?.error?.message || `Gemini ${r.status}`; continue; }
+      const text = (d.candidates?.[0]?.content?.parts || []).filter((p: any) => !p.thought).map((p: any) => p.text || '').join('').trim();
+      const u = d.usageMetadata || {};
+      reportUsage({ feature: 'תמלול הוראה קולית', model, inputTokens: u.promptTokenCount, outputTokens: u.candidatesTokenCount, keySource: fromVault ? 'business' : 'platform', ok: true });
+      return { text };
+    } catch (e: any) { lastErr = e?.message || 'network'; }
+  }
+  return { text: null, error: lastErr || 'התמלול נכשל' };
+}

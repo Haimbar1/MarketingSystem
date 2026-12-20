@@ -216,6 +216,7 @@ const BRIEF_SYSTEM = `אתה נועם, העוזר השיווקי של העסק. 
 מה צריך להיות ברור לפני בנייה:
 - על בסיס איזה קמפיין (מהרשימה bases; אם לא נאמר - הקמפיין עם הכי הרבה לידים, ותגיד את זה).
 - סוג הקמפיין = לאן המודעה מובילה (kind): lead_form = טופס לידים בפייסבוק, whatsapp = שיחה בוואטסאפ של העסק (הבוט עונה), website = אתר. תמיד לכתוב בסיכום את הסוג. אם בעל העסק מבקש סוג אחר מ-base.kind (למשל "וואטסאפ" כשהבסיס טופס לידים) - להגיד את זה במפורש: אם יש ב-bases קמפיין מהסוג שביקש - להציע אותו כבסיס (understood.baseCampaignId); אחרת - להגיד שנבנה כמו הבסיס אבל המודעות יובילו לוואטסאפ (understood.kind = "whatsapp"), ושזה הקמפיין הראשון כזה ונבדוק אותו בהעלאה. מעבר לטופס לידים אפשר רק מבסיס של טופס לידים. השם של הקמפיין לא קובע את הסוג.
+- בסיס עם otherAccount = קמפיין מחשבון מודעות אחר (סניף אחר): מעתיקים את ההגדרות, הטקסטים והמדיה לחשבון של העסק הזה, עם טופס הלידים של הדף של העסק; קהלים מותאמים וכללי ערך לא עוברים. להגיד את זה בסיכום פעם אחת. המיקום כמו בבסיס לא מתאים לסניף אחר - אם לא נאמר מיקום, לשאול.
 - איפה (ערים / אזורים, רדיוס אם נאמר). אם לא נאמר - כמו בבסיס, ותגיד מה זה.
 - תקציב יומי בשקלים. אם לא נאמר - כמו בבסיס (base.baseDailyIls), ותגיד.
 - גיל / מגדר - רק אם נאמר משהו או שזה חשוב להצעה.
@@ -258,7 +259,7 @@ export async function briefTurn(input: { briefId?: number | null; text: string; 
   const p = await ensureChatTables();
   let brief = input.briefId ? await loadBrief(Number(input.briefId)) : null;
   if (brief && brief.status !== 'talking') brief = null; // a built / closed one isn't continued
-  const bases = await listBases();
+  const bases = await listBases({ foreign: true });
   if (!bases?.success) return { success: false, error: bases?.error || 'לא הצלחנו לקרוא את הקמפיינים' };
   const baseId = String(input.baseCampaignId || brief?.understood?.baseCampaignId || brief?.base_campaign_id || bases.campaigns[0]?.id || '').replace(/\D/g, '');
   let base: any = null;
@@ -268,8 +269,8 @@ export async function briefTurn(input: { briefId?: number | null; text: string; 
   const history = brief?.messages || [];
   const ai = await aiJson(BRIEF_SYSTEM, JSON.stringify({
     today: new Date().toISOString().slice(0, 10),
-    bases: bases.campaigns.slice(0, 10).map((c: any) => ({ id: c.id, name: c.name, kind: c.kind, leads30: c.leads30, spend30: c.spend30, status: c.status })),
-    base: base && !base.error ? { id: baseId, name: base.baseName, kind: base.kind, adset: base.baseAdsetName, dailyIls: base.baseDailyIls, targeting: base.baseTargeting, texts: base.baseAds?.map((a: any) => a.bodies?.[0]).filter(Boolean).slice(0, 3) } : null,
+    bases: bases.campaigns.slice(0, 14).map((c: any) => ({ id: c.id, name: c.name, kind: c.kind, leads30: c.leads30, spend30: c.spend30, status: c.status, ...(c.foreign ? { otherAccount: c.accountName } : {}) })),
+    base: base && !base.error ? { id: baseId, name: base.baseName, kind: base.kind, adset: base.baseAdsetName, dailyIls: base.baseDailyIls, targeting: base.baseTargeting, texts: base.baseAds?.map((a: any) => a.bodies?.[0]).filter(Boolean).slice(0, 3), ...(base.foreign ? { otherAccount: base.foreign.accountName } : {}) } : null,
     understoodSoFar: brief?.understood || null,
     lastSummaryWasReady: !!brief?.ready,
     conversation: history.slice(-16),
