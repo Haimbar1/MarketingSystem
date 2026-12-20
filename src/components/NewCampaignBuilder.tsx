@@ -359,7 +359,7 @@ export default function NewCampaignBuilder({ onBack, openDraftId }: { onBack: ()
             )}
           </div>
         )}
-        {error && <p className="text-xs text-red-700 bg-red-50 rounded-lg p-2">{error}</p>}
+        {error && <p className="text-xs text-red-700 bg-red-50 rounded-lg p-2 whitespace-pre-wrap">{error}</p>}
 
         {/* 2. the draft */}
         {draft && ctx && !result && (
