@@ -12,6 +12,7 @@
 //  - custom / lookalike audiences and placement value rules belong to the other account → left out (said
 //    in the result). A pixel in the promoted object stays (the branches share one).
 import { gget, metaErr } from './campaignOptimizer.js';
+import { metaErrWithAccess } from './writeAccess.js';
 import { tenantSecret } from './secrets.js';
 import { adsCredsForTenant } from './metaAdsSnapshot.js';
 import { callPortal } from './switcher.js';
@@ -216,7 +217,7 @@ export async function localizeBase(base: any, opts: { token: string; readToken?:
         if (bin) { r = await post(`${accountId}/adimages`, token, { bytes: Buffer.from(bin).toString('base64'), name: `copy_${h.slice(0, 8)}.jpg` }); nh = (Object.values(r.data?.images || {})[0] as any)?.hash; }
       }
     }
-    if (!r.ok || !nh) return { error: `העתקת תמונה מהחשבון המקורי נכשלה: ${metaErr(r.data)}`, notes, map };
+    if (!r.ok || !nh) return { error: `העתקת תמונה מהחשבון המקורי נכשלה: ${await metaErrWithAccess(r.data, token, accountId)}`, notes, map };
     map.images[h] = String(nh);
   }
   // videos: uploaded again from their source, then waited for
@@ -225,7 +226,7 @@ export async function localizeBase(base: any, opts: { token: string; readToken?:
     const src = await gget(v, readToken, { fields: 'source,title' });
     if (!src.ok || !src.data?.source) { map.videos[v] = { id: v, kept: true, ready: true }; notes.push('סרטון אחד לא הועתק (מטא לא נתנה לקרוא אותו) - נשאר הסרטון המקורי'); continue; }
     const up = await post(`${accountId}/advideos`, token, { file_url: src.data.source, name: String(src.data.title || `copy ${v}`).slice(0, 100) });
-    if (!up.ok || !up.data?.id) return { error: `העתקת סרטון מהחשבון המקורי נכשלה: ${metaErr(up.data)}`, notes, map };
+    if (!up.ok || !up.data?.id) return { error: `העתקת סרטון מהחשבון המקורי נכשלה: ${await metaErrWithAccess(up.data, token, accountId)}`, notes, map };
     map.videos[v] = { id: String(up.data.id), ready: false };
   }
   while (Object.values(map.videos).some(x => !x.ready)) {

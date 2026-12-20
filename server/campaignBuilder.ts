@@ -24,6 +24,7 @@ import { creativeWithMedia, Media } from './adMedia.js';
 import { fixAssetRules, cleanDof } from './assetRules.js';
 import { instagramIdFor, withInstagram, postCreative } from './instagram.js';
 import { tenantSecret } from './secrets.js';
+import { metaErrWithAccess } from './writeAccess.js';
 import { foreignBases, foreignAllowed, localizeBase, otherBusinessBases, baseReadCreds, type ForeignMap } from './foreignBase.js';
 
 // ---------- the campaign's kind: where the ad leads (Haim, 2026-11-20 - "where is it set that it's a
@@ -539,8 +540,7 @@ export async function publishDraft(draftId: number): Promise<any> {
       let camp = await post(`${accountId}/campaigns`, token, campBody);
       if (!camp.ok && /is_adset_budget_sharing_enabled/.test(JSON.stringify(camp.data))) camp = await post(`${accountId}/campaigns`, token, { ...campBody, is_adset_budget_sharing_enabled: false });
       if (!camp.ok || !camp.data?.id) {
-        const why = Number(camp.data?.error?.code) === 200 ? await writeAccessWhy(token, accountId) : '';
-        return ({ success: false, error: `יצירת הקמפיין נכשלה: ${metaErr(camp.data)}${why ? `\n\n${why}` : ''}` });
+        return ({ success: false, error: `יצירת הקמפיין נכשלה: ${await metaErrWithAccess(camp.data, token, accountId)}` });
       }
       campaignId = String(camp.data.id);
       }
@@ -698,31 +698,6 @@ async function draftMedia(draft: Draft, token: string): Promise<Media[] | string
     }
   }
   return media;
-}
-
-// "No write permission on ad account" (#200/2490585, Haim 2026-12-20 — Pardes Hanna, "I gave it every
-// permission, 24 of them"): the token's scopes aren't the point — the token's user needs a ROLE on this ad
-// account. Says whose token it is and what it may do on the account, read from Meta.
-async function writeAccessWhy(token: string, accountId: string): Promise<string> {
-  try {
-    const [me, acct] = await Promise.all([
-      gget('me', token, { fields: 'id,name' }),
-      gget(accountId, token, { fields: 'name,account_status,business{id,name}' }),
-    ]);
-    const who = me.data?.name ? `"${me.data.name}" (${me.data.id})` : 'לא ידוע';
-    const accName = acct.data?.name || accountId;
-    const biz = acct.data?.business?.id;
-    let tasks: string[] | null = null;
-    if (biz && me.data?.id) {
-      const au = await gget(`${accountId}/assigned_users`, token, { business: String(biz), fields: 'id,name,tasks', limit: '100' });
-      if (au.ok) tasks = (au.data?.data || []).find((u: any) => String(u.id) === String(me.data.id))?.tasks || [];
-    }
-    const has = tasks == null ? 'לא הצלחנו לקרוא' : tasks.length ? tasks.join(', ') : 'שום תפקיד';
-    return `🔍 בדיקה: הטוקן שבפורטל של העסק הזה שייך ל-${who}. בחשבון המודעות "${accName}" יש לו: ${has}.\n`
-      + `ההרשאות של הטוקן (ads_management וכו') לא מספיקות לבד - המשתמש צריך גם תפקיד על חשבון המודעות עצמו: `
-      + `Business Settings ← Accounts ← Ad accounts ← "${accName}" ← Assign people / Add people ← ${me.data?.name || 'משתמש המערכת של הטוקן'} ← Manage campaigns (או Full control) ← Assign. `
-      + `אם השם כאן הוא לא המשתמש שנתתם לו הרשאות - בפורטל של העסק שמור טוקן של משתמש אחר, ואז צריך להחליף אותו ב"מזהים וחיבורים".`;
-  } catch { return ''; }
 }
 
 // a base from another ad account: its Page / form / media swapped for this business's (server/foreignBase.ts)

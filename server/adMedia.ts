@@ -19,6 +19,7 @@ import { adsCredsForCurrentBusiness } from './metaAdsSnapshot.js';
 import { db, ensureTables } from './db.js';
 import { currentTenant, currentUser } from './tenant.js';
 import { gget, metaErr } from './campaignOptimizer.js';
+import { metaErrWithAccess } from './writeAccess.js';
 
 const GRAPH = process.env.META_GRAPH_URL || 'https://graph.facebook.com/v21.0';
 const who = () => currentUser()?.email || 'unknown';
@@ -300,7 +301,7 @@ export function registerAdMediaRoutes(app: express.Express) {
       const size = Math.round(Number(req.body?.fileSize) || 0);
       if (!size || size > 4 * 1024 ** 3) return res.json({ success: false, error: 'גודל קובץ לא תקין' });
       const r = await metaPost(`${creds.accountId}/advideos`, creds.token, { upload_phase: 'start', file_size: String(size) });
-      if (!r.ok || !r.data?.upload_session_id) return res.json({ success: false, error: metaErr(r.data) });
+      if (!r.ok || !r.data?.upload_session_id) return res.json({ success: false, error: await metaErrWithAccess(r.data, creds.token, creds.accountId) });
       const p = await ensureUploadTable();
       await p.query(`INSERT INTO mk_video_uploads (session_id, tenant_id, video_id, total, start_offset, end_offset) VALUES ($1, $2, $3, $4, $5, $6)`,
         [String(r.data.upload_session_id), currentTenant(), String(r.data.video_id || ''), size, Number(r.data.start_offset) || 0, Number(r.data.end_offset) || 0]);
@@ -387,7 +388,7 @@ export function registerAdMediaRoutes(app: express.Express) {
       const type = /\.png$/i.test(name) ? 'image/png' : 'image/jpeg';
       const r = await metaForm(`${creds.accountId}/adimages`, creds.token, { filename: new File([bytes], name, { type }) as any });
       const img: any = r.ok ? Object.values(r.data?.images || {})[0] : null;
-      if (!img?.hash) return res.json({ success: false, error: metaErr(r.data) });
+      if (!img?.hash) return res.json({ success: false, error: await metaErrWithAccess(r.data, creds.token, creds.accountId) });
       res.json({ success: true, hash: String(img.hash), url: img.url || null });
     } catch (e: any) {
       res.json({ success: false, error: e?.message || 'שגיאה' });
