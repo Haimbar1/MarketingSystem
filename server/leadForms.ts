@@ -111,17 +111,40 @@ export async function copyForm(formId: string, sourceTenant: string | null, priv
   if (form.context_card) { const { id: _i, ...c } = form.context_card; full.context_card = c; }
   if (form.legal_content?.custom_disclaimer) full.custom_disclaimer = form.legal_content.custom_disclaimer;
   const notes: string[] = [];
-  const errs: string[] = [];
-  for (const [body, left] of [[full, ''], [middle, 'עמוד התודה, כרטיס הפתיחה וההצהרה המשפטית'], [minimal, 'כל מה שמעבר לשאלות ולמדיניות הפרטיות']] as [Record<string, any>, string][]) {
-    const r = await post(`${pc.pageId}/leadgen_forms`, pc.accessToken, body);
-    if (r.ok && r.data?.id) {
-      if (left) notes.push(`מטא לא קיבלה את ${left} כמו במקור - הטופס נוצר בלעדיהם (אפשר להשלים בספריית הטפסים בדף)`);
-      if (body.is_optimized_for_quality) notes.push('הטופס הועתק כ"כוונה גבוהה" כמו המקורי - בדקו שלא נדרש בו אימות SMS');
-      return { success: true, id: String(r.data.id), name: form.name, notes };
-    }
-    errs.push(metaErr(r.data));
+  // the tokens that may create it: the Page's own token (from the portal's Page token), the Page token the
+  // ads token gives, the ads token itself — Meta wants pages_manage_ads on the one that writes
+  const writers: { label: string; token: string }[] = [{ label: 'טוקן הדף (FB_PAGE_ACCESS_TOKEN)', token: pc.accessToken }];
+  if (own?.token) {
+    const viaAds = await gget(pc.pageId, own.token, { fields: 'access_token' });
+    if (viaAds.ok && viaAds.data?.access_token && viaAds.data.access_token !== pc.accessToken) writers.push({ label: 'טוקן הדף דרך טוקן הפרסום', token: viaAds.data.access_token });
+    writers.push({ label: 'טוקן הפרסום (FB_ADS_ACCESS_TOKEN)', token: own.token });
   }
-  return { success: false, error: `יצירת הטופס בדף נכשלה: ${errs[errs.length - 1]}` };
+  let lastErr = '';
+  let perm = false;
+  for (const w of writers) {
+    for (const [body, left] of [[full, ''], [middle, 'עמוד התודה, כרטיס הפתיחה וההצהרה המשפטית'], [minimal, 'כל מה שמעבר לשאלות ולמדיניות הפרטיות']] as [Record<string, any>, string][]) {
+      const r = await post(`${pc.pageId}/leadgen_forms`, w.token, body);
+      if (r.ok && r.data?.id) {
+        if (left) notes.push(`מטא לא קיבלה את ${left} כמו במקור - הטופס נוצר בלעדיהם (אפשר להשלים בספריית הטפסים בדף)`);
+        if (body.is_optimized_for_quality) notes.push('הטופס הועתק כ"כוונה גבוהה" כמו המקורי - בדקו שלא נדרש בו אימות SMS');
+        return { success: true, id: String(r.data.id), name: form.name, notes };
+      }
+      lastErr = metaErr(r.data);
+      if (Number(r.data?.error?.code) === 200) { perm = true; break; } // a permission: the next token, not a smaller form
+    }
+  }
+  if (!perm) return { success: false, error: `יצירת הטופס בדף נכשלה: ${lastErr}` };
+  // which token is missing what (Haim, 2026-12-20 — "Requires pages_manage_ads permission")
+  const lines: string[] = [];
+  for (const w of writers) {
+    const [me, dbg] = await Promise.all([gget('me', w.token, { fields: 'id,name' }), gget('debug_token', w.token, { input_token: w.token })]);
+    const scopes: string[] = dbg.data?.data?.scopes || [];
+    lines.push(`• ${w.label}: שייך ל-"${me.data?.name || '?'}"${scopes.length ? ` · ${scopes.includes('pages_manage_ads') ? '✅ יש' : '❌ אין'} pages_manage_ads` : ''}`);
+  }
+  return { success: false, error: `יצירת הטופס בדף נכשלה: ${lastErr}\n\n🔍 בדיקה - אף טוקן לא הורשה ליצור טופס בדף:\n${lines.join('\n')}\n\n`
+    + 'מה צריך: משתמש המערכת של אחד הטוקנים צריך תפקיד על הדף עם "Ads" (יצירת מודעות) ו-"Leads" (Business Settings ← Accounts ← Pages ← הדף ← Assign people), '
+    + 'והטוקן שלו צריך לכלול pages_manage_ads (וגם leads_retrieval, pages_show_list, pages_read_engagement). אם חסרה ההרשאה בטוקן - יוצרים טוקן חדש למשתמש המערכת עם ההרשאות האלה ושומרים אותו בפורטל ב"מזהים וחיבורים". '
+    + 'אפשר גם ליצור את הטופס ידנית: ספריית הטפסים של הדף ← שכפול הטופס.' };
 }
 
 export function registerLeadFormRoutes(app: express.Express) {
