@@ -589,7 +589,15 @@ export async function publishDraft(draftId: number): Promise<any> {
         const again = await post(`${accountId}/adsets`, token, rest);
         if (again.ok) { set = again; noRules = true; }
       }
-      if (!set.ok || !set.data?.id) return fail(`יצירת סט המודעות נכשלה: ${metaErr(set.data)}`);
+      if (!set.ok || !set.data?.id) {
+        let hint = '';
+        if (Number(set.data?.error?.error_subcode) === 1815089) {
+          // the Page never accepted Meta's Lead Generation terms — a Page admin accepts them once, in a browser
+          const pg = String(setBody.promoted_object?.page_id || (await tenantSecret('FB_PAGE_ID').catch(() => '')) || '').trim();
+          hint = `\n\n👉 מנהל/ת של דף הפייסבוק צריך/ה לאשר פעם אחת את תנאי מודעות הלידים של מטא: https://www.facebook.com/ads/leadgen/tos${pg ? `?page_id=${pg}` : ''} - ואז "אשר והעלה" שוב.`;
+        }
+        return fail(`יצירת סט המודעות נכשלה: ${metaErr(set.data)}${hint}`);
+      }
       const adsetId = String(set.data.id);
       steps.push('adset');
 
