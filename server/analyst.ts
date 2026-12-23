@@ -29,7 +29,7 @@ import { aiJson } from './ai.js';
 import { db, ensureTables } from './db.js';
 import { currentTenant, currentUser, runWithTenant, OPTICS_TENANT } from './tenant.js';
 import { brandForAi } from './brand.js';
-import { getSettings, sendToOwner } from './campaignChat.js';
+import { summaryRecipients, sendToOwner } from './campaignChat.js';
 import { cleanChange, executeChange, DIRECT } from './campaignPlanner.js';
 
 const MAX_CAMPAIGNS = 5;
@@ -604,10 +604,11 @@ export function summaryText(rep: any): string {
 
 export async function sendSummary(id: number): Promise<any> {
   const p = await ensureAnalystTables();
+  const approvers = await summaryRecipients('analyst');
+  if (!approvers.length) return { skipped: 'off (settings)' };
   const claim = (await p.query(`UPDATE mk_analyst_reports SET wa_sent_at = now() WHERE id = $1 AND tenant_id = $2 AND status IN ('done', 'summarized') AND wa_sent_at IS NULL RETURNING *`, [id, currentTenant()])).rows[0];
   if (!claim) return { skipped: 'not-done-or-sent' };
   const rep = rowOut(claim);
-  const approvers = (await getSettings()).approvers || [];
   const results: any[] = [];
   for (const a of approvers) {
     const r = await sendToOwner(a.phone, [{ text: summaryText(rep) }], `סיכום הבוקר של האנליסט: ${rep.recommendations.filter((x: any) => x.status === 'open').length} הצעות`).catch((e: any) => ({ ok: false, error: e?.message }));

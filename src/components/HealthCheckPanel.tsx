@@ -62,7 +62,7 @@ export default function HealthCheckPanel({ onFailCount }: { onFailCount?: (n: nu
   };
   const showPreview = async () => { setRepBusy('preview'); const d = await post('/api/health-check/report/preview', data?.report); setRepBusy(''); setPreview(d.success ? d.text : `❌ ${d.error}`); };
   const sendNow = async () => {
-    if (!confirm('לשלוח עכשיו את הודעת הסיכום בוואטסאפ לכל המורשים?')) return;
+    if (!confirm('לשלוח עכשיו את הודעת הסיכום בוואטסאפ? היא תישלח למי שנבחר לקבל אותה, ואם לא נבחר אף אחד - לכל המורשים.')) return;
     setRepBusy('send'); const d = await post('/api/health-check/report/send'); setRepBusy('');
     setRepMsg(d.success ? `✔️ נשלח ל-${d.results.filter((x: any) => x.ok).map((x: any) => x.name).join(', ')}${d.error ? ` · לא נשלח: ${d.error}` : ''}` : `❌ ${d.error || 'לא נשלח'}`);
   };
@@ -205,7 +205,10 @@ export default function HealthCheckPanel({ onFailCount }: { onFailCount?: (n: nu
                 const r = data?.report || { summary: true, health: 'always' };
                 return (
                   <div className="space-y-2">
-                    <div className="text-xs text-gray-500">📨 כל בוקר ~06:45 למורשים בוואטסאפ:</div>
+                    <div className={`text-xs rounded-lg p-2 ${data?.autoSend?.on && data.autoSend.to.length ? 'bg-green-50 text-green-800' : 'bg-gray-100 text-gray-700'}`}>
+                      {data?.autoSend?.on && data.autoSend.to.length ? `📨 השליחה האוטומטית פעילה: כל בוקר ~06:45 ל-${data.autoSend.to.length} אנשים.` : '🔕 השליחה האוטומטית כבויה.'} הפעלה, כיבוי ולמי לשלוח: ⚙️ בראש "📣 ממומן".
+                    </div>
+                    <div className="text-xs text-gray-500">מה כולל הסיכום:</div>
                     <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={r.summary} onChange={e => saveReport({ ...r, summary: e.target.checked })} /> 📅 סיכום אתמול · השבוע עד כה · החודש עד כה</label>
                     <div className="flex flex-wrap items-center gap-1.5 text-xs">
                       <span>🩺 התקינות:</span>

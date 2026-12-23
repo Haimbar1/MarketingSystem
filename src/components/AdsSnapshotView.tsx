@@ -391,7 +391,7 @@ export default function AdsSnapshotView() {
             <button onClick={() => setVideosOpen(o => !o)} className={`text-[11px] font-bold rounded-md px-2 py-1 whitespace-nowrap ${videosOpen ? 'bg-purple-700 text-white' : 'bg-purple-600 hover:bg-purple-700 text-white'}`}>🎬 סרטונים</button>
             <button onClick={() => setFormsOpen(o => !o)} title="טפסי הלידים של הדף: רשימה, העתקה מעסק אחר, ארכיון" className={`text-[11px] font-bold rounded-md px-2 py-1 whitespace-nowrap border ${formsOpen ? 'bg-gray-200 border-gray-400' : 'bg-white border-gray-300 text-gray-700'}`}>📋 טפסים</button>
             <span className="flex-1" />
-            <button onClick={() => setApproversOpen(o => !o)} title="הגדרות: מורשים לאשר בוואטסאפ" className={`p-1.5 rounded-md text-base leading-none ${approversOpen ? 'bg-gray-200' : 'hover:bg-gray-100'}`}>⚙️</button>
+            <button onClick={() => setApproversOpen(o => !o)} title="הגדרות: מורשים בוואטסאפ וסיכומי הבוקר" className={`p-1.5 rounded-md text-base leading-none ${approversOpen ? 'bg-gray-200' : 'hover:bg-gray-100'}`}>⚙️</button>
             <button onClick={load} disabled={loading} title="קרא שוב" className="p-1.5 rounded-md hover:bg-gray-100 text-gray-600 disabled:opacity-50">
               {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <RefreshCw className="w-4 h-4" />}
             </button>

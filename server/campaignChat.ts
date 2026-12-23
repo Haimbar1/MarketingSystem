@@ -61,6 +61,7 @@ async function ensureChatTables() {
     ready BOOLEAN NOT NULL DEFAULT false, base_campaign_id TEXT, draft_id BIGINT)`);
   await p.query(`CREATE TABLE IF NOT EXISTS mk_wa_settings (
     tenant_id TEXT PRIMARY KEY, approvers JSONB NOT NULL DEFAULT '[]'::jsonb, template TEXT, updated_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_by TEXT)`);
+  await p.query(`ALTER TABLE mk_wa_settings ADD COLUMN IF NOT EXISTS summaries JSONB`);
   await p.query(`CREATE TABLE IF NOT EXISTS mk_wa_threads (
     tenant_id TEXT NOT NULL, phone9 TEXT NOT NULL, last_inbound_at TIMESTAMPTZ, prompt JSONB, updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (tenant_id, phone9))`);
@@ -80,6 +81,29 @@ export async function getSettings(): Promise<{ approvers: Approver[]; template: 
     approvers: Array.isArray(row?.approvers) ? row.approvers : [],
     template: row?.template || (currentTenant() === OPTICS_TENANT ? OPTICS_ALERT_TEMPLATE : ''),
   };
+}
+
+// The two automatic morning messages (Haim, 2026-12-23 - "stop sending the summaries, there are 2; let me
+// turn them back on when I want, and choose who gets them"): `campaigns` = the numbers + self-test
+// (healthCheck.ts), `analyst` = the analyst's summary (analyst.ts). Nothing saved = OFF, in every business.
+// `to` = last 9 digits; only people on the approvers list get them (someone taken off it stops at once).
+export type SummaryKind = 'campaigns' | 'analyst';
+export type SummarySetting = { on: boolean; to: string[] };
+const SUMMARY_KINDS: SummaryKind[] = ['campaigns', 'analyst'];
+export async function getSummaries(): Promise<Record<SummaryKind, SummarySetting>> {
+  const p = await ensureChatTables();
+  const row = (await p.query(`SELECT approvers, summaries FROM mk_wa_settings WHERE tenant_id = $1`, [currentTenant()])).rows[0];
+  const allowed = new Set((Array.isArray(row?.approvers) ? row.approvers : []).map((a: any) => last9(a.phone)));
+  const one = (k: SummaryKind): SummarySetting => ({
+    on: row?.summaries?.[k]?.on === true,
+    to: (Array.isArray(row?.summaries?.[k]?.to) ? row.summaries[k].to : []).map(last9).filter((x: string) => allowed.has(x)),
+  });
+  return { campaigns: one('campaigns'), analyst: one('analyst') };
+}
+// who the automatic message goes to now: [] when it is off
+export async function summaryRecipients(kind: SummaryKind): Promise<Approver[]> {
+  const s = (await getSummaries())[kind];
+  return s.on ? (await getSettings()).approvers.filter(a => s.to.includes(last9(a.phone))) : [];
 }
 
 // ---------- the thread with one approver (the 24h window, the question waiting for an answer) ----------
@@ -826,6 +850,30 @@ export function registerChatRoutes(app: express.Express) {
     } catch (e: any) {
       res.json({ success: false, error: e?.message });
     }
+  });
+
+  // the automatic morning messages: on / off and who gets each
+  app.get('/api/meta-ads/wa-approval/summaries', async (_req, res) => {
+    if (!db()) return res.json({ success: false, error: 'צריך מסד נתונים' });
+    try { res.json({ success: true, summaries: await getSummaries() }); } catch (e: any) { res.json({ success: false, error: e?.message }); }
+  });
+  app.put('/api/meta-ads/wa-approval/summaries', async (req, res) => {
+    if (!db()) return res.json({ success: false, error: 'צריך מסד נתונים' });
+    try {
+      const kind = String(req.body?.kind || '') as SummaryKind;
+      if (!SUMMARY_KINDS.includes(kind)) return res.json({ success: false, error: 'סיכום לא מוכר' });
+      const allowed = new Set((await getSettings()).approvers.map(a => last9(a.phone)));
+      const to = [...new Set((Array.isArray(req.body?.to) ? req.body.to : []).map(last9))].filter((x: any) => allowed.has(x));
+      const on = req.body?.on === true;
+      if (on && !to.length) return res.json({ success: false, error: 'צריך לבחור לפחות אדם אחד שיקבל את הסיכום' });
+      const p = await ensureChatTables();
+      await p.query(
+        `INSERT INTO mk_wa_settings (tenant_id, summaries, updated_by) VALUES ($1, $2::jsonb, $3)
+         ON CONFLICT (tenant_id) DO UPDATE SET summaries = COALESCE(mk_wa_settings.summaries, '{}'::jsonb) || EXCLUDED.summaries, updated_at = now(), updated_by = EXCLUDED.updated_by`,
+        [currentTenant(), JSON.stringify({ [kind]: { on, to } }), who()],
+      );
+      res.json({ success: true, summaries: await getSummaries() });
+    } catch (e: any) { res.json({ success: false, error: e?.message }); }
   });
 
   // a draft built in the app → its summary + "✅ מאשר להעלות" to the approvers on WhatsApp

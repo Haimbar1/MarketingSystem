@@ -20,7 +20,7 @@ import { gget, metaErr, metrics, crmOutcomes, israelToday, shiftDay, ilsPerUnit,
 import { executeChange } from './campaignPlanner.js';
 import { db, ensureTables } from './db.js';
 import { currentTenant, currentUser, runWithTenant, OPTICS_TENANT } from './tenant.js';
-import { getSettings, sendToOwner } from './campaignChat.js';
+import { getSettings, getSummaries, summaryRecipients, sendToOwner } from './campaignChat.js';
 
 type Status = 'ok' | 'warn' | 'fail' | 'info' | 'skip';
 type Link = { label: string; url: string };
@@ -695,11 +695,12 @@ export async function morningText(result: any | null, rs?: ReportSettings): Prom
 
 async function sendHealth(id: number, result: any) {
   const p = await tables();
+  const approvers = await summaryRecipients('campaigns');
+  if (!approvers.length) return { skipped: 'off (settings)' };
   const text = await morningText(result);
   if (!text) return { skipped: 'nothing-to-send (settings)' };
   const claim = (await p.query(`UPDATE mk_health_checks SET wa_sent_at = now() WHERE id = $1 AND tenant_id = $2 AND wa_sent_at IS NULL RETURNING id`, [id, currentTenant()])).rows[0];
   if (!claim) return { skipped: 'sent' };
-  const approvers = (await getSettings()).approvers || [];
   const out: any[] = [];
   for (const a of approvers) {
     const r = await sendToOwner(a.phone, [{ text }], `סיכום הבוקר של הקמפיינים${result.summary.fail ? ` · ${result.summary.fail} תקלות` : ''}`).catch((e: any) => ({ ok: false, error: e?.message }));
@@ -743,7 +744,7 @@ export function registerHealthCron(app: express.Express) {
 export function registerHealthRoutes(app: express.Express) {
   const meta = { checks: CHECKS, areas: AREAS };
   app.get('/api/health-check/latest', async (_req, res) => {
-    try { res.json({ success: true, ...meta, latest: await latestHealth(24 * 7), targets: await getTargets(), report: await getReport() }); }
+    try { res.json({ success: true, ...meta, latest: await latestHealth(24 * 7), targets: await getTargets(), report: await getReport(), autoSend: db() ? (await getSummaries()).campaigns : null }); }
     catch (e: any) { res.json({ success: false, error: e?.message }); }
   });
   app.post('/api/health-check/run', async (_req, res) => {
@@ -760,7 +761,8 @@ export function registerHealthRoutes(app: express.Express) {
       res.json({ success: true, targets: t });
     } catch (e: any) { res.json({ success: false, error: e?.message }); }
   });
-  // the morning message: its settings, a preview, and "send now" to the approvers
+  // the morning message: its settings, a preview, and "send now" (works also while the automatic one is
+  // off) to the people picked for it, else to every approver
   app.put('/api/health-check/report', async (req, res) => {
     if (!db()) return res.json({ success: false, error: 'צריך מסד נתונים' });
     try {
@@ -781,7 +783,8 @@ export function registerHealthRoutes(app: express.Express) {
     try {
       const text = await morningText(await latestHealth(36));
       if (!text) return res.json({ success: false, error: 'לפי ההגדרות אין מה לשלוח' });
-      const approvers = (await getSettings()).approvers || [];
+      const all = (await getSettings()).approvers, picked = (await getSummaries()).campaigns.to;
+      const approvers = picked.length ? all.filter(a => picked.includes(a.phone.slice(-9))) : all;
       if (!approvers.length) return res.json({ success: false, error: 'אין מורשים בוואטסאפ - מוסיפים ב-⚙️ בראש "📣 ממומן"' });
       const out: any[] = [];
       for (const a of approvers) {

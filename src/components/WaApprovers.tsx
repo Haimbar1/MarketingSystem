@@ -3,6 +3,7 @@
 // GET/PUT /api/meta-ads/wa-approval/settings). Opened from the top of "📣 ממומן".
 import React, { useEffect, useState } from 'react';
 import { Loader2, Plus, X } from 'lucide-react';
+import MorningSummaries from './MorningSummaries';
 
 type Approver = { name: string; phone: string };
 
@@ -55,6 +56,7 @@ export default function WaApprovers({ onClose }: { onClose: () => void }) {
         {msg && <span className={msg.startsWith('✓') ? 'text-green-700' : 'text-red-700'}>{msg}</span>}
       </div>
       <p className="text-[11px] text-gray-500">איך משתמשים: מהטלפון המורשה שולחים למספר הוואטסאפ של העסק הודעה עם המילה "קמפיין" (למשל "קמפיין חדש לחיפה"). נועם מסכם מה הבין, שואל מה שלא ברור, ובונה טיוטה רק אחרי אישור.</p>
+      {!!list?.length && <MorningSummaries approvers={list} />}
     </div>
   );
 }
