@@ -9,6 +9,7 @@ import TrendWithWeekPick from './WeekPick';
 import PlannerPanel from './PlannerPanel';
 import AudienceView, { Audience } from './AudienceView';
 import AdMediaPanel from './AdMediaPanel';
+import AdClicks from './AdClicks';
 import { BulkAdsPanel, BulkAdsetsPanel } from './BulkEdit';
 
 type M = { spend: number; leads: number; cpl: number | null; ctr?: number | null; frequency?: number; impressions?: number } | null;
@@ -489,6 +490,7 @@ export default function CampaignOptimizer({ campaign, onBack, onOpenAnalyst, emb
                           {(ownCampaign || deletable.ads.includes(a.id)) && (
                             <button className={`${btn} text-red-700`} disabled={busy} onClick={() => removeObj('ad', a.id, a.name)}>🗑️ מחק</button>
                           )}
+                          <div className="basis-full"><AdClicks adId={a.id} /></div>
                           {mediaFor === a.id && (
                             <div className="basis-full">
                               <AdMediaPanel ad={{ id: a.id, name: a.name }} rate={rate} currency={cur} onClose={() => setMediaFor(null)}

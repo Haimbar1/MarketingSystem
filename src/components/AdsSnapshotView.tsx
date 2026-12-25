@@ -12,6 +12,7 @@ import { useHealthCount } from './HealthCheckPanel';
 import AnalystView from './AnalystView';
 import { VideoWatch } from './MediaPerformance';
 import LeadFormsPanel from './LeadFormsPanel';
+import AdClicks from './AdClicks';
 
 type Part = { ok: boolean; data: any[]; error?: string; droppedFields?: string[] };
 type Snapshot = {
@@ -502,6 +503,7 @@ export default function AdsSnapshotView() {
                                         )}
                                         <AdMediaStrip creative={ad.creative} info={mediaInfo} perf={mediaPerf} adId={String(ad.id)} onWatch={(video, adId) => setWatch({ video, adId })} />
                                         {ad.preview_shareable_link && <a href={ad.preview_shareable_link} target="_blank" rel="noreferrer" className="text-[11px] text-sky-700 underline">תצוגה מקדימה</a>}
+                                        <AdClicks adId={String(ad.id)} />
                                       </div>
                                     </div>
                                   ))}
