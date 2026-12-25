@@ -14,6 +14,7 @@ import { VideoWatch } from './MediaPerformance';
 import LeadFormsPanel from './LeadFormsPanel';
 import ValueRules from './ValueRules';
 import AdClicks from './AdClicks';
+import { PerfTiles, PeriodBar, usePerformance } from './AdPerformance';
 import AdMediaPanel from './AdMediaPanel';
 import AudienceUse from './AudienceUse';
 import AdsetPlacements from './AdsetPlacements';
@@ -173,11 +174,6 @@ function describeTargeting(t: any): [string, string][] {
   }
   if (Array.isArray(t.device_platforms) && t.device_platforms.length) rows.push(['מכשירים', t.device_platforms.map((d: string) => (d === 'mobile' ? 'נייד' : d === 'desktop' ? 'מחשב' : d)).join(', ')]);
   return rows;
-}
-
-function leadsOf(ins: any): number {
-  const a = (ins?.actions || []).find((x: any) => ['lead', 'onsite_conversion.lead_grouped', 'leadgen_grouped', 'offsite_conversion.fb_pixel_lead'].includes(x.action_type));
-  return a ? Number(a.value) : 0;
 }
 
 // every picture / video an ad holds, from its creative (thumbnails / links come from /api/meta-ads/media-info)
@@ -354,6 +350,7 @@ export default function AdsSnapshotView() {
     fetch('/api/meta-ads/media-info', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ hashes, videoIds }) })
       .then(r => r.json()).then(d => d?.success && setMediaInfo(d)).catch(() => {});
   }, [snap]);
+  const perf = usePerformance();
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [tab, setTab] = useState<Tab>('structure');
@@ -456,11 +453,6 @@ export default function AdsSnapshotView() {
   useEffect(() => { load(); }, []);
 
   const cur = snap?.account?.data?.currency || '';
-  const insightsByAdset = useMemo(() => {
-    const m = new Map<string, any>();
-    (snap?.insights.data || []).forEach(i => m.set(String(i.adset_id), i));
-    return m;
-  }, [snap]);
   const ruleSetName = useMemo(() => {
     const m = new Map<string, string>();
     (snap?.valueRuleSets.data || []).forEach(r => m.set(String(r.id), r.name || r.id));
@@ -475,6 +467,13 @@ export default function AdsSnapshotView() {
     const shown = showAll ? list : list.filter(c => ['ACTIVE', 'IN_PROCESS', 'WITH_ISSUES'].includes(String(c.effective_status)));
     return [...shown].sort((a, b) => Number(mine(b)) - Number(mine(a)) || String(b.updated_time || '').localeCompare(String(a.updated_time || '')));
   }, [snap, showAll, ownCampaigns]);
+
+  // spend of the period in campaigns the list hides (paused / deleted) - else the cards look like the whole account
+  const hiddenSpend = useMemo(() => {
+    const shown = new Set(campaigns.map(c => String(c.id)));
+    const rest = Object.entries(perf.perf?.campaigns || {}).filter(([id, r]) => !shown.has(id) && r.spend > 0);
+    return { n: rest.length, spend: rest.reduce((n, [, r]) => n + r.spend, 0) };
+  }, [campaigns, perf.perf]);
 
   const download = () => {
     if (!snap) return;
@@ -514,7 +513,7 @@ export default function AdsSnapshotView() {
             <button onClick={() => { if (snap) setTab('forms'); else setFormsOpen(o => !o); }} title="טפסי הלידים של הדף: רשימה, העתקה מעסק אחר, ארכיון" className={`text-[11px] font-bold rounded-md px-2 py-1 whitespace-nowrap border ${formsOpen ? 'bg-gray-200 border-gray-400' : 'bg-white border-gray-300 text-gray-700'}`}>📋 טפסים</button>
             <span className="flex-1" />
             <button onClick={() => setApproversOpen(o => !o)} title="הגדרות: מורשים בוואטסאפ וסיכומי הבוקר" className={`p-1.5 rounded-md text-base leading-none ${approversOpen ? 'bg-gray-200' : 'hover:bg-gray-100'}`}>⚙️</button>
-            <button onClick={load} disabled={loading} title="קרא שוב" className="p-1.5 rounded-md hover:bg-gray-100 text-gray-600 disabled:opacity-50">
+            <button onClick={() => { load(); perf.read(true); }} disabled={loading} title="קרא שוב" className="p-1.5 rounded-md hover:bg-gray-100 text-gray-600 disabled:opacity-50">
               {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <RefreshCw className="w-4 h-4" />}
             </button>
             {snap && <button onClick={download} title="הורד את כל הנתונים (JSON)" className="p-1.5 rounded-md hover:bg-gray-100 text-gray-600"><Download className="w-4 h-4" /></button>}
@@ -548,9 +547,13 @@ export default function AdsSnapshotView() {
               <PartError part={snap.campaigns} what="את הקמפיינים" />
               <PartError part={snap.adsets} what="את סטי המודעות" />
               <PartError part={snap.ads} what="את המודעות" />
+              <PeriodBar p={perf} />
               <label className="flex items-center gap-2 text-xs text-gray-600">
                 <input type="checkbox" checked={showAll} onChange={e => setShowAll(e.target.checked)} /> להציג גם קמפיינים מושהים / ישנים
               </label>
+              {hiddenSpend.n > 0 && (
+                <p className="text-[11px] text-gray-600">{hiddenSpend.n === 1 ? 'קמפיין אחד שלא מוצג כאן הוציא' : `${hiddenSpend.n} קמפיינים שלא מוצגים כאן הוציאו`} בתקופה הזו {amount(hiddenSpend.spend, cur)}.{!showAll && <> <button type="button" onClick={() => setShowAll(true)} className="text-sky-700 underline">להציג</button></>}</p>
+              )}
               {campaigns.length === 0 && <p className="text-sm text-gray-500">אין קמפיינים {showAll ? '' : 'פעילים '}בחשבון.</p>}
               {campaigns.map((c, ci) => {
                 const sets = snap.adsets.data.filter(a => String(a.campaign_id) === String(c.id));
@@ -579,11 +582,10 @@ export default function AdsSnapshotView() {
                         {ownCampaigns.includes(String(c.id)) && <button onClick={() => deleteCampaign(c)} className="text-xs text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 rounded-lg px-3 py-1.5">🗑️ מחק</button>}
                       </div>
                     )}
+                    <div className="px-3 pb-3"><PerfTiles p={perf} row={perf.perf?.campaigns[String(c.id)]} rate={RATE} currency={cur} sets={sets} /></div>
                     {isOpen && (
                       <div className="px-3 pb-3 space-y-2">
                         {sets.map(s => {
-                          const ins = insightsByAdset.get(String(s.id));
-                          const leads = leadsOf(ins);
                           const ads = snap.ads.data.filter(a => String(a.adset_id) === String(s.id));
                           return (
                             <div key={s.id} className="bg-gray-50 rounded-lg p-3 space-y-2">
@@ -595,12 +597,7 @@ export default function AdsSnapshotView() {
                                 {s.learning_stage_info?.status && <span className="text-[10px] text-gray-500">למידה: {s.learning_stage_info.status}</span>}
                               </div>
                               {placeFor === String(s.id) && <AdsetPlacements key={s.id} set={s} adsCount={ads.length} onClose={() => setPlaceFor('')} onDone={load} />}
-                              {ins && (
-                                <p className="text-[11px] text-indigo-800 bg-indigo-50 rounded px-2 py-1">
-                                  30 ימים אחרונים: הוצאה {amount(Number(ins.spend || 0), cur)} · {Number(ins.impressions || 0).toLocaleString('he-IL')} חשיפות · {leads} לידים
-                                  {leads ? ` · ${amount(Number(ins.spend) / leads, cur)} לליד` : ''}
-                                </p>
-                              )}
+                              <PerfTiles p={perf} row={perf.perf?.adsets[String(s.id)]} rate={RATE} currency={cur} sets={[s]} />
                               <Kv rows={[
                                 ['מטרת אופטימיזציה', GOAL_HE[s.optimization_goal] || s.optimization_goal],
                                 ['תקציב', budgetOf(s, cur) || (budgetOf(c, cur) ? 'לפי הקמפיין (CBO)' : '')],
@@ -630,6 +627,8 @@ export default function AdsSnapshotView() {
                                         {(ad.creative?.body || ad.creative?.asset_feed_spec?.bodies?.[0]?.text) && (
                                           <p className="text-[11px] text-gray-700 line-clamp-2">{ad.creative.body || ad.creative.asset_feed_spec.bodies[0].text}</p>
                                         )}
+                                        <div className="py-1"><PerfTiles small p={perf} row={perf.perf?.ads[String(ad.id)]} rate={RATE} currency={cur} sets={[s]} /></div>
+                                        {mediaPerf && adMediaRefs(ad.creative).length > 0 && <p className="text-[10px] text-gray-500 pt-1">לידים לכל תמונה / סרטון - תמיד 30 הימים האחרונים:</p>}
                                         <AdMediaStrip targeting={s.targeting} creative={ad.creative} info={mediaInfo} perf={mediaPerf} adId={String(ad.id)} onWatch={(video, adId) => setWatch({ video, adId })}
                                           removing={removing?.adId === String(ad.id) ? removing.key : ''} onRemove={(m, where) => removeMedia(ad, m, where)} />
                                         {ad.preview_shareable_link && <a href={ad.preview_shareable_link} target="_blank" rel="noreferrer" className="text-[11px] text-sky-700 underline">תצוגה מקדימה</a>}

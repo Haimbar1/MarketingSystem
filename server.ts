@@ -10,6 +10,7 @@ import { runWithTenant } from './server/tenant.js';
 import { registerAdsSnapshotRoutes } from './server/metaAdsSnapshot.js';
 import { registerOptimizerRoutes } from './server/campaignOptimizer.js';
 import { registerAdClicksRoutes } from './server/adClicks.js';
+import { registerAdPerformanceRoutes } from './server/adPerformance.js';
 import { registerAdMediaRoutes } from './server/adMedia.js';
 import { registerBuilderRoutes } from './server/campaignBuilder.js';
 import { registerLeadFormRoutes } from './server/leadForms.js';
@@ -83,6 +84,7 @@ export async function createApp({ serveFrontend }: { serveFrontend: boolean }) {
 
   // Paid campaigns, step 1: read-only snapshot of the Meta ad account.
   registerAdsSnapshotRoutes(app);
+  registerAdPerformanceRoutes(app); // the Ads Manager columns per campaign / ad set / ad
   registerAdClicksRoutes(app); // what the clicks on one ad were
   // Maintaining a running campaign: analyse → suggestions → approve → execute / undo.
   registerOptimizerRoutes(app);

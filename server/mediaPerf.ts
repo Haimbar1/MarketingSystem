@@ -31,14 +31,14 @@ async function kv(): Promise<any | null> {
   await cacheTable;
   return p;
 }
-async function kvGet(key: string): Promise<{ data: any; at: number } | null> {
+export async function kvGet(key: string): Promise<{ data: any; at: number } | null> {
   try {
     const p = await kv(); if (!p) return null;
     const r = await p.query(`SELECT data, computed_at FROM mk_stats_cache WHERE tenant_id = $1 AND key = $2`, [currentTenant(), key]);
     return r.rows[0] ? { data: r.rows[0].data, at: new Date(r.rows[0].computed_at).getTime() } : null;
   } catch { return null; }
 }
-async function kvSet(key: string, data: any) {
+export async function kvSet(key: string, data: any) {
   try {
     const p = await kv(); if (!p) return;
     await p.query(`INSERT INTO mk_stats_cache (tenant_id, key, data, computed_at) VALUES ($1, $2, $3::jsonb, now())
@@ -50,8 +50,8 @@ const THROTTLE_CODES = new Set([4, 17, 32, 613, 80000, 80004]);
 export const isThrottled = (r: { ok: boolean; data: any }) => !r.ok && THROTTLE_CODES.has(Number(r.data?.error?.code));
 export const THROTTLE_HE = 'מטא מגבילה כרגע את מספר הקריאות מחשבון המודעות (יותר מדי פניות בזמן קצר). זה עובר לבד - נסו שוב בעוד כמה דקות.';
 const throttledUntil = new Map<string, number>();
-const markThrottled = () => throttledUntil.set(currentTenant(), Date.now() + 5 * 60000);
-const stillThrottled = () => (throttledUntil.get(currentTenant()) || 0) > Date.now();
+export const markThrottled = () => throttledUntil.set(currentTenant(), Date.now() + 5 * 60000);
+export const stillThrottled = () => (throttledUntil.get(currentTenant()) || 0) > Date.now();
 
 
 type AdUse = { id: string; name: string; campaignId: string; campaignName: string; status: string; kind: string; spendIls: number; leads: number; shared?: boolean; unmatched?: boolean };
