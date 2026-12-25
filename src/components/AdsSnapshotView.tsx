@@ -12,6 +12,7 @@ import { useHealthCount } from './HealthCheckPanel';
 import AnalystView from './AnalystView';
 import { VideoWatch } from './MediaPerformance';
 import LeadFormsPanel from './LeadFormsPanel';
+import ValueRules from './ValueRules';
 import AdClicks from './AdClicks';
 import AdMediaPanel from './AdMediaPanel';
 import AudienceUse from './AudienceUse';
@@ -510,7 +511,7 @@ export default function AdsSnapshotView() {
             <button onClick={() => setAnalyst({ tab: 'status' })} title="בדיקת תקינות יומית של הקמפיינים" className={`text-[11px] font-bold rounded-md px-2 py-1 whitespace-nowrap border ${healthFails ? 'bg-red-50 border-red-300 text-red-700' : 'bg-white border-gray-300 text-gray-700'}`}>🩺 תקינות{healthFails ? ` (${healthFails})` : ''}</button>
             <button onClick={() => setBuilding(true)} className="bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-bold rounded-md px-2 py-1 whitespace-nowrap">✨ קמפיין חדש</button>
             <button onClick={() => setVideosOpen(o => !o)} className={`text-[11px] font-bold rounded-md px-2 py-1 whitespace-nowrap ${videosOpen ? 'bg-purple-700 text-white' : 'bg-purple-600 hover:bg-purple-700 text-white'}`}>🎬 סרטונים</button>
-            <button onClick={() => setFormsOpen(o => !o)} title="טפסי הלידים של הדף: רשימה, העתקה מעסק אחר, ארכיון" className={`text-[11px] font-bold rounded-md px-2 py-1 whitespace-nowrap border ${formsOpen ? 'bg-gray-200 border-gray-400' : 'bg-white border-gray-300 text-gray-700'}`}>📋 טפסים</button>
+            <button onClick={() => { if (snap) setTab('forms'); else setFormsOpen(o => !o); }} title="טפסי הלידים של הדף: רשימה, העתקה מעסק אחר, ארכיון" className={`text-[11px] font-bold rounded-md px-2 py-1 whitespace-nowrap border ${formsOpen ? 'bg-gray-200 border-gray-400' : 'bg-white border-gray-300 text-gray-700'}`}>📋 טפסים</button>
             <span className="flex-1" />
             <button onClick={() => setApproversOpen(o => !o)} title="הגדרות: מורשים בוואטסאפ וסיכומי הבוקר" className={`p-1.5 rounded-md text-base leading-none ${approversOpen ? 'bg-gray-200' : 'hover:bg-gray-100'}`}>⚙️</button>
             <button onClick={load} disabled={loading} title="קרא שוב" className="p-1.5 rounded-md hover:bg-gray-100 text-gray-600 disabled:opacity-50">
@@ -525,7 +526,7 @@ export default function AdsSnapshotView() {
             {([
               ['structure', `קמפיינים (${snap.counts.activeCampaigns} פעילים מתוך ${snap.counts.campaigns})`],
               ['audiences', `קהלים (${snap.counts.customAudiences})`],
-              ['rules', `כללי ערך למיקום (${snap.counts.valueRuleSets})`],
+              ['rules', `אחוזים לפי מיקום (${snap.counts.valueRuleSets})`],
               ['forms', `טפסי לידים (${snap.counts.leadForms})`],
               ['account', 'חשבון והרשאות'],
             ] as [Tab, string][]).map(([id, label]) => (
@@ -537,7 +538,7 @@ export default function AdsSnapshotView() {
 
         <div className="p-4 space-y-3">
           {approversOpen && <WaApprovers onClose={() => setApproversOpen(false)} />}
-          {formsOpen && <LeadFormsPanel onClose={() => setFormsOpen(false)} />}
+          {formsOpen && !snap && <LeadFormsPanel onClose={() => setFormsOpen(false)} />}
           {videosOpen && <MyVideos onOpen={(jobId, videoId) => { setVideosOpen(false); setAnalyst({ video: { jobId, videoId } }); }} />}
           {loading && !snap && <p className="text-sm text-gray-500 flex items-center gap-2"><Loader2 className="w-4 h-4 animate-spin" /> קורא את כל הקמפיינים מחשבון המודעות…</p>}
           {error && <p className="text-sm text-red-700 bg-red-50 rounded-lg p-3">{error}</p>}
@@ -698,39 +699,9 @@ export default function AdsSnapshotView() {
             </>
           )}
 
-          {snap && tab === 'rules' && (
-            <>
-              <PartError part={snap.valueRuleSets} what="את כללי הערך" />
-              {snap.valueRuleSets.ok && snap.valueRuleSets.data.length === 0 && <p className="text-sm text-gray-500">אין כללי ערך בחשבון (או שמטא לא מחזירה אותם לטוקן הזה).</p>}
-              {snap.valueRuleSets.data.map(r => {
-                const usedBy = snap.adsets.data.filter(s => String(s.value_rule_set_id) === String(r.id));
-                return (
-                  <div key={r.id} className="border border-gray-200 rounded-lg p-3 space-y-1">
-                    <div className="flex flex-wrap items-center gap-2"><span className="font-bold text-sm">{r.name || r.id}</span><StatusChip s={r.status} /></div>
-                    <p className="text-[11px] text-gray-500">בשימוש ב-{usedBy.length} סטים{usedBy.length ? `: ${usedBy.map(s => s.name).join(', ')}` : ''}</p>
-                    <pre className="text-[11px] bg-gray-50 rounded p-2 overflow-x-auto" dir="ltr">{JSON.stringify(r.rules ?? r, null, 2)}</pre>
-                  </div>
-                );
-              })}
-            </>
-          )}
+          {snap && tab === 'rules' && <ValueRules key={snap.takenAt} />}
 
-          {snap && tab === 'forms' && (
-            <>
-              <PartError part={snap.leadForms} what="את טפסי הלידים" />
-              {snap.leadForms.data.map(f => (
-                <div key={f.id} className="border border-gray-200 rounded-lg p-3">
-                  <div className="flex flex-wrap items-center gap-2"><span className="font-bold text-sm">{f.name}</span><StatusChip s={f.status} /></div>
-                  <Kv rows={[
-                    ['שאלות', (f.questions || []).map((q: any) => q.label || q.key || q.type).join(' · ')],
-                    ['לידים', f.leads_count != null ? String(f.leads_count) : ''],
-                    ['מותאם לאיכות', f.is_optimized_for_quality ? 'כן (שלב אישור נוסף)' : ''],
-                    ['נוצר', fmtDate(f.created_time)],
-                  ]} />
-                </div>
-              ))}
-            </>
-          )}
+          {snap && tab === 'forms' && <LeadFormsPanel key={snap.takenAt} onClose={() => setTab('structure')} />}
 
           {snap && tab === 'account' && (
             <div className="space-y-3">

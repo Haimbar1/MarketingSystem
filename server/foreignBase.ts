@@ -189,6 +189,14 @@ export async function readPageForms(pageId: string, fields: string, adsToken?: s
     const r = await gget(`${pageId}/leadgen_forms`, t.token, { fields, limit: '100' });
     if (!r.ok) { error = error || metaErr(r.data); continue; }
     const forms: any[] = r.data?.data || [];
+    // a Page with more than 100 forms (Haim, 2026-12-25 - "I have millions of forms")
+    let after = r.data?.paging?.next ? r.data?.paging?.cursors?.after : '';
+    for (let i = 0; after && i < 9; i++) {
+      const n = await gget(`${pageId}/leadgen_forms`, t.token, { fields, limit: '100', after });
+      if (!n.ok) break;
+      forms.push(...(n.data?.data || []));
+      after = n.data?.paging?.next ? n.data?.paging?.cursors?.after : '';
+    }
     if (forms.length) return { forms };
   }
   return { forms: [], error: error || undefined };

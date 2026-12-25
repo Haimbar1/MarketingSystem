@@ -8,6 +8,11 @@
 //        Meta's create call is picky: tried in full, then without the thank-you page / intro card / custom
 //        disclaimer, then only name + questions + privacy policy; what was left out is said in `notes`.
 //  POST /api/lead-forms/:id/status { status: ACTIVE | ARCHIVED }   only a form of this Page.
+//  POST /api/lead-forms/archive { ids }  several at once; a form a running ad uses is refused.
+//  GET  /api/lead-forms/:id/full · POST /api/lead-forms/:id/duplicate { edits }   a copy on the same Page with other words
+//  POST /api/lead-forms/:id/attach { adId }   that ad uses this form from now on (replace_creative, undoable)
+// The list says which ads use each form and when its last lead came (Haim, 2026-12-25 - "I have millions of forms,
+// all active, I don't know which one works"). Meta has no deletion for a form - the archive is the way to clear them.
 // Meta keeps a form's questions fixed once it got leads; editing = a new copy, so there is no "edit".
 import type express from 'express';
 import { gget, metaErr } from './campaignOptimizer.js';
@@ -15,6 +20,8 @@ import { pageCredsForCurrentBusiness, pageCredsForTenant, adsCredsForCurrentBusi
 import { userOtherBusinesses, pageFormTokens, readPageForms } from './foreignBase.js';
 import { db, ensureTables } from './db.js';
 import { currentTenant } from './tenant.js';
+import { readEdge } from './metaAdsSnapshot.js';
+import { applyMediaToAd } from './adMedia.js';
 
 const GRAPH = 'https://graph.facebook.com/v21.0';
 async function post(path: string, token: string, body: Record<string, any>) {
@@ -88,7 +95,58 @@ function questionsOf(f: any) {
   });
 }
 
-export async function copyForm(formId: string, sourceTenant: string | null, privacyUrl = ''): Promise<any> {
+// ---- which form is really in use ----
+type FormAd = { id: string; name: string; campaign: string; running: boolean; formIds: string[] };
+const formIdsIn = (o: any, out = new Set<string>()): Set<string> => {
+  if (o && typeof o === 'object') for (const [k, v] of Object.entries(o)) { if (k === 'lead_gen_form_id' && v) out.add(String(v)); else formIdsIn(v, out); }
+  return out;
+};
+// every ad of the account (paused too; not the deleted / archived) that opens a lead form
+async function formAds(): Promise<{ ads: FormAd[]; error?: string }> {
+  const creds = await adsCredsForCurrentBusiness().catch(() => null);
+  if (!creds) return { ads: [], error: 'חסר טוקן פרסום של פייסבוק בפורטל' };
+  const r = await readEdge(`${creds.accountId}/ads`, creds.token, ['id', 'name', 'effective_status', 'campaign{name}', 'creative{object_story_spec,asset_feed_spec}'], { limit: '50' });
+  if (!r.ok) return { ads: [], error: r.error || 'מטא לא החזירה את המודעות' };
+  return { ads: r.data.map((a: any) => ({ id: String(a.id), name: a.name, campaign: a.campaign?.name || '', running: ['ACTIVE', 'PENDING_REVIEW', 'IN_PROCESS', 'WITH_ISSUES', 'PREAPPROVED'].includes(String(a.effective_status)), formIds: [...formIdsIn(a.creative)] })).filter(a => a.formIds.length) };
+}
+// when each form got its last lead (only the date is asked for) - also shows a form used outside this ad account
+async function lastLeads(ids: string[], tokens: string[]): Promise<Record<string, string | null>> {
+  const out: Record<string, string | null> = {};
+  let good = '';
+  const one = async (id: string) => {
+    for (const t of good ? [good] : tokens) {
+      const r = await gget(`${id}/leads`, t, { fields: 'created_time', limit: '1' });
+      if (r.ok) { good = t; out[id] = r.data?.data?.[0]?.created_time || null; return; }
+    }
+  };
+  if (ids[0]) await one(ids[0]);
+  if (!good) return out; // no token may read leads: not known
+  for (let i = 1; i < ids.length; i += 10) await Promise.all(ids.slice(i, i + 10).map(one));
+  return out;
+}
+
+export type FormEdits = { name: string; headline?: string; introTitle?: string; introLines?: string[]; introButton?: string; thanksTitle?: string; thanksBody?: string; labels?: Record<string, string> };
+function applyEdits(form: any, e: FormEdits) {
+  const s = (v: any, max: number) => String(v ?? '').trim().slice(0, max);
+  form.name = s(e.name, 200);
+  if (e.headline !== undefined) { if (s(e.headline, 200)) form.question_page_custom_headline = s(e.headline, 200); else delete form.question_page_custom_headline; }
+  const lines = (e.introLines || []).map(x => s(x, 400)).filter(Boolean);
+  if (form.context_card || (s(e.introTitle, 60) && lines.length)) {
+    const c = form.context_card || { style: 'PARAGRAPH_STYLE' };
+    if (s(e.introTitle, 60)) c.title = s(e.introTitle, 60);
+    if (lines.length) c.content = c.style === 'LIST_STYLE' ? lines : [lines.join('\n')];
+    if (s(e.introButton, 30)) c.button_text = s(e.introButton, 30);
+    form.context_card = c;
+  }
+  if (form.thank_you_page) {
+    if (s(e.thanksTitle, 60)) form.thank_you_page.title = s(e.thanksTitle, 60);
+    if (s(e.thanksBody, 500)) form.thank_you_page.body = s(e.thanksBody, 500);
+  }
+  // the questions' keys stay, so the CRM keeps reading the answers the same way
+  for (const [i, l] of Object.entries(e.labels || {})) { const q = form.questions?.[Number(i)]; if (q?.type === 'CUSTOM' && s(l, 300)) q.label = s(l, 300); }
+}
+
+export async function copyForm(formId: string, sourceTenant: string | null, privacyUrl = '', edits: FormEdits | null = null): Promise<any> {
   const pc = await pageCredsForCurrentBusiness().catch(() => null);
   if (!pc) return { success: false, error: 'חסר דף הפייסבוק של העסק בפורטל (FB_PAGE_ID + FB_PAGE_ACCESS_TOKEN)' };
   const tokens: string[] = [];
@@ -101,8 +159,10 @@ export async function copyForm(formId: string, sourceTenant: string | null, priv
   tokens.push(pc.accessToken);
   const own = await adsCredsForCurrentBusiness().catch(() => null);
   if (own) tokens.push(own.token);
+  if (edits) for (const t of await pageFormTokens(pc.pageId, own?.token)) if (!tokens.includes(t.token)) tokens.push(t.token);
   const { form, error } = await readForm(formId, tokens);
   if (!form) return { success: false, error: `קריאת הטופס המקורי נכשלה: ${error}` };
+  if (edits) applyEdits(form, edits);
   // the privacy policy: the old field, else legal_content (newer forms), else what the person typed
   const pp = form.legal_content?.privacy_policy;
   const ppUrl = String(form.privacy_policy_url || pp?.url || privacyUrl || '').trim();
@@ -127,6 +187,7 @@ export async function copyForm(formId: string, sourceTenant: string | null, priv
   // already on the Page (an earlier copy) — use it, don't make a second one
   const existing = (await readPageForms(pc.pageId, 'id,name,status', own?.token)).forms
     .find((f: any) => String(f.name).trim() === String(form.name).trim() && String(f.status || 'ACTIVE').toUpperCase() === 'ACTIVE');
+  if (existing && edits) return { success: false, error: `כבר יש טופס פעיל בשם "${form.name}" - תנו לטופס החדש שם אחר` };
   if (existing) return { success: true, id: String(existing.id), name: form.name, existed: true, notes: ['הטופס כבר קיים בדף של העסק - משתמשים בו'] };
   let lastErr = '';
   let perm = false;
@@ -175,7 +236,10 @@ export function registerLeadFormRoutes(app: express.Express) {
           others.push({ tenantId: b.id, name: b.name, forms: r.forms.filter((f: any) => f.status === 'ACTIVE'), error: r.error });
         }
       }
-      res.json({ success: true, pageId: pc.pageId, forms: mine.forms, error: mine.error, others });
+      const active = mine.forms.filter((f: any) => f.status === 'ACTIVE').map((f: any) => f.id);
+      const [use, last] = await Promise.all([formAds(), pageFormTokens(pc.pageId).then(ts => lastLeads(active.slice(0, 200), ts.map(t => t.token))).catch(() => ({} as Record<string, string | null>))]);
+      const forms = mine.forms.map((f: any) => ({ ...f, ads: use.ads.filter(a => a.formIds.includes(f.id)).map(({ formIds: _f, ...a }) => a), lastLead: last[f.id] }));
+      res.json({ success: true, pageId: pc.pageId, forms, ads: use.ads.map(({ formIds, ...a }) => ({ ...a, formId: formIds[0] })), usageError: use.error, error: mine.error, others });
     } catch (e: any) { res.json({ success: false, error: e?.message || 'שגיאה' }); }
   });
 
@@ -197,6 +261,63 @@ export function registerLeadFormRoutes(app: express.Express) {
         source = want;
       }
       res.json(await copyForm(formId, source, String(req.body?.privacyUrl || '').slice(0, 500)));
+    } catch (e: any) { res.json({ success: false, error: e?.message || 'שגיאה' }); }
+  });
+
+  // several to the archive; checked again here: never one a running ad uses, never without knowing
+  app.post('/api/lead-forms/archive', async (req, res) => {
+    try {
+      const ids: string[] = [...new Set<string>((Array.isArray(req.body?.ids) ? req.body.ids : []).map((x: any) => String(x).replace(/\D/g, '')).filter(Boolean))].slice(0, 25);
+      const pc = await pageCredsForCurrentBusiness().catch(() => null);
+      if (!pc) return res.json({ success: false, error: 'חסר דף הפייסבוק של העסק בפורטל' });
+      if (!ids.length) return res.json({ success: false, error: 'לא סומנו טפסים' });
+      const [mine, use, tokens] = await Promise.all([ownPageForms(pc.pageId), formAds(), pageFormTokens(pc.pageId)]);
+      if (use.error) return res.json({ success: false, error: `לא העברנו כלום לארכיון - לא הצלחנו לבדוק באילו טפסים המודעות משתמשות: ${use.error}` });
+      const one = async (id: string) => {
+        const f = mine.forms.find((x: any) => x.id === id);
+        if (!f) return { id, ok: false, error: 'הטופס לא שייך לדף של העסק' };
+        const ad = use.ads.find(a => a.running && a.formIds.includes(id));
+        if (ad) return { id, name: f.name, ok: false, error: `מודעה פעילה משתמשת בו: "${ad.name}"` };
+        let r: any = null;
+        for (const t of tokens) { r = await post(id, t.token, { status: 'ARCHIVED' }); if (r.ok) break; }
+        return { id, name: f.name, ok: !!r?.ok, error: r?.ok ? undefined : metaErr(r?.data) };
+      };
+      const results: any[] = [];
+      for (let i = 0; i < ids.length; i += 5) results.push(...await Promise.all(ids.slice(i, i + 5).map(one)));
+      res.json({ success: true, results });
+    } catch (e: any) { res.json({ success: false, error: e?.message || 'שגיאה' }); }
+  });
+
+  // the words of a form, to start the edited copy from
+  app.get('/api/lead-forms/:id/full', async (req, res) => {
+    try {
+      const pc = await pageCredsForCurrentBusiness().catch(() => null);
+      if (!pc) return res.json({ success: false, error: 'חסר דף הפייסבוק של העסק בפורטל' });
+      const { form, error } = await readForm(String(req.params.id).replace(/\D/g, ''), (await pageFormTokens(pc.pageId)).map(t => t.token));
+      if (!form) return res.json({ success: false, error: `קריאת הטופס נכשלה: ${error}` });
+      const c = form.context_card, t = form.thank_you_page;
+      res.json({ success: true, form: { name: form.name, headline: form.question_page_custom_headline || '', introTitle: c?.title || '', introLines: Array.isArray(c?.content) ? c.content : c?.content ? [String(c.content)] : [], introButton: c?.button_text || '',
+        hasThanks: !!t, thanksTitle: t?.title || '', thanksBody: t?.body || '', questions: (form.questions || []).map((q: any, i: number) => ({ i, label: q.label || q.type, custom: q.type === 'CUSTOM' })) } });
+    } catch (e: any) { res.json({ success: false, error: e?.message || 'שגיאה' }); }
+  });
+
+  app.post('/api/lead-forms/:id/duplicate', async (req, res) => {
+    try {
+      const e = req.body?.edits;
+      if (!e || !String(e.name || '').trim()) return res.json({ success: false, error: 'צריך שם לטופס החדש' });
+      res.json(await copyForm(String(req.params.id).replace(/\D/g, ''), null, String(req.body?.privacyUrl || '').slice(0, 500), e));
+    } catch (err: any) { res.json({ success: false, error: err?.message || 'שגיאה' }); }
+  });
+
+  app.post('/api/lead-forms/:id/attach', async (req, res) => {
+    try {
+      const pc = await pageCredsForCurrentBusiness().catch(() => null);
+      if (!pc) return res.json({ success: false, error: 'חסר דף הפייסבוק של העסק בפורטל' });
+      const id = String(req.params.id).replace(/\D/g, '');
+      const f = (await ownPageForms(pc.pageId)).forms.find((x: any) => x.id === id);
+      if (!f) return res.json({ success: false, error: 'הטופס לא שייך לדף של העסק' });
+      if (f.status !== 'ACTIVE') return res.json({ success: false, error: 'הטופס בארכיון - קודם להפעיל אותו' });
+      res.json(await applyMediaToAd(String(req.body?.adId || ''), { mode: 'replace', formId: id, what: `החלפת טופס: ${f.name}`.slice(0, 120) }));
     } catch (e: any) { res.json({ success: false, error: e?.message || 'שגיאה' }); }
   });
 

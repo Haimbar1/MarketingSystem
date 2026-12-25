@@ -483,8 +483,15 @@ export function parseJson(text: string): any {
 
 // ---------- applying one change ----------
 
+// a value rule set's rules with their criteria, in one plain shape (valueRules.ts; undo / verify go through here too)
+export const RULES_FIELD = 'rules{name,adjust_sign,adjust_value,status,criterias{criteria_type,operator,criteria_values,criteria_value_types}}';
+export function rulesOf(o: any): any[] {
+  const l = (x: any) => (Array.isArray(x) ? x : Array.isArray(x?.data) ? x.data : []);
+  return l(o?.rules).filter((r: any) => r.status !== 'DELETED').map((r: any) => ({ name: r.name, adjust_sign: r.adjust_sign, adjust_value: Number(r.adjust_value),
+    criterias: l(r.criterias).map((c: any) => ({ criteria_type: c.criteria_type, operator: c.operator || 'CONTAINS', criteria_values: l(c.criteria_values).map(String), ...(l(c.criteria_value_types).length ? { criteria_value_types: l(c.criteria_value_types) } : {}) })) }));
+}
 export async function readTarget(token: string, type: string, id: string) {
-  const fields = type === 'ad' ? 'id,status,creative{id}' : type === 'campaign' ? 'id,status,daily_budget' : 'id,status,daily_budget,targeting,value_rule_set_id,bid_adjustments';
+  const fields = type === 'value_rule_set' ? `id,name,${RULES_FIELD}` : type === 'ad' ? 'id,status,creative{id}' : type === 'campaign' ? 'id,status,daily_budget' : 'id,status,daily_budget,targeting,value_rule_set_id,value_rules_applied,bid_adjustments';
   return gget(id, token, { fields });
 }
 
@@ -493,6 +500,8 @@ export function stillAsBefore(obj: any, before: Record<string, any>): boolean {
   return Object.entries(before).every(([k, v]) => {
     if (k === 'age_min' || k === 'age_max') return (k === 'age_min' ? ageOf(obj?.targeting).min : ageOf(obj?.targeting).max) === num(v);
     if (k === 'daily_budget') return num(obj?.[k]) === num(v);
+    if (k === 'rules') { const sig = (l: any[]) => JSON.stringify(l.map(r => [r.adjust_sign, Number(r.adjust_value), r.criterias.map((c: any) => [c.criteria_type, [...c.criteria_values].map((x: any) => String(x).toLowerCase()).sort()])])); return sig(rulesOf(obj)) === sig(rulesOf({ rules: v })); }
+    if (k === 'value_rule_set_id' && obj?.value_rules_applied === false) return !v; // taken off: Meta may keep the id
     if (k === 'creative_id') return String(obj?.creative?.id ?? '') === String(v ?? '');
     // location / gender / custom audiences ("📍 מיקום ומגדר", "🗑️ הסר מהסט"): compared on those only - Meta adds its own keys to targeting
     if (k === 'targeting') { const ids = (l: any) => (Array.isArray(l) ? l : []).map((a: any) => String(a?.id)).sort(); const pick = (t: any) => JSON.stringify({ g: t?.geo_locations?.cities || t?.geo_locations?.regions || t?.geo_locations?.countries || null, s: t?.genders || null, a: ids(t?.custom_audiences), x: ids(t?.excluded_custom_audiences) }); 
@@ -515,6 +524,7 @@ export function ageOf(t: any): { min: number; max: number } {
 
 export async function writeTarget(token: string, type: string, id: string, current: any, values: Record<string, any>) {
   const body: Record<string, string> = {};
+  if ('rules' in values) body.rules = JSON.stringify(values.rules);
   if ('status' in values) body.status = String(values.status);
   if ('daily_budget' in values) body.daily_budget = String(values.daily_budget);
   if ('creative_id' in values) body.creative = JSON.stringify({ creative_id: String(values.creative_id) });

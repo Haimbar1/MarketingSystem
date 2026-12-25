@@ -281,7 +281,19 @@ export async function applyMediaToAd(adIdIn: string, b: any): Promise<any> {
       spec = { ...(c0.url_tags ? { url_tags: c0.url_tags } : {}), ...(c0.degrees_of_freedom_spec ? { degrees_of_freedom_spec: cleanDof(c0.degrees_of_freedom_spec) } : {}),
         asset_feed_spec: b.afsOverride, ...(c0.object_story_spec ? { object_story_spec: JSON.parse(JSON.stringify(c0.object_story_spec)) } : {}) };
     }
-    for (const m of b.afsOverride ? [] : list) {
+    // the same creative with another lead form (Haim, 2026-12-25; server/leadForms.ts)
+    if (b.formId) {
+      const c0 = ad.data.creative || {};
+      if (!c0.object_story_spec && !c0.asset_feed_spec) return { success: false, error: 'המודעה בנויה על פוסט קיים מהדף - את הטופס שלה מחליפים במנהל המודעות' };
+      let n = 0;
+      const swap = (o: any): any => Array.isArray(o) ? o.map(swap) : o && typeof o === 'object' ? Object.fromEntries(Object.entries(o).map(([k, v]) => (k === 'lead_gen_form_id' && v ? (n++, [k, String(b.formId)]) : [k, swap(v)]))) : o;
+      spec = { ...(c0.url_tags ? { url_tags: c0.url_tags } : {}), ...(c0.degrees_of_freedom_spec ? { degrees_of_freedom_spec: cleanDof(c0.degrees_of_freedom_spec) } : {}),
+        ...(c0.asset_feed_spec ? { asset_feed_spec: swap(c0.asset_feed_spec) } : {}), ...(c0.object_story_spec ? { object_story_spec: swap(c0.object_story_spec) } : {}) };
+      if (!n) return { success: false, error: 'זו לא מודעה של טופס לידים' };
+      const vd = spec.object_story_spec?.video_data; // Meta returns both, and refuses both together
+      if (vd?.image_hash && vd.image_url) delete vd.image_url;
+    }
+    for (const m of b.afsOverride || b.formId ? [] : list) {
       const r = await resolve(m);
       if (r && 'error' in r) return { success: false, error: r.error };
       if (!r && target.action !== 'remove') return { success: false, error: 'לא נבחרה מדיה' };

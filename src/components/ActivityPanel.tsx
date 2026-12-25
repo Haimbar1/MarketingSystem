@@ -8,7 +8,7 @@ const post = (url: string, body?: any) => fetch(url, { method: 'POST', headers: 
 const when = (s: string) => { try { return new Date(s).toLocaleString('he-IL', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Jerusalem' }); } catch { return ''; } };
 const errText = (e: any) => (/#613/.test(String(e)) ? 'מטא מרשה רק שינוי אחד למודעה כל 30 שניות, ולכן סירבה' : String(e || 'שגיאה'));
 const KIND_HE: Record<string, string> = { rec: '🧠 הצעת האנליסט', manual: '✋ שינוי ידני', planner: '🧭 תוכנית', creative: '🎨 קריאייטיב', copywriter: '✍️ קופירייטר' };
-const OBJ_HE: Record<string, string> = { campaign: 'קמפיין', adset: 'סט', ad: 'מודעה' };
+const OBJ_HE: Record<string, string> = { campaign: 'קמפיין', adset: 'סט', ad: 'מודעה', value_rule_set: 'כלל אחוזים' };
 
 function describe(c: any, cur: string): string {
   const b = c.before || {}, a = c.after || {};

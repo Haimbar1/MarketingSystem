@@ -13,6 +13,7 @@ import { registerAdClicksRoutes } from './server/adClicks.js';
 import { registerAdMediaRoutes } from './server/adMedia.js';
 import { registerBuilderRoutes } from './server/campaignBuilder.js';
 import { registerLeadFormRoutes } from './server/leadForms.js';
+import { registerValueRuleRoutes } from './server/valueRules.js';
 import { registerChatRoutes, registerBotRoutes } from './server/campaignChat.js';
 import { registerDeleteRoutes } from './server/deleteObjects.js';
 import { registerAdEditRoutes } from './server/adEdits.js';
@@ -91,6 +92,7 @@ export async function createApp({ serveFrontend }: { serveFrontend: boolean }) {
   registerBuilderRoutes(app);
   // 📋 the Page's lead forms: list, copy chosen forms from another business, archive / reactivate
   registerLeadFormRoutes(app);
+  registerValueRuleRoutes(app); // 📊 percent per placement
   registerChatRoutes(app);
   registerDeleteRoutes(app);
   registerAdEditRoutes(app);
