@@ -76,7 +76,7 @@ export function placementGroupName(spec: any): { name: string; detail: string } 
   add('messenger', spec.messenger_positions); add('audience_network', spec.audience_network_positions);
   add('whatsapp', spec.whatsapp_positions); add('threads', spec.threads_positions);
   if (!kinds.size && Array.isArray(spec.publisher_platforms)) spec.publisher_platforms.forEach((x: string) => kinds.add(PLAT_HE[x] || x));
-  return { name: [...kinds].join(', ') || 'מיקומים', detail: detail.join(' · ') };
+  return { name: [...kinds].join(', ') || 'כל שאר המיקומים', detail: detail.join(' · ') };
 }
 
 const labelNames = (a: any) => (a?.adlabels || []).map((l: any) => String(l?.name || l?.id || '')).filter(Boolean);
@@ -135,5 +135,32 @@ export function reassignPlacementMedia(afsIn: any, kind: 'video' | 'image', assi
   if (list.length) afs[listKey] = list; else delete afs[listKey];
   const fmt = kind === 'video' ? 'SINGLE_VIDEO' : 'SINGLE_IMAGE';
   if (list.length && Array.isArray(afs.ad_formats) && !afs.ad_formats.includes(fmt)) afs.ad_formats = [...afs.ad_formats, fmt];
+  return { afs };
+}
+
+// A new picture / video shown in the chosen placement groups, the others keep theirs - also of the other kind:
+// a reel in stories / reels next to pictures in the feed (Haim, 2026-12-25 — "so I can't add a reel to a set of
+// pictures, only replace?"). Each rule shows one asset; what no rule shows is left out. Pictures and videos
+// together = Meta's AUTOMATIC_FORMAT.
+export function mediaIntoGroups(afsIn: any, media: { type: 'video'; id: string; thumb: string } | { type: 'image'; hash: string }, groups: number[]): any {
+  const afs = JSON.parse(JSON.stringify(afsIn || {}));
+  const rules: any[] = Array.isArray(afs.asset_customization_rules) ? afs.asset_customization_rules : [];
+  if (!rules.length) return { error: 'במודעה אין חלוקה למיקומים' };
+  if (!groups.length || groups.some(i => !rules[i])) return { error: 'בחרו באיזה מיקום להציג את המדיה החדשה' };
+  const video = media.type === 'video';
+  const name = `mk_${media.type}_${video ? (media as any).id : (media as any).hash}`;
+  const key = video ? 'videos' : 'images';
+  const entry = video ? { video_id: (media as any).id, thumbnail_url: (media as any).thumb } : { hash: (media as any).hash };
+  afs[key] = [...(Array.isArray(afs[key]) ? afs[key] : []).filter((a: any) => String(a.video_id ?? a.hash) !== String(video ? (media as any).id : (media as any).hash)), { ...entry, adlabels: [{ name }] }];
+  for (const i of groups) {
+    delete rules[i].image_label; delete rules[i].video_label;
+    rules[i][video ? 'video_label' : 'image_label'] = { name };
+  }
+  for (const [list, label] of [['images', 'image_label'], ['videos', 'video_label']] as const) {
+    if (!Array.isArray(afs[list])) continue;
+    afs[list] = afs[list].filter((a: any) => rules.some(r => labelHit(a, r[label])));
+    if (!afs[list].length) delete afs[list];
+  }
+  afs.ad_formats = [afs.images && afs.videos ? 'AUTOMATIC_FORMAT' : afs.videos ? 'SINGLE_VIDEO' : 'SINGLE_IMAGE'];
   return { afs };
 }

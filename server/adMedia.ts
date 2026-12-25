@@ -11,7 +11,7 @@
 // Meta decides each piece's size (start_offset → end_offset) and it can be bigger than Vercel's 4.5MB
 // body limit, so the browser sends 3MB pieces and the server keeps them in mk_video_uploads until
 // Meta's piece is complete, then transfers it.
-import { fixAssetRules, cleanDof, placementGroups, reassignPlacementMedia } from './assetRules.js';
+import { fixAssetRules, cleanDof, placementGroups, reassignPlacementMedia, mediaIntoGroups } from './assetRules.js';
 import { videoDetails } from './mediaPerf.js';
 import { instagramIdFor, withInstagram, postCreative } from './instagram.js';
 import express from 'express';
@@ -66,7 +66,7 @@ export type Media = { type: 'video'; id: string; thumb: string } | { type: 'imag
 //  - single ad (one picture / video): replaces it (a picture ad can become a video ad and back);
 //  - flexible ad: { kind: 'feed', action: 'add' | 'replace', replaceId } - next to / instead of one asset;
 //  - carousel: { kind: 'card', action: 'replace' | 'add' | 'remove', index, name?, description? }.
-export type Target = { kind?: 'feed' | 'card' | 'single'; action?: 'add' | 'replace' | 'remove'; replaceId?: string; index?: number; name?: string; description?: string; dropRules?: boolean };
+export type Target = { kind?: 'feed' | 'card' | 'single' | 'alone' | 'groups'; groups?: number[]; action?: 'add' | 'replace' | 'remove'; replaceId?: string; index?: number; name?: string; description?: string; dropRules?: boolean };
 const MAX_CARDS = 10;
 
 const clone = (x: any) => (x == null ? x : JSON.parse(JSON.stringify(x)));
@@ -207,6 +207,35 @@ export function creativeWithVideo(c: any, videoId: string, thumbUrl: string, fee
 
 // Put a picture / video into an ad ("🖼️ מדיה" and the creative agent - server/creativeAgent.ts): a new creative,
 // as a new PAUSED ad in the same ad set (mode new_ad) or swapped in. Logged in mk_changes.
+// An ordinary ad with ONLY the new picture / video, from a flexible ad: its first text / title / description, button,
+// lead form / link and WhatsApp box (Haim, 2026-12-25). A classic creative, so no placement rules to satisfy.
+export function aloneFromFlexible(c: any, media: Media): CreativeSpec | { error: string } {
+  const afs = c?.asset_feed_spec;
+  const pageId = c?.object_story_spec?.page_id;
+  if (!afs || !pageId) return { error: 'לא הצלחנו לקרוא את הטקסטים והדף של המודעה המקורית' };
+  const form = (function find(o: any): string {
+    if (!o || typeof o !== 'object') return '';
+    if (o.lead_gen_form_id) return String(o.lead_gen_form_id);
+    for (const v of Object.values(o)) { const x = find(v); if (x) return x; }
+    return '';
+  })(c);
+  const cta0 = clone((afs.call_to_actions || [])[0]) || {};
+  const type = cta0.type || afs.call_to_action_types?.[0] || (form ? 'SIGN_UP' : 'LEARN_MORE');
+  const link = afs.link_urls?.[0]?.website_url || cta0.value?.link || (type === 'WHATSAPP_MESSAGE' ? 'https://api.whatsapp.com/send' : form ? 'http://fb.me/' : '');
+  if (!link) return { error: 'לא מצאנו לאן המודעה המקורית מובילה (טופס / קישור)' };
+  const value: any = { ...(cta0.value || {}), link };
+  if (form) value.lead_gen_form_id = form;
+  if (type === 'WHATSAPP_MESSAGE') value.app_destination = 'WHATSAPP';
+  const text = afs.bodies?.[0]?.text, title = afs.titles?.[0]?.text, desc = afs.descriptions?.[0]?.text;
+  const welcome = afs.additional_data?.page_welcome_message;
+  const oss: any = { page_id: pageId };
+  for (const k of ['instagram_user_id', 'instagram_actor_id']) if (c.object_story_spec[k]) oss[k] = c.object_story_spec[k];
+  const common = { ...(text ? { message: text } : {}), call_to_action: { type, value }, ...(welcome ? { page_welcome_message: welcome } : {}) };
+  if (media.type === 'video') oss.video_data = { video_id: media.id, image_url: media.thumb, ...common, ...(title ? { title } : {}), ...(desc ? { link_description: desc } : {}) };
+  else oss.link_data = { image_hash: media.hash, link, ...common, ...(title ? { name: title } : {}), ...(desc ? { description: desc } : {}) };
+  return { ...(c.url_tags ? { url_tags: c.url_tags } : {}), object_story_spec: oss };
+}
+
 export async function applyMediaToAd(adIdIn: string, b: any): Promise<any> {
   if (!db()) return { success: false, error: 'צריך מסד נתונים (DATABASE_URL)' };
   const adId = String(adIdIn).replace(/\D/g, '');
@@ -252,7 +281,11 @@ export async function applyMediaToAd(adIdIn: string, b: any): Promise<any> {
       if (r && 'error' in r) return { success: false, error: r.error };
       if (!r && target.action !== 'remove') return { success: false, error: 'לא נבחרה מדיה' };
       media = r as Media | null;
-      spec = creativeWithMedia(cur, media, target);
+      if (target.kind === 'alone' && media) spec = aloneFromFlexible(ad.data.creative, media);
+      else if (target.kind === 'groups' && media) {
+        const g = mediaIntoGroups(cur?.asset_feed_spec, media, (Array.isArray(target.groups) ? target.groups : []).map(Number));
+        spec = g.error ? g : { ...(cur.url_tags ? { url_tags: cur.url_tags } : {}), ...(cur.degrees_of_freedom_spec ? { degrees_of_freedom_spec: cleanDof(cur.degrees_of_freedom_spec) } : {}), asset_feed_spec: g.afs, ...(cur.object_story_spec ? { object_story_spec: clone(cur.object_story_spec) } : {}) };
+      } else spec = creativeWithMedia(cur, media, target);
       if ('error' in spec) return { success: false, error: spec.error };
       cur = { ...cur, ...spec };
     }

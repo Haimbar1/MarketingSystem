@@ -311,7 +311,8 @@ export default function AdsSnapshotView() {
   const healthFails = useHealthCount();
   const [analyst, setAnalyst] = useState<false | { tab?: 'recs' | 'changes' | 'campaign' | 'status'; focus?: { id: string; name: string }; video?: { jobId: number; videoId: string } }>(false);
   const [mediaFor, setMediaFor] = useState('');
-  const [mediaDone, setMediaDone] = useState<{ adId: string; text: string } | null>(null);
+  const [mediaDone, setMediaDone] = useState<{ adId: string; text: string; newAdId?: string } | null>(null);
+  const [activating, setActivating] = useState(false);
   const [videosOpen, setVideosOpen] = useState(false);
   const [approversOpen, setApproversOpen] = useState(false);
   const [formsOpen, setFormsOpen] = useState(false);
@@ -322,6 +323,17 @@ export default function AdsSnapshotView() {
     if (!window.confirm(`למחוק את הקמפיין "${c.name}" כולל כל הסטים והמודעות שבו?\n\nהמחיקה במטא סופית - אי אפשר לשחזר.`)) return;
     const d = await fetch('/api/meta-ads/delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ type: 'campaign', id: String(c.id) }) }).then(r => r.json()).catch(() => ({ success: false, error: 'שגיאת רשת' }));
     if (d?.success) load(); else window.alert(`המחיקה נכשלה: ${d?.error || 'שגיאה'}`);
+  };
+
+  // the ad just made from "🎬 הוסף סרטון / תמונה" (created paused) goes live from the same place
+  const activateNew = async (campaignId: string, adId: string) => {
+    if (!window.confirm('להפעיל את המודעה החדשה? היא תתחיל לרוץ אחרי בדיקה של מטא, מתוך התקציב הקיים.')) return;
+    setActivating(true);
+    const d = await fetch(`/api/meta-ads/campaigns/${campaignId}/manual-change`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'activate_ad', targetId: adId, params: {}, title: 'הפעלת מודעה' }) })
+      .then(r => r.json()).catch(() => ({ success: false, error: 'שגיאת רשת' }));
+    setActivating(false);
+    if (d?.success) { setMediaDone(m => m && { adId: m.adId, text: '✓ המודעה החדשה הופעלה - מטא בודקת אותה לפני שהיא מתחילה לרוץ' }); load(); }
+    else window.alert(`ההפעלה נכשלה: ${d?.error || 'שגיאה'}`);
   };
 
   const load = async () => {
@@ -512,11 +524,13 @@ export default function AdsSnapshotView() {
                                         </div>
                                         {mediaFor === String(ad.id) && (
                                           <AdMediaPanel ad={{ id: String(ad.id), name: ad.name }} rate={RATE} currency={cur} onClose={() => setMediaFor('')}
-                                            onDone={text => { setMediaFor(''); setMediaDone({ adId: String(ad.id), text: text.replace('רענן ניתוח ואז ▶️', '"🧩 סטים ומודעות" ואז ▶️') }); load(); }} />
+                                            onDone={(text, newAdId) => { setMediaFor(''); setMediaDone({ adId: String(ad.id), text: newAdId ? text.split(' - כדי להפעיל')[0] : text, newAdId }); load(); }} />
                                         )}
                                         {mediaDone?.adId === String(ad.id) && (
                                           <p className="text-xs text-green-800 bg-green-50 rounded p-2 mt-1">{mediaDone.text}{' '}
-                                            <button className="underline font-bold" onClick={() => setAnalyst({ tab: 'campaign', focus: { id: String(c.id), name: c.name } })}>🧩 סטים ומודעות</button></p>
+                                            {mediaDone.newAdId
+                                              ? <button disabled={activating} className="bg-green-600 text-white font-bold rounded px-3 py-1 disabled:opacity-50" onClick={() => activateNew(String(c.id), mediaDone.newAdId!)}>{activating ? 'מפעיל…' : '▶️ להפעיל את המודעה החדשה'}</button>
+                                              : null}</p>
                                         )}
                                         <AdClicks adId={String(ad.id)} />
                                       </div>

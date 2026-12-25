@@ -70,12 +70,13 @@ async function fitImage(file: File): Promise<Blob> {
 }
 
 export default function AdMediaPanel({ ad, onDone, onClose, rate = null, currency = '' }: {
-  ad: { id: string; name: string }; onDone: (text: string) => void; onClose: () => void; rate?: number | null; currency?: string;
+  ad: { id: string; name: string }; onDone: (text: string, newAdId?: string) => void; onClose: () => void; rate?: number | null; currency?: string;
 }) {
   const [info, setInfo] = useState<AdInfo | null>(null);
   const [file, setFile] = useState<File | null>(null);
   const [mode, setMode] = useState<'new_ad' | 'replace'>('new_ad');
   const [action, setAction] = useState<Action>('add');
+  const [groupPick, setGroupPick] = useState<number[]>([]); // placement groups the new media goes to
   const [pickedId, setPickedId] = useState(''); // flexible: the asset replaced
   const [cardIndex, setCardIndex] = useState<number | null>(null); // carousel: the card replaced / removed
   const [cardName, setCardName] = useState('');
@@ -95,31 +96,36 @@ export default function AdMediaPanel({ ad, onDone, onClose, rate = null, currenc
       setInfo({ kind: d.kind, assets, cards: d.cards || null, maxCards: d.maxCards || 10, dynamic: !!d.dynamic, placementRules: d.placementRules || 0, groups: d.groups || [] });
       setAction(d.kind === 'flexible' && !d.placementRules ? 'add' : 'replace');
       if (d.dynamic) setMode('replace');
+      // the new media goes to stories / reels unless changed; the rest keeps what it shows
+      const gs: PlacementGroup[] = d.groups || [];
+      const reels = gs.filter(g => /רילס|סטוריז/.test(`${g.name} ${g.detail}`)).map(g => g.index);
+      setGroupPick(reels.length ? reels : gs.slice(0, 1).map(g => g.index));
     }).catch(() => setError('שגיאת רשת'));
   }, [ad.id]);
 
+  const byPlacement = info?.kind === 'flexible' && (info.placementRules || 0) > 0 && (info.groups || []).length > 0;
   const blocked = info && (info.kind === 'post' || info.kind === 'other');
   const needsFile = action !== 'remove';
   const busy = stage === 'uploading' || stage === 'processing' || stage === 'applying';
 
   // ---- uploads ----
-  const uploadImage = async (f: File) => {
+  type Up = { type: 'video'; id: string; thumb: string } | { type: 'image'; hash: string; thumb: string };
+  const uploadImage = async (f: File): Promise<Up> => {
     setStage('uploading'); setProgress(30);
     const blob = await fitImage(f);
     const name = /png$/i.test(blob.type) ? f.name.replace(/\.\w+$/, '') + '.png' : f.name.replace(/\.\w+$/, '') + '.jpg';
     const d = await fetch(`/api/meta-ads/images?name=${encodeURIComponent(name)}`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: blob }).then(r => r.json());
     if (!d?.success) throw new Error(d?.error || 'העלאת התמונה נכשלה');
     setProgress(100);
-    setUploaded({ type: 'image', hash: d.hash, thumb: d.url || URL.createObjectURL(blob) });
-    setStage('ready');
+    return { type: 'image', hash: d.hash, thumb: d.url || URL.createObjectURL(blob) };
   };
-  const uploadVideo = async (f: File) => {
+  const uploadVideo = async (f: File): Promise<Up | null> => {
     setStage('uploading'); setProgress(0);
     const st = await fetch('/api/meta-ads/videos/start', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ fileSize: f.size }) }).then(r => r.json());
     if (!st?.success) throw new Error(st?.error || 'ההעלאה לא התחילה');
     let pos = Number(st.position) || 0;
     while (pos < f.size) {
-      if (!alive.current) return;
+      if (!alive.current) return null;
       const piece = f.slice(pos, Math.min(pos + PIECE, f.size));
       const r = await fetch(`/api/meta-ads/videos/chunk?session=${encodeURIComponent(st.sessionId)}&pos=${pos}`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: piece }).then(x => x.json());
       if (!r?.success && r?.position == null) throw new Error(r?.error || 'ההעלאה נכשלה');
@@ -133,57 +139,65 @@ export default function AdMediaPanel({ ad, onDone, onClose, rate = null, currenc
       await new Promise(res => setTimeout(res, 5000));
       const s = await fetch(`/api/meta-ads/videos/${fin.videoId}/status`).then(r => r.json()).catch(() => null);
       if (s?.error) throw new Error(s.error);
-      if (s?.ready) { setUploaded({ type: 'video', id: fin.videoId, thumb: s.thumb }); setStage('ready'); return; }
+      if (s?.ready) return { type: 'video', id: fin.videoId, thumb: s.thumb };
     }
     throw new Error('מטא עדיין מעבדת את הסרטון - נסו שוב בעוד כמה דקות');
   };
   const upload = async () => {
     if (!file) return;
     setError('');
+    if (!window.confirm(where(file.type.startsWith('image/') ? 'image' : 'video'))) return;
+    let up: Up | null = null;
     try {
-      if (file.type.startsWith('image/')) await uploadImage(file);
-      else if (file.type.startsWith('video/')) await uploadVideo(file);
+      if (file.type.startsWith('image/')) up = await uploadImage(file);
+      else if (file.type.startsWith('video/')) up = await uploadVideo(file);
       else throw new Error('אפשר להעלות תמונה או סרטון');
     } catch (e: any) {
-      setError(e?.message || 'שגיאה'); setStage('pick');
+      setError(e?.message || 'שגיאה'); setStage('pick'); return;
     }
+    // one tap does it all (Haim, 2026-12-25 — "I added it and nothing changed": the upload only put the file in
+    // Meta's library, and a second button had to be found)
+    if (up && alive.current) { setUploaded(up); await run(up); }
   };
 
   // ---- what goes where ----
   const target = () => {
     if (!info) return {};
+    if (byPlacement) return mode === 'new_ad' ? { kind: 'alone' } : { kind: 'groups', groups: groupPick };
     if (info.kind === 'flexible') return { kind: 'feed', action, replaceId: action === 'replace' ? pickedId : undefined };
     if (info.kind === 'carousel') return { kind: 'card', action, index: cardIndex ?? undefined, name: cardName || undefined, description: cardDesc || undefined };
     return { kind: 'single', action: 'replace' };
   };
   const targetReady = !info ? false
+    : byPlacement ? mode === 'new_ad' || groupPick.length > 0
     : info.kind === 'flexible' ? action === 'add' || !!pickedId
     : info.kind === 'carousel' ? action === 'add' || cardIndex != null
     : true;
-  const describe = () => {
+  const describe = (type?: 'image' | 'video') => {
     if (!info) return '';
-    const m = uploaded?.type === 'image' ? 'התמונה החדשה' : 'הסרטון החדש';
+    const m = (type || uploaded?.type) === 'image' ? 'התמונה החדשה' : 'הסרטון החדש';
     if (info.kind === 'carousel') {
       if (action === 'remove') return `להסיר את כרטיס ${(cardIndex ?? 0) + 1} מהקרוסלה`;
       if (action === 'add') return `להוסיף לקרוסלה כרטיס חדש עם ${m}`;
       return `להחליף את המדיה בכרטיס ${(cardIndex ?? 0) + 1} ב${m}`;
     }
+    if (byPlacement) return mode === 'new_ad' ? `${m} לבד, עם הטקסט, הכותרת והטופס / הקישור של המודעה הקיימת` : `להציג את ${m} ב: ${(info.groups || []).filter(g => groupPick.includes(g.index)).map(g => g.name).join(' + ')} (בשאר המיקומים נשאר מה שיש)`;
     if (info.kind === 'flexible') return action === 'add' ? `להוסיף את ${m} לצד הקיימים` : `להחליף את אחד הנכסים ב${m}`;
     return `להחליף את המדיה במודעה ב${m}`;
   };
 
-  const apply = async () => {
-    const where = mode === 'new_ad'
-      ? `ליצור מודעה חדשה "${newAdName}" באותו סט (${describe()})? היא תיווצר מושהית - מפעילים אותה בכפתור ▶️.`
-      : `${describe()} בתוך המודעה "${ad.name}"? המודעה תחזור לבדיקה של מטא, והלמידה והלייקים שלה יתחילו מחדש.`;
-    if (!window.confirm(where)) return;
+  const where = (type?: 'image' | 'video') => (mode === 'new_ad'
+      ? `ליצור מודעה חדשה "${newAdName}" באותו סט (${describe(type)})? היא תיווצר מושהית - מפעילים אותה בכפתור ▶️.`
+      : `${describe(type)} בתוך המודעה "${ad.name}"? המודעה תחזור לבדיקה של מטא, והלמידה והלייקים שלה יתחילו מחדש.`);
+  const apply = async () => { if (window.confirm(where())) await run(uploaded); };
+  const run = async (uploaded: Up | null) => {
     setStage('applying'); setError('');
     const media = !needsFile ? null : uploaded?.type === 'image' ? { type: 'image', hash: uploaded.hash } : uploaded ? { type: 'video', id: uploaded.id } : null;
     const d = await fetch(`/api/meta-ads/ads/${ad.id}/media`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ media, target: target(), mode, newAdName }),
     }).then(r => r.json()).catch(() => ({ success: false, error: 'שגיאת רשת' }));
-    if (d?.success) onDone(mode === 'new_ad' ? `✓ נוצרה מודעה חדשה "${d.name}" (מושהית) - כדי להפעיל: רענן ניתוח ואז ▶️` : '✓ המודעה עודכנה - היא חוזרת לבדיקה של מטא');
+    if (d?.success) onDone(mode === 'new_ad' ? `✓ נוצרה מודעה חדשה "${d.name}" (מושהית) - כדי להפעיל: רענן ניתוח ואז ▶️` : byPlacement ? `✓ ${describe(uploaded?.type)} - המודעה חוזרת לבדיקה של מטא` : '✓ המודעה עודכנה - היא חוזרת לבדיקה של מטא', mode === 'new_ad' && d.adId ? String(d.adId) : undefined);
     else { setError(d?.error || 'נכשל'); setStage(needsFile ? 'ready' : 'pick'); }
   };
 
@@ -209,7 +223,34 @@ export default function AdMediaPanel({ ad, onDone, onClose, rate = null, currenc
               <AssetCard a={info.assets[0]} label={info.kind === 'video' ? 'הסרטון' : 'התמונה'} rate={rate} currency={currency} />
             </div>
           )}
-          {info.kind === 'flexible' && (
+          {byPlacement && (
+            <div className="space-y-2 bg-gray-50 rounded p-2">
+              <div className="text-gray-700">במודעה הזו כל מיקום מציג תמונה או סרטון אחד. איך להוסיף את הקובץ החדש?</div>
+              {!info.dynamic && (
+                <label className={`flex items-start gap-2 rounded-lg border p-2 cursor-pointer ${mode === 'new_ad' ? 'border-blue-500 bg-blue-50' : 'border-gray-200 bg-white'}`}>
+                  <input type="radio" checked={mode === 'new_ad'} onChange={() => setMode('new_ad')} disabled={busy} className="mt-0.5" />
+                  <span><b>מודעה נוספת ליד הקיימת (מומלץ)</b><br />הקובץ החדש לבד, עם אותו טקסט ואותו טופס / קישור. המודעה הקיימת ממשיכה לרוץ בלי שינוי. החדשה נוצרת מושהית, ומפעילים אותה בלחיצה.</span>
+                </label>
+              )}
+              <label className={`flex items-start gap-2 rounded-lg border p-2 cursor-pointer ${mode === 'replace' ? 'border-blue-500 bg-blue-50' : 'border-gray-200 bg-white'}`}>
+                <input type="radio" checked={mode === 'replace'} onChange={() => setMode('replace')} disabled={busy} className="mt-0.5" />
+                <span><b>בתוך המודעה הקיימת, רק בחלק מהמיקומים</b><br />למשל הריל בסטוריז / רילס, והתמונה נשארת בפיד. המודעה חוזרת לבדיקה של מטא.</span>
+              </label>
+              {mode === 'replace' && (
+                <div className="pr-6 space-y-1">
+                  <div className="text-gray-600">איפה להציג את הקובץ החדש?</div>
+                  {(info.groups || []).map(g => (
+                    <label key={g.index} className="flex items-start gap-2">
+                      <input type="checkbox" checked={groupPick.includes(g.index)} disabled={busy} className="mt-0.5"
+                        onChange={e => setGroupPick(p => (e.target.checked ? [...p, g.index] : p.filter(x => x !== g.index)))} />
+                      <span>{g.name}{g.detail ? <span className="text-gray-400"> ({g.detail})</span> : null}</span>
+                    </label>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+          {info.kind === 'flexible' && !byPlacement && (
             <div className="space-y-1.5 bg-gray-50 rounded p-2">
               <div className="text-gray-600">מודעה גמישה - מטא מציגה לכל אחד את מה שמתאים לו ({info.assets.filter(a => a.type === 'video').length} סרטונים, {info.assets.filter(a => a.type === 'image').length} תמונות):</div>
               {radio('add', 'להוסיף תמונה / סרטון לצד הקיימים')}
@@ -224,7 +265,7 @@ export default function AdMediaPanel({ ad, onDone, onClose, rate = null, currenc
               {info.assets.some(a => a.perf) ? <p className="text-[10px] text-gray-400">הנתונים לפי מטא, לכל נכס במודעה (30 הימים האחרונים).</p> : null}
             </div>
           )}
-          {info.kind === 'flexible' && !busy && ((info.groups || []).length > 0 || info.assets.length > 1) && (
+          {info.kind === 'flexible' && !byPlacement && !busy && ((info.groups || []).length > 0 || info.assets.length > 1) && (
             <PlacementMedia adId={ad.id} adName={ad.name} groups={info.groups || []} assets={info.assets} onDone={onDone} />
           )}
           {info.kind === 'carousel' && info.cards && (
@@ -254,13 +295,13 @@ export default function AdMediaPanel({ ad, onDone, onClose, rate = null, currenc
 
           {/* new ad or inside this ad */}
           {(info as any)?.dynamic && <p className="text-amber-700 text-xs">הסט הוא "קריאייטיב דינמי" - מטא מרשה בו מודעה אחת בלבד, לכן השינוי נעשה בתוך המודעה הזו.</p>}
-          {(info as any)?.placementRules > 0 && <p className="text-amber-700 text-xs">במודעה יש התאמה לפי מיקום - אפשר רק להחליף סרטון בסרטון / תמונה בתמונה: בחרו למעלה את המדיה שיוצאת.</p>}
-          <div className="space-y-1">
+          {(info as any)?.placementRules > 0 && !byPlacement && <p className="text-amber-700 text-xs">במודעה יש התאמה לפי מיקום - אפשר רק להחליף סרטון בסרטון / תמונה בתמונה: בחרו למעלה את המדיה שיוצאת.</p>}
+          {!byPlacement && <div className="space-y-1">
             {!(info as any)?.dynamic && <label className="flex items-start gap-2"><input type="radio" checked={mode === 'new_ad'} onChange={() => setMode('new_ad')} disabled={busy} className="mt-0.5" />
               <span><b>מודעה חדשה באותו סט</b> (מומלץ) - הישנה ממשיכה לרוץ; אחרי כמה ימים משהים את החלשה.</span></label>}
             <label className="flex items-start gap-2"><input type="radio" checked={mode === 'replace'} onChange={() => setMode('replace')} disabled={busy} className="mt-0.5" />
               <span><b>לשנות בתוך המודעה הזו</b> - המודעה חוזרת לבדיקה של מטא, הלמידה והלייקים שלה מתחילים מחדש.</span></label>
-          </div>
+          </div>}
           {mode === 'new_ad' && (
             <div className="flex items-center gap-2"><span>שם המודעה החדשה:</span>
               <input value={newAdName} onChange={e => setNewAdName(e.target.value)} disabled={busy} className="flex-1 border border-gray-300 rounded px-2 py-1" /></div>
@@ -273,9 +314,9 @@ export default function AdMediaPanel({ ad, onDone, onClose, rate = null, currenc
                 📁 {file ? 'החלפת קובץ' : 'בחירת תמונה או סרטון'}
                 <input type="file" accept="image/*,video/*" className="hidden" onChange={e => setFile(e.target.files?.[0] || null)} />
               </label>
-              {file ? <span className="text-gray-700">{file.type.startsWith('video/') ? '🎬' : '🖼️'} {file.name} · {(file.size / 1024 / 1024).toFixed(1)}MB</span> : <span className="text-gray-400">קודם בוחרים קובץ, אחר כך "העלאה למטא"</span>}
-              <button onClick={upload} disabled={!file || !targetReady} className="inline-flex items-center gap-1 bg-blue-600 text-white font-bold rounded px-3 py-1.5 disabled:opacity-40"><Upload className="w-3.5 h-3.5" /> העלאה למטא</button>
-              {file && !targetReady && <span className="text-amber-700">בחרו קודם על מה (לחיצה על {info.kind === 'carousel' ? 'כרטיס' : 'נכס'})</span>}
+              {file ? <span className="text-gray-700">{file.type.startsWith('video/') ? '🎬' : '🖼️'} {file.name} · {(file.size / 1024 / 1024).toFixed(1)}MB</span> : <span className="text-gray-400">קודם בוחרים קובץ, אחר כך "העלה והוסף"</span>}
+              <button onClick={upload} disabled={!file || !targetReady} className="inline-flex items-center gap-1 bg-blue-600 text-white font-bold rounded px-3 py-1.5 disabled:opacity-40"><Upload className="w-3.5 h-3.5" /> העלה והוסף</button>
+              {file && !targetReady && <span className="text-amber-700">{byPlacement ? 'בחרו לפחות מיקום אחד' : <>בחרו קודם על מה (לחיצה על {info.kind === 'carousel' ? 'כרטיס' : 'נכס'})</>}</span>}
             </div>
           )}
           {stage === 'uploading' && (
@@ -284,7 +325,7 @@ export default function AdMediaPanel({ ad, onDone, onClose, rate = null, currenc
               <p className="text-gray-500">מעלה למטא… {progress}% (לא לסגור את הדף)</p>
             </div>
           )}
-          {stage === 'processing' && <p className="text-gray-500 flex items-center gap-1"><Loader2 className="w-3.5 h-3.5 animate-spin" /> הסרטון עלה - מטא מעבדת אותו (בדרך כלל דקה-שתיים)…</p>}
+          {stage === 'processing' && <p className="text-gray-500 flex items-center gap-1"><Loader2 className="w-3.5 h-3.5 animate-spin" /> הסרטון עלה - מטא מעבדת אותו (בדרך כלל דקה-שתיים), ואז הוא יתווסף לבד. לא לסגור את הדף…</p>}
           {((needsFile && (stage === 'ready' || stage === 'applying')) || (!needsFile && cardIndex != null)) && (
             <div className="flex items-center gap-2 flex-wrap">
               {needsFile && uploaded?.thumb && <img src={uploaded.thumb} alt="" className="w-16 h-16 rounded object-cover" />}
@@ -296,7 +337,11 @@ export default function AdMediaPanel({ ad, onDone, onClose, rate = null, currenc
           )}
         </>
       )}
-      {error && <p className="text-red-700 bg-red-50 rounded p-2">{error}</p>}
+      {byPlacement && !busy && info && (
+        <details><summary className="cursor-pointer text-gray-600">מה רץ היום בכל מיקום (פרטים ושינוי)</summary>
+          <PlacementMedia adId={ad.id} adName={ad.name} groups={info.groups || []} assets={info.assets} onDone={onDone} /></details>
+      )}
+      {error && <p className="text-red-700 bg-red-50 rounded p-2"><b>לא נוסף:</b> {error}</p>}
     </div>
   );
 }
