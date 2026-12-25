@@ -18,6 +18,7 @@ import express from 'express';
 import { adsCredsForCurrentBusiness, pageCredsForCurrentBusiness, readEdge, readNode } from './metaAdsSnapshot.js';
 import { gget, metaErr, metrics, crmOutcomes, israelToday, shiftDay, ilsPerUnit, ageOf } from './campaignOptimizer.js';
 import { executeChange } from './campaignPlanner.js';
+import { formOtp, PREFILL } from './formRisks.js';
 import { db, ensureTables } from './db.js';
 import { currentTenant, currentUser, runWithTenant, OPTICS_TENANT } from './tenant.js';
 import { getSettings, getSummaries, summaryRecipients, sendToOwner } from './campaignChat.js';
@@ -40,7 +41,7 @@ export const CHECKS: { id: string; area: string; title: string; why: string; wan
   { id: 'conversion_drop', area: 'leads', title: 'אחוז ההמרה מפתיחת הטופס לליד', why: 'אנשים לוחצים על המודעה אבל לא משאירים פרטים = משהו בטופס חוסם (אימות SMS, יותר מדי שאלות, שלב אישור). זו הבדיקה שתופסת גם תקלה שמטא לא מראה בשדה.', want: 'כמו בשבוע הקודם', howTo: 'מנהל המודעות ← המודעה ← "ערוך" ← הטופס: לבדוק אימות SMS, שאלות שנוספו, או שהטופס הוחלף.' },
   { id: 'crm_match', area: 'leads', title: 'כל הלידים ממטא הגיעו ל-CRM', why: 'אם מטא סופרת לידים וה-CRM לא קיבל אותם - החיבור בין הטופס ל-CRM שבור והלידים הולכים לאיבוד.', want: 'כל ליד ממטא מגיע ל-CRM', howTo: 'לבדוק שהחיבור בין הטופס ל-CRM פעיל (ראו "הדף מחובר לקבלת לידים"); מנהל המודעות ← הדף ← "Lead Access" / "CRM integration".' },
   // the lead form
-  { id: 'form_verification', area: 'form', title: 'אימות SMS / קוד בטופס', why: 'כשמטא מחייבת את הלקוח לאמת את הטלפון בקוד SMS, רבים נוטשים באמצע - הלידים נעלמים כמעט לגמרי.', want: 'כבוי', howTo: 'אי אפשר לערוך טופס קיים: מנהל המודעות ← המודעה ← "צור טופס" ← שכפול הטופס ← סוג "כמות גבוהה" (או בכוונה גבוהה: לכבות "אימות מספר טלפון") ← לבחור את הטופס החדש במודעה ← פרסום.' },
+  { id: 'form_verification', area: 'form', title: 'אימות SMS / קוד בטופס', why: 'כשמטא מחייבת את הלקוח לאמת את הטלפון בקוד SMS, רבים נוטשים באמצע - הלידים נעלמים כמעט לגמרי.', want: 'כבוי', howTo: 'מכאן: "📣 ממומן" ← "📋 טפסים" ← "✏️ עותק מתוקן" ← לחבר למודעה. או ידנית: מנהל המודעות ← המודעה ← "צור טופס" ← שכפול הטופס ← סוג "כמות גבוהה" (או בכוונה גבוהה: לכבות "אימות מספר טלפון") ← לבחור את הטופס החדש במודעה ← פרסום.' },
   { id: 'form_higher_intent', area: 'form', title: 'טופס "כוונה גבוהה" (מסך אישור נוסף)', why: 'סוג טופס עם מסך "בדקו את הפרטים" לפני השליחה, ושם גם מופעל אימות ה-SMS. מוריד כמות לידים (מעלה איכות).', want: 'כמות גבוהה', howTo: 'שכפול הטופס עם סוג "כמות גבוהה" (More volume) ובחירה שלו במודעה.' },
   { id: 'form_questions', area: 'form', title: 'מספר השאלות בטופס', why: 'כל שאלה שהלקוח צריך להקליד בעצמו מורידה את אחוז ההשלמה. 2-4 שאלות ממולאות מראש זה האידיאלי.', want: 'עד 4 שאלות, רובן ממולאות מראש', howTo: 'שכפול הטופס בלי השאלות הפתוחות (את הפרטים הנוספים נועם / הצוות ישאלו בטלפון).' },
   { id: 'form_status', area: 'form', title: 'הטופס פעיל', why: 'טופס בארכיון או מחוק = המודעה לא יכולה לאסוף לידים.', want: 'פעיל', howTo: 'לבחור במודעה טופס פעיל או ליצור חדש.' },
@@ -204,7 +205,6 @@ function verificationIn(form: any): string[] {
   walk(form, '');
   return hits;
 }
-const PREFILL = ['EMAIL', 'FULL_NAME', 'FIRST_NAME', 'LAST_NAME', 'PHONE', 'CITY', 'STATE', 'ZIP', 'POST_CODE', 'COUNTRY', 'GENDER', 'DOB', 'DATE_OF_BIRTH', 'STREET_ADDRESS', 'WORK_EMAIL', 'WORK_PHONE_NUMBER', 'JOB_TITLE', 'COMPANY_NAME', 'MARITAL_STATUS', 'RELATIONSHIP_STATUS'];
 
 // ---------- the run ----------
 
@@ -532,10 +532,13 @@ export async function runHealthCheck(): Promise<any> {
       const usedBy = (formAds.get(fid) || []).slice(0, 3).join(', ');
       if (!r.ok) { ['form_verification', 'form_status'].forEach(id => add(id, { status: 'info', text: `לא הצלחתי לקרוא את הטופס ${fid} (${r.error}) - לבדוק ידנית במנהל המודעות. משמש את: ${usedBy}` })); continue; }
       const f = r.data;
+      const otp = await formOtp(fid, [page?.accessToken, token].filter(Boolean) as string[]); // Meta's own answer (v27)
       const target = { type: 'form' as const, id: fid, name: f.name || fid };
       add('form_status', { status: f.status && f.status !== 'ACTIVE' ? 'fail' : 'ok', now: f.status && f.status !== 'ACTIVE' ? f.status : 'פעיל', text: `"${f.name}": ${f.status || 'פעיל'} · משמש את: ${usedBy}`, target });
-      const ver = verificationIn(f);
-      if (ver.length) add('form_verification', { status: 'fail', now: 'דולק', text: `בטופס "${f.name}" מופעל אימות טלפון (${ver.slice(0, 2).join(' · ')}). זה מוריד את הלידים כמעט לאפס - לשכפל את הטופס בלי אימות SMS ולהחליף במודעות (טופס קיים לא ניתן לעריכה במטא).`, target });
+      const ver = otp === 'OTP_REQUIRED' ? ['חובה'] : otp ? [] : verificationIn(f);
+      if (otp === 'NOT_ENABLED') add('form_verification', { status: 'ok', now: 'כבוי', text: `"${f.name}": מטא מאשרת שאין אימות SMS.`, target });
+      else if (otp === 'OTP_OPTIONAL') add('form_verification', { status: 'warn', now: 'רשות', text: `"${f.name}": אימות SMS מוצע ללקוח, לא חובה. עדיף טופס בלי זה.`, target });
+      else if (ver.length) add('form_verification', { status: 'fail', now: 'דולק', text: `בטופס "${f.name}" מופעל אימות טלפון (${ver.slice(0, 2).join(' · ')}). זה מוריד את הלידים כמעט לאפס - לשכפל את הטופס בלי אימות SMS ולהחליף במודעות (טופס קיים לא ניתן לעריכה במטא).`, target });
       else if (f.is_optimized_for_quality) add('form_verification', { status: 'warn', now: 'לא ידוע (טופס כוונה גבוהה)', text: `"${f.name}" הוא טופס "כוונה גבוהה" - ושם מטא מאפשרת אימות SMS. מטא לא מחזירה דרך ה-API אם האימות דולק, אז אי אפשר לאשר מכאן שהוא כבוי: לפתוח את הטופס במנהל המודעות ולוודא. גם "אחוז ההמרה" למעלה יקפוץ אם הוא חוסם.`, target });
       else add('form_verification', { status: 'ok', now: 'כבוי', text: `"${f.name}" - טופס רגיל (כמות גבוהה), בלי אימות SMS.`, target });
       add('form_higher_intent', { status: f.is_optimized_for_quality ? 'warn' : 'ok', now: f.is_optimized_for_quality ? 'כוונה גבוהה' : 'כמות גבוהה', text: f.is_optimized_for_quality ? `"${f.name}": כוונה גבוהה - מסך אישור נוסף לפני שליחה. פחות לידים, יותר איכותיים. אם הכמות חשובה יותר - טופס "כמות גבוהה".` : `"${f.name}": כמות גבוהה (בלי מסך אישור).`, target });

@@ -9,10 +9,11 @@
 //        disclaimer, then only name + questions + privacy policy; what was left out is said in `notes`.
 //  POST /api/lead-forms/:id/status { status: ACTIVE | ARCHIVED }   only a form of this Page.
 //  POST /api/lead-forms/archive { ids }  several at once; a form a running ad uses is refused.
+//  POST /api/lead-forms/delete { ids }  archived forms no ad uses, asked of Meta as status DELETED (it may refuse; read back)
 //  GET  /api/lead-forms/:id/full · POST /api/lead-forms/:id/duplicate { edits }   a copy on the same Page with other words
 //  POST /api/lead-forms/:id/attach { adId }   that ad uses this form from now on (replace_creative, undoable)
 // The list says which ads use each form and when its last lead came (Haim, 2026-12-25 - "I have millions of forms,
-// all active, I don't know which one works"). Meta has no deletion for a form - the archive is the way to clear them.
+// all active, I don't know which one works"), and what in it can cost leads (formRisks.ts: SMS code, higher intent...).
 // Meta keeps a form's questions fixed once it got leads; editing = a new copy, so there is no "edit".
 import type express from 'express';
 import { gget, metaErr } from './campaignOptimizer.js';
@@ -22,6 +23,7 @@ import { db, ensureTables } from './db.js';
 import { currentTenant } from './tenant.js';
 import { readEdge } from './metaAdsSnapshot.js';
 import { applyMediaToAd } from './adMedia.js';
+import { formOtp, pageFormRisks, risksOf } from './formRisks.js';
 
 const GRAPH = 'https://graph.facebook.com/v21.0';
 async function post(path: string, token: string, body: Record<string, any>) {
@@ -35,7 +37,7 @@ async function post(path: string, token: string, body: Record<string, any>) {
 
 const LIST_FIELDS = 'id,name,status,locale,created_time,leads_count,questions{type,label,key}';
 function formRows(list: any[]) {
-  return list.map((f: any) => ({
+  return list.filter((f: any) => f.status !== 'DELETED').map((f: any) => ({
     id: String(f.id), name: f.name, status: f.status, locale: f.locale, created: f.created_time, leads: f.leads_count ?? null,
     questions: (f.questions || []).map((q: any) => q.label || q.type),
   })).sort((a: any, b: any) => String(b.created).localeCompare(String(a.created)));
@@ -125,7 +127,7 @@ async function lastLeads(ids: string[], tokens: string[]): Promise<Record<string
   return out;
 }
 
-export type FormEdits = { name: string; headline?: string; introTitle?: string; introLines?: string[]; introButton?: string; thanksTitle?: string; thanksBody?: string; labels?: Record<string, string> };
+export type FormEdits = { name: string; headline?: string; introTitle?: string; introLines?: string[]; introButton?: string; thanksTitle?: string; thanksBody?: string; labels?: Record<string, string>; higherIntent?: boolean; dropQuestions?: number[]; dropDisclaimer?: boolean };
 function applyEdits(form: any, e: FormEdits) {
   const s = (v: any, max: number) => String(v ?? '').trim().slice(0, max);
   form.name = s(e.name, 200);
@@ -144,6 +146,10 @@ function applyEdits(form: any, e: FormEdits) {
   }
   // the questions' keys stay, so the CRM keeps reading the answers the same way
   for (const [i, l] of Object.entries(e.labels || {})) { const q = form.questions?.[Number(i)]; if (q?.type === 'CUSTOM' && s(l, 300)) q.label = s(l, 300); }
+  // what costs leads: the review screen, extra questions (the phone always stays), consent boxes one must tick
+  if (typeof e.higherIntent === 'boolean') form.is_optimized_for_quality = e.higherIntent;
+  if (Array.isArray(e.dropQuestions) && e.dropQuestions.length) form.questions = (form.questions || []).filter((q: any, i: number) => q.type === 'PHONE' || !e.dropQuestions!.map(Number).includes(i));
+  if (e.dropDisclaimer && form.legal_content) delete form.legal_content.custom_disclaimer;
 }
 
 export async function copyForm(formId: string, sourceTenant: string | null, privacyUrl = '', edits: FormEdits | null = null): Promise<any> {
@@ -172,7 +178,8 @@ export async function copyForm(formId: string, sourceTenant: string | null, priv
     privacy_policy: { url: ppUrl, link_text: pp?.link_text || 'מדיניות פרטיות' },
   };
   if (form.follow_up_action_url) minimal.follow_up_action_url = form.follow_up_action_url;
-  const middle: Record<string, any> = { ...minimal };
+  // never with a phone code (Haim: SMS verification emptied a campaign); read back below, what Meta really made is said
+  const middle: Record<string, any> = { ...minimal, is_phone_sms_verify_enabled: false };
   if (form.question_page_custom_headline) middle.question_page_custom_headline = form.question_page_custom_headline;
   if (form.is_optimized_for_quality != null) middle.is_optimized_for_quality = !!form.is_optimized_for_quality;
   if (form.block_display_for_non_targeted_viewer != null) middle.block_display_for_non_targeted_viewer = !!form.block_display_for_non_targeted_viewer;
@@ -198,7 +205,10 @@ export async function copyForm(formId: string, sourceTenant: string | null, priv
       const r = await post(`${pc.pageId}/leadgen_forms`, w.token, body);
       if (r.ok && r.data?.id) {
         if (left) notes.push(`מטא לא קיבלה את ${left} כמו במקור - הטופס נוצר בלעדיהם (אפשר להשלים בספריית הטפסים בדף)`);
-        if (body.is_optimized_for_quality) notes.push('הטופס הועתק כ"כוונה גבוהה" כמו המקורי - בדקו שלא נדרש בו אימות SMS');
+        if (body.is_optimized_for_quality) notes.push('הטופס הוא "כוונה גבוהה" - יש בו מסך אישור נוסף לפני השליחה');
+        const otp = await formOtp(String(r.data.id), writers.map(x => x.token));
+        if (otp && otp !== 'NOT_ENABLED') notes.push('שימו לב: מטא יצרה את הטופס עם אימות SMS. אל תחברו אותו למודעה לפני שמכבים את זה בספריית הטפסים');
+        else if (!otp) notes.push('ביקשנו טופס בלי אימות SMS, אבל מטא לא אישרה שזה כבוי - בדקו בספריית הטפסים');
         return { success: true, id: String(r.data.id), name: form.name, notes };
       }
       lastErr = metaErr(r.data);
@@ -237,8 +247,9 @@ export function registerLeadFormRoutes(app: express.Express) {
         }
       }
       const active = mine.forms.filter((f: any) => f.status === 'ACTIVE').map((f: any) => f.id);
-      const [use, last] = await Promise.all([formAds(), pageFormTokens(pc.pageId).then(ts => lastLeads(active.slice(0, 200), ts.map(t => t.token))).catch(() => ({} as Record<string, string | null>))]);
-      const forms = mine.forms.map((f: any) => ({ ...f, ads: use.ads.filter(a => a.formIds.includes(f.id)).map(({ formIds: _f, ...a }) => a), lastLead: last[f.id] }));
+      const [use, last, risks] = await Promise.all([formAds(), pageFormTokens(pc.pageId).then(ts => lastLeads(active.slice(0, 200), ts.map(t => t.token))).catch(() => ({} as Record<string, string | null>)),
+        pageFormTokens(pc.pageId).then(ts => pageFormRisks(pc.pageId, ts.map(t => t.token))).catch(() => ({} as Record<string, any>))]);
+      const forms = mine.forms.map((f: any) => ({ ...f, ads: use.ads.filter(a => a.formIds.includes(f.id)).map(({ formIds: _f, ...a }) => a), lastLead: last[f.id], risks: risks[f.id] || [] }));
       res.json({ success: true, pageId: pc.pageId, forms, ads: use.ads.map(({ formIds, ...a }) => ({ ...a, formId: formIds[0] })), usageError: use.error, error: mine.error, others });
     } catch (e: any) { res.json({ success: false, error: e?.message || 'שגיאה' }); }
   });
@@ -288,16 +299,50 @@ export function registerLeadFormRoutes(app: express.Express) {
     } catch (e: any) { res.json({ success: false, error: e?.message || 'שגיאה' }); }
   });
 
+  // "can I delete the whole archive?" (Haim, 2026-12-25). Meta's SDK lists DELETED among a form's statuses while its help
+  // speaks only of an archive: asked once for one form, and the rest only if Meta really did it. Never one an ad uses.
+  app.post('/api/lead-forms/delete', async (req, res) => {
+    try {
+      const ids: string[] = [...new Set<string>((Array.isArray(req.body?.ids) ? req.body.ids : []).map((x: any) => String(x).replace(/\D/g, '')).filter(Boolean))].slice(0, 25);
+      const pc = await pageCredsForCurrentBusiness().catch(() => null);
+      if (!pc) return res.json({ success: false, error: 'חסר דף הפייסבוק של העסק בפורטל' });
+      if (!ids.length) return res.json({ success: false, error: 'לא סומנו טפסים' });
+      const [mine, use, tokens] = await Promise.all([ownPageForms(pc.pageId), formAds(), pageFormTokens(pc.pageId)]);
+      if (use.error) return res.json({ success: false, error: `לא מחקנו כלום - לא הצלחנו לבדוק באילו טפסים המודעות משתמשות: ${use.error}` });
+      const one = async (id: string) => {
+        const f = mine.forms.find((x: any) => x.id === id);
+        if (!f) return { id, ok: false, error: 'הטופס לא שייך לדף של העסק' };
+        if (f.status !== 'ARCHIVED') return { id, name: f.name, ok: false, error: 'מוחקים רק טופס שכבר בארכיון' };
+        const ad = use.ads.find(a => a.formIds.includes(id));
+        if (ad) return { id, name: f.name, ok: false, error: `המודעה "${ad.name}" עדיין מחוברת אליו` };
+        let r: any = null, by = '';
+        for (const t of tokens) { r = await post(id, t.token, { status: 'DELETED' }); if (r.ok) { by = t.token; break; } }
+        if (!r?.ok) return { id, name: f.name, ok: false, refused: true, error: metaErr(r?.data) };
+        const back = await gget(id, by, { fields: 'id,status' });
+        if (back.ok && back.data?.status && back.data.status !== 'DELETED') return { id, name: f.name, ok: false, refused: true, error: 'מטא אישרה, אבל הטופס עדיין בארכיון' };
+        return { id, name: f.name, ok: true };
+      };
+      const results: any[] = [];
+      let i = 0;
+      while (i < ids.length && !results.some(r => r.ok || r.refused)) results.push(await one(ids[i++]));
+      const refused = results.some(r => r.refused);
+      if (!refused) for (; i < ids.length; i += 5) results.push(...await Promise.all(ids.slice(i, i + 5).map(one)));
+      res.json({ success: true, results, refused });
+    } catch (e: any) { res.json({ success: false, error: e?.message || 'שגיאה' }); }
+  });
+
   // the words of a form, to start the edited copy from
   app.get('/api/lead-forms/:id/full', async (req, res) => {
     try {
       const pc = await pageCredsForCurrentBusiness().catch(() => null);
       if (!pc) return res.json({ success: false, error: 'חסר דף הפייסבוק של העסק בפורטל' });
-      const { form, error } = await readForm(String(req.params.id).replace(/\D/g, ''), (await pageFormTokens(pc.pageId)).map(t => t.token));
+      const id = String(req.params.id).replace(/\D/g, ''), tokens = (await pageFormTokens(pc.pageId)).map(t => t.token);
+      const [{ form, error }, otp] = await Promise.all([readForm(id, tokens), formOtp(id, tokens)]);
       if (!form) return res.json({ success: false, error: `קריאת הטופס נכשלה: ${error}` });
       const c = form.context_card, t = form.thank_you_page;
       res.json({ success: true, form: { name: form.name, headline: form.question_page_custom_headline || '', introTitle: c?.title || '', introLines: Array.isArray(c?.content) ? c.content : c?.content ? [String(c.content)] : [], introButton: c?.button_text || '',
-        hasThanks: !!t, thanksTitle: t?.title || '', thanksBody: t?.body || '', questions: (form.questions || []).map((q: any, i: number) => ({ i, label: q.label || q.type, custom: q.type === 'CUSTOM' })) } });
+        hasThanks: !!t, thanksTitle: t?.title || '', thanksBody: t?.body || '', questions: (form.questions || []).map((q: any, i: number) => ({ i, label: q.label || q.type, custom: q.type === 'CUSTOM', phone: q.type === 'PHONE' })),
+        higherIntent: !!form.is_optimized_for_quality, risks: risksOf({ ...form, phone_otp_verification_type: otp }) } });
     } catch (e: any) { res.json({ success: false, error: e?.message || 'שגיאה' }); }
   });
 
