@@ -250,7 +250,7 @@ export function registerLeadFormRoutes(app: express.Express) {
       const [use, last, risks] = await Promise.all([formAds(), pageFormTokens(pc.pageId).then(ts => lastLeads(active.slice(0, 200), ts.map(t => t.token))).catch(() => ({} as Record<string, string | null>)),
         pageFormTokens(pc.pageId).then(ts => pageFormRisks(pc.pageId, ts.map(t => t.token))).catch(() => ({} as Record<string, any>))]);
       const forms = mine.forms.map((f: any) => ({ ...f, ads: use.ads.filter(a => a.formIds.includes(f.id)).map(({ formIds: _f, ...a }) => a), lastLead: last[f.id], risks: risks[f.id] || [] }));
-      res.json({ success: true, pageId: pc.pageId, forms, ads: use.ads.map(({ formIds, ...a }) => ({ ...a, formId: formIds[0] })), usageError: use.error, error: mine.error, others });
+      res.json({ success: true, pageId: pc.pageId, forms, ads: use.ads.map(({ formIds, ...a }) => ({ ...a, formId: formIds[0], formIds })), usageError: use.error, error: mine.error, others });
     } catch (e: any) { res.json({ success: false, error: e?.message || 'שגיאה' }); }
   });
 
@@ -363,7 +363,19 @@ export function registerLeadFormRoutes(app: express.Express) {
       const f = (await ownPageForms(pc.pageId)).forms.find((x: any) => x.id === id);
       if (!f) return res.json({ success: false, error: 'הטופס לא שייך לדף של העסק' });
       if (f.status !== 'ACTIVE') return res.json({ success: false, error: 'הטופס בארכיון - קודם להפעיל אותו' });
-      res.json(await applyMediaToAd(String(req.body?.adId || ''), { mode: 'replace', formId: id, what: `החלפת טופס: ${f.name}`.slice(0, 120) }));
+      const adId = String(req.body?.adId || '').replace(/\D/g, '');
+      const creds = await adsCredsForCurrentBusiness();
+      if (!creds || !adId) return res.json({ success: false, error: !adId ? 'לא נבחרה מודעה' : 'חסר טוקן פרסום של פייסבוק בפורטל' });
+      // what the ad opens now, by Meta itself ("I connected it and it didn't connect" - Haim, 2026-12-25)
+      const formsNow = async () => { const r = await gget(adId, creds.token, { fields: 'creative{object_story_spec,asset_feed_spec}' }); return r.ok ? [...formIdsIn(r.data?.creative)] : null; };
+      const only = (l: string[] | null) => !!l?.length && l.every(x => x === id);
+      if (only(await formsNow())) return res.json({ success: true, already: true });
+      const r = await applyMediaToAd(adId, { mode: 'replace', formId: id, what: `החלפת טופס: ${f.name}`.slice(0, 120) });
+      if (!r.success) { console.error('[lead form attach]', adId, id, r.error); return res.json(r); }
+      let now: string[] | null = null;
+      for (let i = 0; i < 4; i++) { if (i) await new Promise(ok => setTimeout(ok, 1500)); now = await formsNow(); if (only(now)) return res.json({ success: true }); }
+      console.error('[lead form attach] not there after the change', adId, id, now);
+      res.json({ success: false, error: now ? 'מטא אישרה את השינוי, אבל המודעה עדיין מראה את הטופס הקודם. רעננו בעוד דקה, ואם זה לא השתנה - החליפו במנהל המודעות.' : 'מטא אישרה את השינוי, אבל לא הצלחנו לקרוא את המודעה ולוודא. רעננו בעוד דקה.' });
     } catch (e: any) { res.json({ success: false, error: e?.message || 'שגיאה' }); }
   });
 
