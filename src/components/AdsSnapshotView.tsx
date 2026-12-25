@@ -15,6 +15,7 @@ import LeadFormsPanel from './LeadFormsPanel';
 import AdClicks from './AdClicks';
 import AdMediaPanel from './AdMediaPanel';
 import AudienceUse from './AudienceUse';
+import AdsetPlacements from './AdsetPlacements';
 
 type Part = { ok: boolean; data: any[]; error?: string; droppedFields?: string[] };
 type Snapshot = {
@@ -196,7 +197,19 @@ function adMediaRefs(c: any): { type: 'image' | 'video'; hash?: string; id?: str
 // In a flexible ad with placement customisation each group shows one video / picture — which groups does this one serve?
 // (Two "identical" 9:16 videos = one for the feeds, one for stories / reels.)
 const POS_HE: Record<string, string> = { feed: 'פיד', stream: 'פיד', video_feeds: 'פיד', marketplace: 'פיד', profile_feed: 'פיד', explore: 'אקספלור', explore_home: 'אקספלור', story: 'סטוריז', facebook_reels: 'רילס', reels: 'רילס', status: 'סטטוס', instream_video: 'בתוך סרטונים', search: 'חיפוש', ig_search: 'חיפוש', right_hand_column: 'עמודה ימנית' };
-export function placementsOf(afs: any, type: 'image' | 'video', key: string): string[] {
+// The rule without positions = "everything else" - but only what the AD SET allows (Haim, 2026-12-25 read "שאר
+// המיקומים" as "all placements"): with placements chosen by hand, the ones no other rule covers are named.
+function restOf(rules: any[], t: any): string[] {
+  if (!Array.isArray(t?.publisher_platforms) || !t.publisher_platforms.length) return ['שאר המיקומים'];
+  const out = new Set<string>();
+  for (const p of t.publisher_platforms) {
+    const list = t[`${p}_positions`];
+    if (!Array.isArray(list) || !list.length) { out.add('שאר המיקומים'); continue; }
+    for (const x of list) if (!rules.some(r => (r.customization_spec?.[`${p}_positions`] || []).includes(x))) out.add(POS_HE[x] || x);
+  }
+  return out.size ? [...out] : ['לא מוצג - המיקומים שלו לא בסט'];
+}
+export function placementsOf(afs: any, type: 'image' | 'video', key: string, targeting?: any): string[] {
   const rules: any[] = afs?.asset_customization_rules || [];
   if (!rules.length) return [];
   const asset = (type === 'video' ? afs.videos : afs.images || [])?.find((a: any) => String(type === 'video' ? a.video_id : a.hash) === key);
@@ -206,13 +219,14 @@ export function placementsOf(afs: any, type: 'image' | 'video', key: string): st
     if (!hit(type === 'video' ? r.video_label : r.image_label)) continue;
     const sp = r.customization_spec || {};
     const pos = [...(sp.facebook_positions || []), ...(sp.instagram_positions || []), ...(sp.messenger_positions || []), ...(sp.whatsapp_positions || []), ...(sp.audience_network_positions || [])];
-    if (!pos.length) names.add('שאר המיקומים');
+    if (!pos.length) restOf(rules, targeting).forEach(x => names.add(x));
     pos.forEach((x: string) => names.add(POS_HE[x] || x));
   }
+  if (names.size > 1) names.delete('לא מוצג - המיקומים שלו לא בסט');
   return [...names];
 }
 
-function AdMediaStrip({ creative, info, adId, onWatch, perf }: { creative: any; info: any; adId: string; onWatch: (v: any, adId: string) => void; perf?: Map<string, any> | null }) {
+function AdMediaStrip({ creative, info, adId, onWatch, perf, targeting }: { targeting?: any; creative: any; info: any; adId: string; onWatch: (v: any, adId: string) => void; perf?: Map<string, any> | null }) {
   const refs = adMediaRefs(creative);
   if (!refs.length) return null;
   return (
@@ -228,7 +242,7 @@ function AdMediaStrip({ creative, info, adId, onWatch, perf }: { creative: any; 
           </div>
         );
         const title = d?.name || (r.type === 'video' ? 'סרטון' : 'תמונה');
-        const where = creative?.asset_feed_spec ? placementsOf(creative.asset_feed_spec, r.type, String(r.type === 'video' ? r.id : r.hash)) : [];
+        const where = creative?.asset_feed_spec ? placementsOf(creative.asset_feed_spec, r.type, String(r.type === 'video' ? r.id : r.hash), targeting) : [];
         const key = r.type === 'video' ? `vid:${r.id}` : `img:${r.hash}`;
         const p = perf?.get(`${adId}|${key}`), all = perf?.get(`all|${key}`);
         // the media's own record (all ads, 30 days) first; what it brought in THIS ad underneath
@@ -347,6 +361,7 @@ export default function AdsSnapshotView() {
   const [mediaFor, setMediaFor] = useState('');
   const [mediaDone, setMediaDone] = useState<{ adId: string; text: string; newAdId?: string } | null>(null);
   const [activating, setActivating] = useState(false);
+  const [placeFor, setPlaceFor] = useState(''); // ad set / ad whose "📍 מיקומים" is open
   const [videosOpen, setVideosOpen] = useState(false);
   const [approversOpen, setApproversOpen] = useState(false);
   const [formsOpen, setFormsOpen] = useState(false);
@@ -546,8 +561,10 @@ export default function AdsSnapshotView() {
                                 <span className="font-bold text-sm text-gray-800">סט: {s.name}</span>
                                 <Chip s={groupState(s, states(s))} />
                                 {switchFor(String(c.id), 'adset', s)}
+                                <button onClick={() => setPlaceFor(placeFor === String(s.id) ? '' : String(s.id))} className="text-xs font-bold rounded-lg px-3 py-1.5 bg-white hover:bg-gray-50 border border-gray-300 text-gray-700">📍 שנה מיקומי מודעה</button>
                                 {s.learning_stage_info?.status && <span className="text-[10px] text-gray-500">למידה: {s.learning_stage_info.status}</span>}
                               </div>
+                              {placeFor === String(s.id) && <AdsetPlacements key={s.id} set={s} adsCount={ads.length} onClose={() => setPlaceFor('')} onDone={load} />}
                               {ins && (
                                 <p className="text-[11px] text-indigo-800 bg-indigo-50 rounded px-2 py-1">
                                   30 ימים אחרונים: הוצאה {amount(Number(ins.spend || 0), cur)} · {Number(ins.impressions || 0).toLocaleString('he-IL')} חשיפות · {leads} לידים
@@ -583,12 +600,14 @@ export default function AdsSnapshotView() {
                                         {(ad.creative?.body || ad.creative?.asset_feed_spec?.bodies?.[0]?.text) && (
                                           <p className="text-[11px] text-gray-700 line-clamp-2">{ad.creative.body || ad.creative.asset_feed_spec.bodies[0].text}</p>
                                         )}
-                                        <AdMediaStrip creative={ad.creative} info={mediaInfo} perf={mediaPerf} adId={String(ad.id)} onWatch={(video, adId) => setWatch({ video, adId })} />
+                                        <AdMediaStrip targeting={s.targeting} creative={ad.creative} info={mediaInfo} perf={mediaPerf} adId={String(ad.id)} onWatch={(video, adId) => setWatch({ video, adId })} />
                                         {ad.preview_shareable_link && <a href={ad.preview_shareable_link} target="_blank" rel="noreferrer" className="text-[11px] text-sky-700 underline">תצוגה מקדימה</a>}
                                         <div className="pt-1 flex flex-wrap items-center gap-2">
                                           {switchFor(String(c.id), 'ad', ad)}
                                           <button onClick={() => { setMediaDone(null); setMediaFor(mediaFor === String(ad.id) ? '' : String(ad.id)); }} className="text-xs font-bold bg-purple-600 hover:bg-purple-700 text-white rounded-lg px-3 py-1.5">🎬 הוסף סרטון / תמונה</button>
+                                          <button onClick={() => setPlaceFor(placeFor === String(ad.id) ? '' : String(ad.id))} className="text-xs font-bold rounded-lg px-3 py-1.5 bg-white hover:bg-gray-50 border border-gray-300 text-gray-700">📍 שנה מיקומים</button>
                                         </div>
+                                        {placeFor === String(ad.id) && <div className="mt-2"><AdsetPlacements key={ad.id} set={s} adsCount={ads.length} onClose={() => setPlaceFor('')} onDone={load} /></div>}
                                         {mediaFor === String(ad.id) && (
                                           <AdMediaPanel ad={{ id: String(ad.id), name: ad.name }} rate={RATE} currency={cur} onClose={() => setMediaFor('')}
                                             onDone={(text, newAdId) => { setMediaFor(''); setMediaDone({ adId: String(ad.id), text: newAdId ? text.split(' - כדי להפעיל')[0] : text, newAdId }); load(); }} />

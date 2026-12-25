@@ -495,7 +495,12 @@ export function stillAsBefore(obj: any, before: Record<string, any>): boolean {
     if (k === 'daily_budget') return num(obj?.[k]) === num(v);
     if (k === 'creative_id') return String(obj?.creative?.id ?? '') === String(v ?? '');
     // location / gender / custom audiences ("📍 מיקום ומגדר", "🗑️ הסר מהסט"): compared on those only - Meta adds its own keys to targeting
-    if (k === 'targeting') { const ids = (l: any) => (Array.isArray(l) ? l : []).map((a: any) => String(a?.id)).sort(); const pick = (t: any) => JSON.stringify({ g: t?.geo_locations?.cities || t?.geo_locations?.regions || t?.geo_locations?.countries || null, s: t?.genders || null, a: ids(t?.custom_audiences), x: ids(t?.excluded_custom_audiences) }); return pick(obj?.targeting) === pick(v); }
+    if (k === 'targeting') { const ids = (l: any) => (Array.isArray(l) ? l : []).map((a: any) => String(a?.id)).sort(); const pick = (t: any) => JSON.stringify({ g: t?.geo_locations?.cities || t?.geo_locations?.regions || t?.geo_locations?.countries || null, s: t?.genders || null, a: ids(t?.custom_audiences), x: ids(t?.excluded_custom_audiences) }); 
+      // placements ("📍 מיקומי מודעה"): the platforms, and the positions the written value names
+      const list = (l: any) => JSON.stringify([...(Array.isArray(l) ? l : [])].map(String).sort());
+      const samePlaces = list(obj?.targeting?.publisher_platforms) === list(v?.publisher_platforms)
+        && ['facebook_positions', 'instagram_positions'].every(f => !Array.isArray(v?.[f]) || list(obj?.targeting?.[f]) === list(v[f]));
+      return samePlaces && pick(obj?.targeting) === pick(v); }
     return String(obj?.[k] ?? '') === String(v ?? '');
   });
 }
