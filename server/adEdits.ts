@@ -145,8 +145,9 @@ export function registerAdEditRoutes(app: express.Express) {
       const places: Place[] | null = Array.isArray(b.places) && b.places.length ? b.places.filter((x: any) => x?.key).slice(0, 25) : null;
       const genders = ['all', 'female', 'male'].includes(b.genders) ? b.genders : null;
       if (!ids.length) return res.json({ success: false, error: 'לא נבחרו סטים' });
-      if (!places && !genders) return res.json({ success: false, error: 'אין מה לשנות' });
-      const results = await editAdsetsTargeting(p, creds, campaignId, ids, places, genders);
+      const removeAudienceId = String(b.removeAudienceId || '').replace(/\D/g, '');
+      if (!places && !genders && !removeAudienceId) return res.json({ success: false, error: 'אין מה לשנות' });
+      const results = await editAdsetsTargeting(p, creds, campaignId, ids, places, genders, removeAudienceId ? { removeAudienceId } : {});
       res.json({ success: results.some(r => r.ok), results });
     } catch (e: any) {
       res.json({ success: false, error: e?.message || 'שגיאה' });
@@ -156,7 +157,7 @@ export function registerAdEditRoutes(app: express.Express) {
 
 // one or more ad sets' places / gender written in place (logged `set_targeting`, undoable) — shared by
 // "📍 מיקום ומגדר" and the campaign planner agent
-export async function editAdsetsTargeting(p: any, creds: { token: string; accountId: string }, campaignId: string, ids: string[], places: Place[] | null, genders: 'all' | 'female' | 'male' | null, opts: { advantageAudience?: boolean; dropAudienceNetwork?: boolean } = {}) {
+export async function editAdsetsTargeting(p: any, creds: { token: string; accountId: string }, campaignId: string, ids: string[], places: Place[] | null, genders: 'all' | 'female' | 'male' | null, opts: { advantageAudience?: boolean; dropAudienceNetwork?: boolean; removeAudienceId?: string } = {}) {
       const results: any[] = [];
       for (const id of ids) {
         const st = await gget(id, creds.token, { fields: 'id,name,campaign_id,account_id,targeting' });
@@ -190,6 +191,17 @@ export async function editAdsetsTargeting(p: any, creds: { token: string; accoun
           t.age_min = Math.min(min, 25); t.age_max = 65;
           t.targeting_automation = { ...(t.targeting_automation || {}), advantage_audience: 1 };
         }
+        // a custom / lookalike audience out of the set, included or excluded (Haim, 2026-12-25); the audience itself stays
+        if (opts.removeAudienceId) {
+          let found = false;
+          for (const k of ['custom_audiences', 'excluded_custom_audiences']) {
+            if (!Array.isArray(t[k])) continue;
+            const left = t[k].filter((x: any) => String(x?.id) !== opts.removeAudienceId);
+            if (left.length !== t[k].length) found = true;
+            if (left.length) t[k] = left; else delete t[k];
+          }
+          if (!found) { results.push({ id, name, ok: true, note: 'הקהל כבר לא בסט' }); continue; }
+        }
         // remove Audience Network: automatic placements (no list) become every platform but it
         if (opts.dropAudienceNetwork) {
           const plats: string[] = Array.isArray(t.publisher_platforms) ? t.publisher_platforms : ['facebook', 'instagram', 'messenger', 'audience_network'];
@@ -200,7 +212,7 @@ export async function editAdsetsTargeting(p: any, creds: { token: string; accoun
         }
         const w = await gpost(id, creds.token, { targeting: JSON.stringify(t) });
         const ok = w.ok && w.data?.success !== false;
-        const what = [places ? 'מיקום' : '', genders ? 'מגדר' : '', opts.advantageAudience === false ? 'ביטול הרחבת Advantage+' : opts.advantageAudience ? 'הפעלת הרחבת Advantage+' : '', opts.dropAudienceNetwork ? 'הסרת Audience Network' : ''].filter(Boolean).join(' ו');
+        const what = [places ? 'מיקום' : '', genders ? 'מגדר' : '', opts.advantageAudience === false ? 'ביטול הרחבת Advantage+' : opts.advantageAudience ? 'הפעלת הרחבת Advantage+' : '', opts.dropAudienceNetwork ? 'הסרת Audience Network' : '', opts.removeAudienceId ? 'הסרת קהל' : ''].filter(Boolean).join(' ו');
         await log(p, campaignId, 'adset', id, name, 'set_targeting', `שינוי ${what} בסט`, { targeting: before }, { targeting: t }, ok, ok ? null : metaErr(w.data));
         results.push({ id, name, ok, error: ok ? undefined : metaErr(w.data) });
       }

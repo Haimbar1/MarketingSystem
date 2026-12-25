@@ -1,7 +1,7 @@
 // "📣 ממומן — צילום מצב" (Haim, 2026-11-19; moved here from WhastAppSystem): paid campaigns, step 1 - a READ-ONLY look at the
 // business's Meta ad account, so the coming campaign builder starts from how campaigns are set up
 // today (audience, placements, bids and budgets, value rules, lookalikes, lead forms).
-// Data: GET /api/meta-ads/snapshot (server/metaAdsSnapshot.ts). Nothing here changes anything at Meta.
+// Data: GET /api/meta-ads/snapshot (server/metaAdsSnapshot.ts). Changes only by a confirmed tap (AudienceUse, AdMediaPanel, delete).
 import React, { useEffect, useMemo, useState } from 'react';
 import { Loader2, RefreshCw, Download, ChevronDown, ChevronLeft } from 'lucide-react';
 import CampaignOptimizer from './CampaignOptimizer';
@@ -13,6 +13,8 @@ import AnalystView from './AnalystView';
 import { VideoWatch } from './MediaPerformance';
 import LeadFormsPanel from './LeadFormsPanel';
 import AdClicks from './AdClicks';
+import AdMediaPanel from './AdMediaPanel';
+import AudienceUse from './AudienceUse';
 
 type Part = { ok: boolean; data: any[]; error?: string; droppedFields?: string[] };
 type Snapshot = {
@@ -308,6 +310,8 @@ export default function AdsSnapshotView() {
   const [building, setBuilding] = useState<boolean | number>(false);
   const healthFails = useHealthCount();
   const [analyst, setAnalyst] = useState<false | { tab?: 'recs' | 'changes' | 'campaign' | 'status'; focus?: { id: string; name: string }; video?: { jobId: number; videoId: string } }>(false);
+  const [mediaFor, setMediaFor] = useState('');
+  const [mediaDone, setMediaDone] = useState<{ adId: string; text: string } | null>(null);
   const [videosOpen, setVideosOpen] = useState(false);
   const [approversOpen, setApproversOpen] = useState(false);
   const [formsOpen, setFormsOpen] = useState(false);
@@ -380,7 +384,7 @@ export default function AdsSnapshotView() {
           <div className="min-w-0">
             <h3 className="font-bold text-gray-800 text-sm">📣 ממומן — צילום מצב של חשבון המודעות</h3>
             <p className="text-[11px] text-gray-500 truncate">
-              קריאה בלבד - שום דבר לא משתנה במטא.
+              שום דבר לא משתנה במטא בלי אישור שלכם.
               {snap && <> · {snap.account?.data?.name || snap.accountId} · נקרא {new Date(snap.takenAt).toLocaleString('he-IL')}</>}
             </p>
           </div>
@@ -503,6 +507,17 @@ export default function AdsSnapshotView() {
                                         )}
                                         <AdMediaStrip creative={ad.creative} info={mediaInfo} perf={mediaPerf} adId={String(ad.id)} onWatch={(video, adId) => setWatch({ video, adId })} />
                                         {ad.preview_shareable_link && <a href={ad.preview_shareable_link} target="_blank" rel="noreferrer" className="text-[11px] text-sky-700 underline">תצוגה מקדימה</a>}
+                                        <div className="pt-1">
+                                          <button onClick={() => { setMediaDone(null); setMediaFor(mediaFor === String(ad.id) ? '' : String(ad.id)); }} className="text-xs font-bold bg-purple-600 hover:bg-purple-700 text-white rounded-lg px-3 py-1.5">🎬 הוסף סרטון / תמונה</button>
+                                        </div>
+                                        {mediaFor === String(ad.id) && (
+                                          <AdMediaPanel ad={{ id: String(ad.id), name: ad.name }} rate={RATE} currency={cur} onClose={() => setMediaFor('')}
+                                            onDone={text => { setMediaFor(''); setMediaDone({ adId: String(ad.id), text: text.replace('רענן ניתוח ואז ▶️', '"🧩 סטים ומודעות" ואז ▶️') }); load(); }} />
+                                        )}
+                                        {mediaDone?.adId === String(ad.id) && (
+                                          <p className="text-xs text-green-800 bg-green-50 rounded p-2 mt-1">{mediaDone.text}{' '}
+                                            <button className="underline font-bold" onClick={() => setAnalyst({ tab: 'campaign', focus: { id: String(c.id), name: c.name } })}>🧩 סטים ומודעות</button></p>
+                                        )}
                                         <AdClicks adId={String(ad.id)} />
                                       </div>
                                     </div>
@@ -523,6 +538,9 @@ export default function AdsSnapshotView() {
           {snap && tab === 'audiences' && (
             <>
               <PartError part={snap.customAudiences} what="את הקהלים המותאמים" />
+              <div className="text-xs text-gray-700 bg-sky-50 border border-sky-200 rounded-lg p-3 space-y-1">
+                <p><b>זו רשימת הקהלים ששמורים בחשבון.</b> קהל ברשימה לא משפיע על כלום עד שמחברים אותו לסט מודעות. מתחת לכל קהל כתוב אם הוא מחובר ומה הוא עושה שם.</p>
+              </div>
               {snap.customAudiences.data.map(a => (
                 <div key={a.id} className="border border-gray-200 rounded-lg p-3">
                   <div className="flex flex-wrap items-center gap-2">
@@ -530,12 +548,13 @@ export default function AdsSnapshotView() {
                     <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-violet-100 text-violet-800">{a.subtype === 'LOOKALIKE' ? 'קהל דומה (Lookalike)' : a.subtype === 'CUSTOM' ? 'רשימת לקוחות' : a.subtype === 'WEBSITE' ? 'מבקרי אתר' : a.subtype === 'ENGAGEMENT' ? 'מעורבות' : a.subtype}</span>
                   </div>
                   <Kv rows={[
-                    ['גודל משוער', a.approximate_count_lower_bound ? `${Number(a.approximate_count_lower_bound).toLocaleString('he-IL')}–${Number(a.approximate_count_upper_bound).toLocaleString('he-IL')}` : ''],
+                    ['גודל משוער', Number(a.approximate_count_lower_bound) > 0 ? `${Number(a.approximate_count_lower_bound).toLocaleString('he-IL')}–${Number(a.approximate_count_upper_bound).toLocaleString('he-IL')}` : a.approximate_count_lower_bound ? 'מטא לא נותנת הערכה' : ''],
                     ['דומה ל', a.lookalike_spec ? `${(a.lookalike_spec.origin || []).map((o: any) => o.name || o.id).join(', ')} · ${a.lookalike_spec.country || ''} · ${a.lookalike_spec.ratio != null ? `${Math.round(a.lookalike_spec.ratio * 100)}%` : ''}` : ''],
-                    ['מצב', a.delivery_status?.description || a.operation_status?.description || ''],
+                    ['מצב', (/ready for use/i.test(a.delivery_status?.description || '') ? 'מוכן לשימוש' : /too small/i.test(a.delivery_status?.description || '') ? 'קטן מדי - אי אפשר להשתמש בו בקמפיין' : a.delivery_status?.description) || a.operation_status?.description || ''],
                     ['נוצר', a.time_created ? new Date(Number(a.time_created) * 1000).toLocaleDateString('he-IL') : ''],
                     ['תיאור', a.description],
                   ]} />
+                  <AudienceUse audience={a} adsets={snap.adsets.data} campaigns={snap.campaigns.data} known={snap.adsets.ok} onChanged={load} />
                 </div>
               ))}
               {snap.savedAudiences.data.length > 0 && <h4 className="font-bold text-sm text-gray-700 pt-2">קהלים שמורים</h4>}

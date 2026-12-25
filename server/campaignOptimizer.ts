@@ -494,8 +494,8 @@ export function stillAsBefore(obj: any, before: Record<string, any>): boolean {
     if (k === 'age_min' || k === 'age_max') return (k === 'age_min' ? ageOf(obj?.targeting).min : ageOf(obj?.targeting).max) === num(v);
     if (k === 'daily_budget') return num(obj?.[k]) === num(v);
     if (k === 'creative_id') return String(obj?.creative?.id ?? '') === String(v ?? '');
-    // location / gender (bulk "📍 מיקום ומגדר"): compared on those two only - Meta adds its own keys to targeting
-    if (k === 'targeting') { const pick = (t: any) => JSON.stringify({ g: t?.geo_locations?.cities || t?.geo_locations?.regions || t?.geo_locations?.countries || null, s: t?.genders || null }); return pick(obj?.targeting) === pick(v); }
+    // location / gender / custom audiences ("📍 מיקום ומגדר", "🗑️ הסר מהסט"): compared on those only - Meta adds its own keys to targeting
+    if (k === 'targeting') { const ids = (l: any) => (Array.isArray(l) ? l : []).map((a: any) => String(a?.id)).sort(); const pick = (t: any) => JSON.stringify({ g: t?.geo_locations?.cities || t?.geo_locations?.regions || t?.geo_locations?.countries || null, s: t?.genders || null, a: ids(t?.custom_audiences), x: ids(t?.excluded_custom_audiences) }); return pick(obj?.targeting) === pick(v); }
     return String(obj?.[k] ?? '') === String(v ?? '');
   });
 }
