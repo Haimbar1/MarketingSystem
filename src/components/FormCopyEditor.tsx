@@ -5,40 +5,80 @@ import { useEffect, useState } from 'react';
 import { Loader2 } from 'lucide-react';
 
 export type Risk = { id: string; level: 'bad' | 'warn' | 'ok' | 'unknown'; text: string };
-export type FormAd = { id: string; name: string; campaign: string; running: boolean; formId?: string };
+export type FormAd = { id: string; name: string; campaign: string; running: boolean; formId?: string; formIds?: string[] };
 const post = (url: string, body: any) => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).then(r => r.json()).catch(() => ({ success: false, error: 'שגיאת רשת' }));
 
 // Meta gives its standard questions in English
-const he = (l: string) => ({ 'full name': 'שם מלא', 'first name': 'שם פרטי', 'last name': 'שם משפחה', 'phone number': 'טלפון', phone: 'טלפון', email: 'אימייל', city: 'עיר' } as Record<string, string>)[l.trim().toLowerCase().replace(/_/g, ' ')] || l;
+export const he = (l: string) => ({ 'full name': 'שם מלא', 'first name': 'שם פרטי', 'last name': 'שם משפחה', 'phone number': 'טלפון', phone: 'טלפון', email: 'אימייל', city: 'עיר' } as Record<string, string>)[l.trim().toLowerCase().replace(/_/g, ' ')] || l;
 
-// "🔗 connect to an ad": the ads that open a lead form
-export function AttachForm({ formId, formName, ads, onDone, warn }: { formId: string; formName: string; ads: FormAd[]; onDone: () => void; warn?: string }) {
-  const [adId, setAdId] = useState('');
-  const [busy, setBusy] = useState(false);
+type Named = { id: string; name: string };
+const uses = (a: FormAd, formId: string) => (a.formIds || [a.formId]).includes(formId);
+async function connect(form: Named, a: FormAd, warn?: string): Promise<{ ok: boolean; error?: string } | null> {
+  if (!window.confirm(`לחבר את הטופס "${form.name}" למודעה "${a.name}" בקמפיין "${a.campaign}"?${warn ? `\n\n⚠️ ${warn}` : ''}\n\nהוא יחליף את הטופס שיש בה היום. המודעה חוזרת לבדיקה קצרה של מטא, ואפשר לבטל ב"שינויים".`)) return null;
+  const d = await post(`/api/lead-forms/${form.id}/attach`, { adId: a.id });
+  return { ok: !!d?.success, error: d?.error || 'נכשל' };
+}
+
+// Every ad with the form it opens today; what is connected says so, the rest have one button (Haim, 2026-12-25:
+// "I need to see it is already connected, and then change it - not a whole dropdown every time").
+// `was` = the form this one was edited from: its ads come first.
+export function AttachForm({ form, ads, forms, onDone, warn, was }: { form: Named; ads: FormAd[]; forms: Named[]; onDone: () => void; warn?: string; was?: string }) {
+  const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
-  const can = ads.filter(a => a.formId !== formId);
-  const attach = async () => {
-    const a = can.find(x => x.id === adId);
-    if (!a || !window.confirm(`לחבר את הטופס "${formName}" למודעה "${a.name}" בקמפיין "${a.campaign}"?${warn ? `\n\n⚠️ ${warn}` : ''}\n\nהוא יחליף את הטופס שיש בה היום. המודעה חוזרת לבדיקה קצרה של מטא, ואפשר לבטל ב"שינויים".`)) return;
-    setBusy(true); setError('');
-    const d = await post(`/api/lead-forms/${formId}/attach`, { adId });
-    setBusy(false);
-    if (d?.success) onDone(); else setError(d?.error || 'נכשל');
+  const rank = (a: FormAd) => (uses(a, form.id) ? 0 : was && uses(a, was) ? 1 : 2);
+  const go = async (a: FormAd) => {
+    setBusy(a.id); setError('');
+    const r = await connect(form, a, warn);
+    setBusy('');
+    if (r?.ok) onDone(); else if (r) setError(r.error || 'נכשל');
   };
-  if (!can.length) return <p className="text-xs text-gray-500">אין מודעה אחרת של טופס לידים לחבר אליה.</p>;
+  if (!ads.length) return <p className="text-xs text-gray-500">אין בחשבון מודעה של טופס לידים לחבר אליה.</p>;
   return (
-    <div className="space-y-1.5">
-      <select value={adId} onChange={e => setAdId(e.target.value)} disabled={busy} className="w-full border border-gray-300 rounded-lg px-2 py-1.5 text-xs bg-white">
-        <option value="">לאיזו מודעה לחבר?</option>
-        {can.map(a => <option key={a.id} value={a.id}>{a.running ? '🟢' : '⏸️'} {a.name} · קמפיין: {a.campaign}</option>)}
-      </select>
-      <button onClick={attach} disabled={!adId || busy} className="text-xs font-bold bg-green-600 hover:bg-green-700 text-white rounded-lg px-3 py-1.5 disabled:opacity-50">{busy ? 'מחבר…' : '🔗 חבר את הטופס למודעה'}</button>
-      {error && <p className="text-xs text-red-700 bg-red-50 rounded p-1.5">{error}</p>}
+    <div className="space-y-1">
+      {[...ads].sort((a, b) => rank(a) - rank(b)).map(a => (
+        <div key={a.id} className={`flex items-center gap-2 text-xs rounded-lg border p-2 ${uses(a, form.id) ? 'bg-green-50 border-green-300' : 'bg-white border-gray-200'}`}>
+          <div className="min-w-0 flex-1">
+            <div className="font-bold text-gray-800">{a.running ? '🟢' : '⏸️'} {a.name}</div>
+            <div className="text-[11px] text-gray-500">קמפיין: {a.campaign}</div>
+            {!uses(a, form.id) && <div className="text-[11px] text-gray-500">הטופס שלה היום: {forms.find(f => uses(a, f.id))?.name || 'טופס אחר'}</div>}
+          </div>
+          {uses(a, form.id) ? <b className="text-green-800 shrink-0">✓ מחובר</b>
+            : <button onClick={() => go(a)} disabled={!!busy} className="shrink-0 font-bold bg-green-600 hover:bg-green-700 text-white rounded-lg px-2.5 py-1 disabled:opacity-50">{busy === a.id ? 'מחבר ובודק…' : '🔗 חבר'}</button>}
+        </div>
+      ))}
+      {error && <p className="text-xs text-red-700 bg-red-50 rounded p-1.5">לא חובר: {error}</p>}
     </div>
   );
 }
 
-export default function FormCopyEditor({ form, ads, onCreated, onDone, onClose }: { form: { id: string; name: string }; ads: FormAd[]; onCreated: () => void; onDone: (text: string) => void; onClose: () => void }) {
+// a connected ad → another form instead
+export function SwapForm({ ad, now, forms, onDone }: { ad: FormAd; now: string; forms: (Named & { risks?: Risk[] })[]; onDone: (name: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState('');
+  const [error, setError] = useState('');
+  const others = forms.filter(f => f.id !== now);
+  const go = async (f: Named & { risks?: Risk[] }) => {
+    setBusy(f.id); setError('');
+    const r = await connect(f, ad, f.risks?.find(x => x.level === 'bad')?.text);
+    setBusy('');
+    if (r?.ok) onDone(f.name); else if (r) setError(r.error || 'נכשל');
+  };
+  return (
+    <div className="bg-green-50 border border-green-300 rounded-lg p-2 text-xs space-y-1.5">
+      <div className="flex items-center gap-2">
+        <div className="min-w-0 flex-1"><b className="text-green-900">✓ מחובר למודעה "{ad.name}"</b><div className="text-[11px] text-gray-600">{ad.running ? '🟢 רצה' : '⏸️ לא רצה'} · קמפיין: {ad.campaign}</div></div>
+        {others.length > 0 && <button onClick={() => setOpen(o => !o)} disabled={!!busy} className="shrink-0 border border-gray-300 bg-white rounded px-2 py-1 hover:bg-gray-50">{open ? 'סגור' : '🔁 החלף טופס'}</button>}
+      </div>
+      {open && <div className="space-y-1">
+        <div className="text-gray-600">איזה טופס המודעה תפתח במקום?</div>
+        {others.map(f => <div key={f.id} className="flex items-center gap-2 bg-white border border-gray-200 rounded-lg p-1.5"><span className="flex-1 min-w-0">{f.name}</span><button onClick={() => go(f)} disabled={!!busy} className="shrink-0 font-bold bg-green-600 hover:bg-green-700 text-white rounded px-2 py-0.5 disabled:opacity-50">{busy === f.id ? 'מחבר ובודק…' : 'בחר'}</button></div>)}
+      </div>}
+      {error && <p className="text-red-700 bg-red-50 rounded p-1.5">לא הוחלף: {error}</p>}
+    </div>
+  );
+}
+
+export default function FormCopyEditor({ form, ads, forms, onCreated, onDone, onClose }: { form: { id: string; name: string }; ads: FormAd[]; forms: Named[]; onCreated: () => void; onDone: (text: string) => void; onClose: () => void }) {
   const [f, setF] = useState<any>(null);
   const [orig, setOrig] = useState<any>(null); // the form as it is today (Haim, 2026-12-25: "show me exactly what was there")
   const [error, setError] = useState('');
@@ -94,12 +134,13 @@ export default function FormCopyEditor({ form, ads, onCreated, onDone, onClose }
       {made ? (
         <>
           {made.notes.map((n, i) => <p key={i} className="text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded p-1.5">⚠️ {n}</p>)}
-          <p className="text-xs text-gray-700">עוד צעד אחד: לבחור איזו מודעה תשתמש בו.</p>
-          <AttachForm formId={made.id} formName={made.name} ads={ads} onDone={() => onDone(`✓ הטופס "${made.name}" חובר למודעה`)} />
+          <p className="text-xs text-gray-700">עוד צעד אחד: לחבר אותו למודעה. עד אז המודעה ממשיכה עם הטופס הקודם.</p>
+          <AttachForm form={made} was={form.id} ads={ads} forms={forms} onDone={() => onDone(`✓ הטופס "${made.name}" חובר למודעה`)} />
         </>
       ) : !f ? (error ? null : <Loader2 className="w-4 h-4 animate-spin" />) : (
         <>
           <p className="text-xs text-gray-700">זה <b>הטופס כמו שהוא היום</b>. שנו מה שרוצים. מטא שומרת עריכה כטופס חדש, והטופס של היום לא משתנה.</p>
+          <p className="text-xs text-gray-700">{ads.some(a => uses(a, form.id)) ? <>✓ מחובר היום ל: <b>{ads.filter(a => uses(a, form.id)).map(a => `"${a.name}" (קמפיין ${a.campaign})`).join(', ')}</b></> : 'לא מחובר היום לאף מודעה.'}</p>
           <div className="bg-white border border-gray-200 rounded-lg p-2 space-y-1.5 text-xs">
             <b className="text-gray-800">מה הלקוח צריך לעבור כדי לשלוח</b>
             <div>אימות טלפון בקוד SMS: <b>{sms?.level === 'ok' ? 'כבוי היום, ויישאר כבוי' : sms?.level === 'unknown' || !sms ? 'מטא לא אמרה מה המצב היום. בטופס החדש: כבוי' : `היום ${sms.level === 'bad' ? 'דולק (חובה)' : 'דולק (רשות)'} ← בחדש: כבוי`}</b></div>

@@ -4,7 +4,7 @@
 // Server: server/leadForms.ts.
 import React, { useEffect, useState } from 'react';
 import { Loader2, X } from 'lucide-react';
-import FormCopyEditor, { AttachForm, type FormAd, type Risk } from './FormCopyEditor';
+import FormCopyEditor, { AttachForm, SwapForm, he, type FormAd, type Risk } from './FormCopyEditor';
 
 type Form = { id: string; name: string; status: string; locale?: string; created?: string; leads?: number | null; questions: string[]; ads?: FormAd[]; lastLead?: string | null; risks?: Risk[] };
 const DAY = 86400000;
@@ -27,7 +27,7 @@ export default function LeadFormsPanel({ onClose }: { onClose: () => void }) {
   const [toDelete, setToDelete] = useState<string[]>([]);
   const load = (quiet = false) => {
     if (!quiet) setData(null);
-    fetch('/api/lead-forms?others=1').then(r => r.json()).then(d => { if (d?.success) { setData(d); if (!quiet) setToArchive(d.usageError ? [] : (d.forms as Form[]).filter(f => f.status === 'ACTIVE' && !f.ads?.length && f.lastLead !== undefined && !recent(f)).map(f => f.id)); } else setError(d?.error || 'לא הצלחנו לקרוא את הטפסים'); }).catch(() => setError('שגיאת רשת'));
+    fetch('/api/lead-forms?others=1').then(r => r.json()).then(d => { if (d?.success) { setData(d); if (!quiet) setToArchive(d.usageError ? [] : (d.forms as Form[]).filter(f => f.status === 'ACTIVE' && !f.ads?.length && f.lastLead !== undefined && !recent(f) && !(f.created && Date.now() - new Date(f.created).getTime() < 30 * DAY)).map(f => f.id)); } else setError(d?.error || 'לא הצלחנו לקרוא את הטפסים'); }).catch(() => setError('שגיאת רשת'));
   };
   useEffect(() => { load(); }, []);
 
@@ -105,8 +105,8 @@ export default function LeadFormsPanel({ onClose }: { onClose: () => void }) {
           {f.status === 'ACTIVE' && f.lastLead && <> · <b className={recent(f) ? 'text-green-700' : ''}>ליד אחרון {new Date(f.lastLead).toLocaleDateString('he-IL')}</b></>}
           {f.created && <> · נוצר {new Date(f.created).toLocaleDateString('he-IL')}</>}
         </div>
-        {f.questions.length > 0 && <div className="text-[11px] text-gray-500 truncate">שאלות: {f.questions.join(' · ')}</div>}
-        {(f.ads || []).map(a => <div key={a.id} className="text-[11px] text-sky-800">{a.running ? '🟢 רצה' : '⏸️ לא רצה'}: {a.name} · קמפיין: {a.campaign}</div>)}
+        {f.questions.length > 0 && <div className="text-[11px] text-gray-500 truncate">שאלות: {f.questions.map(he).join(' · ')}</div>}
+        {f.status !== 'ACTIVE' && (f.ads || []).map(a => <div key={a.id} className="text-[11px] text-sky-800">{a.running ? '🟢 רצה' : '⏸️ לא רצה'}: {a.name} · קמפיין: {a.campaign}</div>)}
         {f.status === 'ACTIVE' && !!f.risks?.length && <div className="mt-1 space-y-0.5">{f.risks.map(r => <div key={r.id} className={`text-[11px] ${COLOR[r.level]}`}>{ICON[r.level]} {r.text}</div>)}</div>}
         {extra}
       </div>
@@ -140,11 +140,11 @@ export default function LeadFormsPanel({ onClose }: { onClose: () => void }) {
             {data.pageId && <a href={`https://business.facebook.com/latest/instant_forms?asset_id=${data.pageId}`} target="_blank" rel="noreferrer" className="inline-block text-[11px] underline text-sky-700">↗ ספריית הטפסים במטא</a>}
             {data.usageError && <p className="text-xs text-amber-900 bg-amber-50 rounded-lg p-2">לא הצלחנו לבדוק באילו טפסים המודעות משתמשות ({data.usageError}), אז לא סימנו כלום לארכיון. נסו שוב בעוד כמה דקות.</p>}
             {note && <p className="text-xs font-bold text-green-800 bg-green-50 rounded-lg p-2">{note}</p>}
-            {edit && <FormCopyEditor key={edit.id} form={edit} ads={data.ads || []} onCreated={() => load(true)} onClose={() => setEdit(null)} onDone={t => { setEdit(null); setNote(t); load(); }} />}
+            {edit && <FormCopyEditor key={edit.id} form={edit} ads={data.ads || []} forms={data.forms} onCreated={() => load(true)} onClose={() => setEdit(null)} onDone={t => { setEdit(null); setNote(t); load(); }} />}
             {!data.usageError && ([
-              ['🟢 בשימוש עכשיו', 'מודעה שרצה פותחת את הטופס הזה - לא נוגעים.', (f: Form) => !!f.ads?.some(a => a.running)],
+              ['🟢 בשימוש עכשיו', 'מודעה שרצה פותחת את הטופס הזה, לכן אי אפשר להעביר אותו לארכיון.', (f: Form) => !!f.ads?.some(a => a.running)],
               ['⏸️ מחובר למודעה שלא רצה', 'יידרש אם תפעילו את המודעה.', (f: Form) => !!f.ads?.length && !f.ads.some(a => a.running)],
-              ['⚪ לא מחובר לאף מודעה', 'מה שלא קיבל ליד ב-30 הימים האחרונים כבר מסומן לארכיון.', (f: Form) => !f.ads?.length],
+              ['⚪ לא מחובר לאף מודעה', 'מה שלא קיבל ליד ב-30 הימים האחרונים כבר מסומן לארכיון (חוץ מטופס חדש).', (f: Form) => !f.ads?.length],
             ] as [string, string, (f: Form) => boolean][]).map(([title, sub, is], gi) => {
               const list = data.forms.filter(f => f.status === 'ACTIVE' && is(f));
               if (!list.length) return null;
@@ -160,12 +160,13 @@ export default function LeadFormsPanel({ onClose }: { onClose: () => void }) {
                     <input type="checkbox" className="mt-1" title="לארכיון" checked={toArchive.includes(f.id)} disabled={!!busy} onChange={() => setToArchive(v => (v.includes(f.id) ? v.filter(i => i !== f.id) : [...v, f.id]))} />
                   ), (
                     <div className="pt-1 space-y-1.5">
+                      {(f.ads || []).map(a => <SwapForm key={a.id} ad={a} now={f.id} forms={data.forms.filter(x => x.status === 'ACTIVE')} onDone={name => { setNote(`✓ בדקנו במטא: המודעה "${a.name}" פותחת עכשיו את הטופס "${name}"`); load(); }} />)}
                       {f.lastLead && !f.ads?.length && recent(f) && <p className="text-[11px] text-amber-900 bg-amber-50 rounded p-1">⚠️ קיבל ליד לאחרונה בלי מודעה בחשבון הזה - אולי משתמשים בו במקום אחר. בדקו לפני שמעבירים לארכיון.</p>}
                       <div className="flex flex-wrap gap-1.5">
                         <button disabled={!!busy} onClick={() => { setNote(''); setEdit(f); }} className="text-[11px] font-bold border border-purple-300 text-purple-800 rounded px-2 py-0.5 hover:bg-purple-50">✏️ ערוך</button>
-                        <button disabled={!!busy} onClick={() => setAttach(attach === f.id ? '' : f.id)} className="text-[11px] border border-gray-300 rounded px-2 py-0.5 hover:bg-gray-50">🔗 חבר למודעה</button>
+                        {(data.ads || []).length > (f.ads || []).length && <button disabled={!!busy} onClick={() => setAttach(attach === f.id ? '' : f.id)} className="text-[11px] border border-gray-300 rounded px-2 py-0.5 hover:bg-gray-50">{attach === f.id ? 'סגור' : f.ads?.length ? '➕ חבר למודעה נוספת' : '🔗 חבר למודעה'}</button>}
                       </div>
-                      {attach === f.id && <AttachForm warn={f.risks?.find(r => r.level === 'bad')?.text} formId={f.id} formName={f.name} ads={data.ads || []} onDone={() => { setAttach(''); setNote(`✓ הטופס "${f.name}" חובר למודעה`); load(); }} />}
+                      {attach === f.id && <AttachForm warn={f.risks?.find(r => r.level === 'bad')?.text} form={f} ads={data.ads || []} forms={data.forms} onDone={() => { setAttach(''); setNote(`✓ בדקנו במטא: הטופס "${f.name}" מחובר למודעה`); load(); }} />}
                     </div>
                   )))}
                 </div>
