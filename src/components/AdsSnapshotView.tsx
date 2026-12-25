@@ -95,6 +95,7 @@ function groupState(o: any, ads: State[]): State {
   if (ads.some(a => a.waiting)) return { label: 'מופעל, עוד לא רץ - מחכה לבדיקה של מטא', cls: AMBER };
   return { label: ads.every(a => a.label.startsWith('מושהית')) ? 'לא רץ - כל המודעות בו מושהות' : 'לא רץ - אין בו מודעה פעילה', cls: 'bg-red-100 text-red-700' };
 }
+const adsHe = (n: number) => (n === 1 ? 'מודעה אחת' : `${n} מודעות`);
 function Chip({ s }: { s: State }) {
   return s.label ? <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${s.cls}`}>{s.label}</span> : null;
 }
@@ -506,23 +507,24 @@ export default function AdsSnapshotView() {
                 <input type="checkbox" checked={showAll} onChange={e => setShowAll(e.target.checked)} /> להציג גם קמפיינים מושהים / ישנים
               </label>
               {campaigns.length === 0 && <p className="text-sm text-gray-500">אין קמפיינים {showAll ? '' : 'פעילים '}בחשבון.</p>}
-              {campaigns.map(c => {
+              {campaigns.map((c, ci) => {
                 const sets = snap.adsets.data.filter(a => String(a.campaign_id) === String(c.id));
                 const states = (set: any) => snap.ads.data.filter(a => String(a.adset_id) === String(set.id)).map(a => adState(a, set, c));
                 const isOpen = open[c.id] ?? campaigns.length <= 3;
                 return (
-                  <div key={c.id} className="border border-gray-200 rounded-xl">
+                  <div key={c.id} className="border-2 border-gray-300 rounded-xl">
                     <button onClick={() => toggle(c.id)} className="w-full text-right p-3 flex items-start gap-2 hover:bg-gray-50 rounded-xl">
                       {isOpen ? <ChevronDown className="w-4 h-4 mt-0.5 shrink-0" /> : <ChevronLeft className="w-4 h-4 mt-0.5 shrink-0" />}
                       <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-[11px] font-bold bg-gray-800 text-white rounded px-1.5 py-0.5">📣 קמפיין {ci + 1} מתוך {campaigns.length}</span>
                           <span className="font-bold text-gray-800">{c.name}</span>
                           <Chip s={groupState(c, sets.flatMap(states))} />
                           <span className="text-[11px] text-gray-500">{OBJECTIVE_HE[c.objective] || c.objective}</span>
                         </div>
                         <div className="text-[11px] text-gray-500 mt-0.5">
                           {[budgetOf(c, cur) && `תקציב קמפיין (CBO): ${budgetOf(c, cur)}`, c.bid_strategy && (BID_HE[c.bid_strategy] || c.bid_strategy),
-                            `${sets.length} סטים`, c.start_time && `מ-${fmtDate(c.start_time)}`].filter(Boolean).join(' · ')}
+                            sets.length === 1 ? 'סט אחד' : `${sets.length} סטים`, adsHe(snap.ads.data.filter(a => String(a.campaign_id) === String(c.id)).length), c.start_time && `מ-${fmtDate(c.start_time)}`].filter(Boolean).join(' · ')}
                         </div>
                       </div>
                     </button>
@@ -564,14 +566,16 @@ export default function AdsSnapshotView() {
                                 ...describeTargeting(s.targeting),
                               ]} />
                               {ads.length > 0 && (
-                                <div className="space-y-1.5 pt-1">
-                                  {ads.map(ad => (
+                                <div className="space-y-1.5 pt-1 mr-2 pr-3 border-r-4 border-sky-200">
+                                  <p className="text-[11px] font-bold text-sky-800">{ads.length === 1 ? 'המודעה' : `${ads.length} המודעות`} שבתוך הסט הזה (חלק מהקמפיין "{c.name}"):</p>
+                                  {ads.map((ad, ai) => (
                                     <div key={ad.id} className="flex gap-2 items-start bg-white rounded-lg border border-gray-100 p-2">
                                       {(ad.creative?.thumbnail_url || ad.creative?.image_url) && (
                                         <img src={ad.creative.thumbnail_url || ad.creative.image_url} alt="" className="w-12 h-12 rounded object-cover shrink-0" loading="lazy" />
                                       )}
                                       <div className="min-w-0 flex-1">
                                         <div className="flex flex-wrap items-center gap-2">
+                                          <span className="text-[10px] font-bold bg-sky-100 text-sky-800 rounded px-1.5 py-0.5">מודעה{ads.length > 1 ? ` ${ai + 1}` : ''}</span>
                                           <span className="text-xs font-bold text-gray-800">{ad.name}</span>
                                           <Chip s={adState(ad, s, c)} />
                                         </div>
