@@ -66,6 +66,39 @@ function StatusChip({ s }: { s?: string }) {
   return <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${cls}`}>{label}</span>;
 }
 
+// What really runs (Haim, 2026-12-25 — "it says active, but it's paused"): Meta's effective_status of a campaign / ad set
+// stays ACTIVE when every ad in it is paused, and an ad's IN_PROCESS / PENDING_REVIEW hides that it's switched off.
+// So the switch (`status`) comes first, and a parent is "active" only when an ad in it really runs.
+type State = { label: string; cls: string; live?: boolean; waiting?: boolean };
+const GREY = 'bg-gray-200 text-gray-800', AMBER = 'bg-amber-100 text-amber-800', GREEN = 'bg-green-100 text-green-800';
+const WAITING = ['IN_PROCESS', 'PENDING_REVIEW', 'PREAPPROVED'];
+const isOff = (o: any) => o?.status === 'PAUSED';
+const ended = (s: any) => !!s?.end_time && Date.parse(s.end_time) > 0 && Date.parse(s.end_time) < Date.now();
+function adState(ad: any, set: any, camp: any): State {
+  const e = String(ad.effective_status || '');
+  const [label, cls] = STATUS_HE[e] || [e, 'bg-gray-100 text-gray-700'];
+  if (['ARCHIVED', 'DELETED'].includes(e)) return { label, cls };
+  if (e === 'DISAPPROVED') return { label: 'נדחתה על ידי מטא', cls };
+  if (isOff(ad)) return { label: WAITING.includes(e) ? 'מושהית (מטא עוד מעבדת את השינוי)' : 'מושהית', cls: GREY };
+  if (isOff(camp)) return { label: 'לא רצה - הקמפיין מושהה', cls: GREY };
+  if (isOff(set)) return { label: 'לא רצה - הסט מושהה', cls: GREY };
+  if (ended(set)) return { label: 'לא רצה - הסט הסתיים', cls: GREY };
+  if (WAITING.includes(e)) return { label: 'מופעלת, מחכה לבדיקה של מטא', cls: AMBER, waiting: true };
+  if (e === 'ACTIVE') return { label: 'פעילה', cls: GREEN, live: true };
+  return { label, cls };
+}
+function groupState(o: any, ads: State[]): State {
+  const e = String(o.effective_status || '');
+  const [label, cls] = STATUS_HE[e] || [e, 'bg-gray-100 text-gray-700'];
+  if (isOff(o)) return { label: 'מושהה', cls: GREY };
+  if (e !== 'ACTIVE' || !ads.length || ads.some(a => a.live)) return { label, cls };
+  if (ads.some(a => a.waiting)) return { label: 'מופעל, עוד לא רץ - מחכה לבדיקה של מטא', cls: AMBER };
+  return { label: ads.every(a => a.label.startsWith('מושהית')) ? 'לא רץ - כל המודעות בו מושהות' : 'לא רץ - אין בו מודעה פעילה', cls: 'bg-red-100 text-red-700' };
+}
+function Chip({ s }: { s: State }) {
+  return s.label ? <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${s.cls}`}>{s.label}</span> : null;
+}
+
 // Amounts in shekels (Haim, 2026-11-19 - "USD" in a Hebrew line read badly); the account's own
 // currency in Hebrew words next to it. RATE = today's ILS per unit, set when the snapshot loads.
 const CUR_HE: Record<string, string> = { USD: 'דולר', EUR: 'יורו', GBP: 'ליש"ט', ILS: 'ש"ח' };
@@ -325,6 +358,32 @@ export default function AdsSnapshotView() {
     if (d?.success) load(); else window.alert(`המחיקה נכשלה: ${d?.error || 'שגיאה'}`);
   };
 
+  // ▶️ / ⏸️ of a campaign, an ad set or an ad right here (the same checked, logged and undoable manual change)
+  const [switching, setSwitching] = useState('');
+  const [switchNote, setSwitchNote] = useState<{ id: string; ok: boolean; text: string } | null>(null);
+  const setLive = async (campaignId: string, type: 'campaign' | 'adset' | 'ad', o: any, on: boolean) => {
+    const what = `${{ campaign: 'הקמפיין', adset: 'הסט', ad: 'המודעה' }[type]} "${o.name}"`;
+    if (!window.confirm(on ? `להפעיל את ${what}? זה מתחיל להוציא כסף מהתקציב הקיים, אחרי בדיקה של מטא אם צריך.` : `להשהות את ${what}?`)) return;
+    const id = String(o.id);
+    setSwitching(id); setSwitchNote(null);
+    const d = await fetch(`/api/meta-ads/campaigns/${campaignId}/manual-change`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: `${on ? 'activate' : 'pause'}_${type}`, targetId: id, params: {}, title: `${on ? 'הפעלה' : 'השהיה'}: ${o.name}` }) })
+      .then(r => r.json()).catch(() => ({ success: false, error: 'שגיאת רשת' }));
+    if (d?.success) await load();
+    setSwitchNote({ id, ok: !!d?.success, text: d?.success ? (on ? '✓ הופעל במטא' : '✓ הושהה במטא') : `לא בוצע: ${d?.error || 'שגיאה'}` });
+    setSwitching('');
+  };
+  const switchFor = (campaignId: string, type: 'campaign' | 'adset' | 'ad', o: any) => (
+    <>
+      {['ACTIVE', 'PAUSED'].includes(String(o.status)) && (
+        <button disabled={!!switching} onClick={() => setLive(campaignId, type, o, isOff(o))}
+          className={`text-xs font-bold rounded-lg px-3 py-1.5 disabled:opacity-50 ${isOff(o) ? 'bg-green-600 hover:bg-green-700 text-white' : 'bg-white hover:bg-gray-50 border border-gray-300 text-gray-700'}`}>
+          {switching === String(o.id) ? 'רגע…' : `${isOff(o) ? '▶️ הפעל' : '⏸️ השהה'} את ${{ campaign: 'הקמפיין', adset: 'הסט', ad: 'המודעה' }[type]}`}
+        </button>
+      )}
+      {switchNote?.id === String(o.id) && <span className={`text-xs font-bold ${switchNote.ok ? 'text-green-700' : 'text-red-700'}`}>{switchNote.text}</span>}
+    </>
+  );
+
   // the ad just made from "🎬 הוסף סרטון / תמונה" (created paused) goes live from the same place
   const activateNew = async (campaignId: string, adId: string) => {
     if (!window.confirm('להפעיל את המודעה החדשה? היא תתחיל לרוץ אחרי בדיקה של מטא, מתוך התקציב הקיים.')) return;
@@ -449,6 +508,7 @@ export default function AdsSnapshotView() {
               {campaigns.length === 0 && <p className="text-sm text-gray-500">אין קמפיינים {showAll ? '' : 'פעילים '}בחשבון.</p>}
               {campaigns.map(c => {
                 const sets = snap.adsets.data.filter(a => String(a.campaign_id) === String(c.id));
+                const states = (set: any) => snap.ads.data.filter(a => String(a.adset_id) === String(set.id)).map(a => adState(a, set, c));
                 const isOpen = open[c.id] ?? campaigns.length <= 3;
                 return (
                   <div key={c.id} className="border border-gray-200 rounded-xl">
@@ -457,7 +517,7 @@ export default function AdsSnapshotView() {
                       <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="font-bold text-gray-800">{c.name}</span>
-                          <StatusChip s={c.effective_status} />
+                          <Chip s={groupState(c, sets.flatMap(states))} />
                           <span className="text-[11px] text-gray-500">{OBJECTIVE_HE[c.objective] || c.objective}</span>
                         </div>
                         <div className="text-[11px] text-gray-500 mt-0.5">
@@ -466,9 +526,10 @@ export default function AdsSnapshotView() {
                         </div>
                       </div>
                     </button>
-                    {ownCampaigns.includes(String(c.id)) && (
-                      <div className="px-3 pb-2 -mt-1">
-                        <button onClick={() => deleteCampaign(c)} className="text-xs text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 rounded-lg px-3 py-1.5">🗑️ מחק</button>
+                    {(
+                      <div className="px-3 pb-2 -mt-1 flex flex-wrap items-center gap-2">
+                        {switchFor(String(c.id), 'campaign', c)}
+                        {ownCampaigns.includes(String(c.id)) && <button onClick={() => deleteCampaign(c)} className="text-xs text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 rounded-lg px-3 py-1.5">🗑️ מחק</button>}
                       </div>
                     )}
                     {isOpen && (
@@ -481,7 +542,8 @@ export default function AdsSnapshotView() {
                             <div key={s.id} className="bg-gray-50 rounded-lg p-3 space-y-2">
                               <div className="flex flex-wrap items-center gap-2">
                                 <span className="font-bold text-sm text-gray-800">סט: {s.name}</span>
-                                <StatusChip s={s.effective_status} />
+                                <Chip s={groupState(s, states(s))} />
+                                {switchFor(String(c.id), 'adset', s)}
                                 {s.learning_stage_info?.status && <span className="text-[10px] text-gray-500">למידה: {s.learning_stage_info.status}</span>}
                               </div>
                               {ins && (
@@ -511,7 +573,7 @@ export default function AdsSnapshotView() {
                                       <div className="min-w-0 flex-1">
                                         <div className="flex flex-wrap items-center gap-2">
                                           <span className="text-xs font-bold text-gray-800">{ad.name}</span>
-                                          <StatusChip s={ad.effective_status} />
+                                          <Chip s={adState(ad, s, c)} />
                                         </div>
                                         <p className="text-[11px] text-gray-500">{creativeSummary(ad.creative)}{ad.creative?.call_to_action_type ? ` · כפתור: ${ad.creative.call_to_action_type}` : ''}</p>
                                         {(ad.creative?.body || ad.creative?.asset_feed_spec?.bodies?.[0]?.text) && (
@@ -519,7 +581,8 @@ export default function AdsSnapshotView() {
                                         )}
                                         <AdMediaStrip creative={ad.creative} info={mediaInfo} perf={mediaPerf} adId={String(ad.id)} onWatch={(video, adId) => setWatch({ video, adId })} />
                                         {ad.preview_shareable_link && <a href={ad.preview_shareable_link} target="_blank" rel="noreferrer" className="text-[11px] text-sky-700 underline">תצוגה מקדימה</a>}
-                                        <div className="pt-1">
+                                        <div className="pt-1 flex flex-wrap items-center gap-2">
+                                          {switchFor(String(c.id), 'ad', ad)}
                                           <button onClick={() => { setMediaDone(null); setMediaFor(mediaFor === String(ad.id) ? '' : String(ad.id)); }} className="text-xs font-bold bg-purple-600 hover:bg-purple-700 text-white rounded-lg px-3 py-1.5">🎬 הוסף סרטון / תמונה</button>
                                         </div>
                                         {mediaFor === String(ad.id) && (
