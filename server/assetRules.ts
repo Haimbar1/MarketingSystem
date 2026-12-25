@@ -164,3 +164,38 @@ export function mediaIntoGroups(afsIn: any, media: { type: 'video'; id: string; 
   afs.ad_formats = [afs.images && afs.videos ? 'AUTOMATIC_FORMAT' : afs.videos ? 'SINGLE_VIDEO' : 'SINGLE_IMAGE'];
   return { afs };
 }
+
+// One picture / video out of a flexible ad, from its tile (Haim, 2026-12-25 — a picture whose placements aren't in
+// the ad set: "it isn't relevant, how do I take it off?"). A placement group that showed it shows another one that
+// stays (the same kind first) - Meta wants every group to have an asset, the "everything else" group too.
+// `alone` = the only one left: with placement groups there is nothing to split any more, so the caller makes the ad
+// an ordinary single picture / video one (or, in a Dynamic Creative set, uses `afs` - flexible without groups).
+export function removeFromFlexible(afsIn: any, type: 'video' | 'image', id: string): { error: string } | { afs: any; alone: { type: 'video' | 'image'; id: string } | null } {
+  const afs = JSON.parse(JSON.stringify(afsIn || {}));
+  const all = [...(afs.videos || []).map((a: any) => ({ type: 'video' as const, id: String(a.video_id), a })), ...(afs.images || []).map((a: any) => ({ type: 'image' as const, id: String(a.hash), a }))];
+  const gone = all.filter(x => x.type === type && x.id === String(id));
+  if (!gone.length) return { error: 'המדיה כבר לא במודעה - רעננו את העמוד' };
+  const rest = all.filter(x => !gone.includes(x));
+  if (!rest.length) return { error: 'זו המדיה היחידה במודעה - אפשר להחליף אותה, לא להסיר' };
+  const rules: any[] = Array.isArray(afs.asset_customization_rules) ? afs.asset_customization_rules : [];
+  const only = new Set(rest.map(x => `${x.type}:${x.id}`)).size === 1;
+  if (rules.length && only) {
+    delete afs.asset_customization_rules;
+    if (afs.optimization_type === 'PLACEMENT') delete afs.optimization_type;
+  } else {
+    const to = rest.find(x => x.type === type) || rest[0];
+    for (const r of rules) {
+      const key = type === 'video' ? 'video_label' : 'image_label';
+      if (!gone.some(x => labelHit(x.a, r[key]))) continue;
+      delete r[key];
+      if (!labelNames(to.a).length) to.a.adlabels = [{ name: `mk_${to.type}_${to.id}` }];
+      const l = to.a.adlabels.find((x: any) => x?.name) || to.a.adlabels[0];
+      r[to.type === 'video' ? 'video_label' : 'image_label'] = l.name ? { name: l.name } : { id: l.id };
+    }
+  }
+  const videos = rest.filter(x => x.type === 'video').map(x => x.a), images = rest.filter(x => x.type === 'image').map(x => x.a);
+  if (videos.length) afs.videos = videos; else delete afs.videos;
+  if (images.length) afs.images = images; else delete afs.images;
+  if (!(videos.length && images.length)) afs.ad_formats = [videos.length ? 'SINGLE_VIDEO' : 'SINGLE_IMAGE'];
+  return { afs, alone: rules.length && only ? { type: rest[0].type, id: rest[0].id } : null };
+}

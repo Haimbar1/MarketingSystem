@@ -226,7 +226,7 @@ export function placementsOf(afs: any, type: 'image' | 'video', key: string, tar
   return [...names];
 }
 
-function AdMediaStrip({ creative, info, adId, onWatch, perf, targeting }: { targeting?: any; creative: any; info: any; adId: string; onWatch: (v: any, adId: string) => void; perf?: Map<string, any> | null }) {
+function AdMediaStrip({ creative, info, adId, onWatch, perf, targeting, onRemove, removing }: { onRemove?: (m: { type: 'image' | 'video'; id: string }, where: string[]) => void; removing?: string; targeting?: any; creative: any; info: any; adId: string; onWatch: (v: any, adId: string) => void; perf?: Map<string, any> | null }) {
   const refs = adMediaRefs(creative);
   if (!refs.length) return null;
   return (
@@ -269,6 +269,10 @@ function AdMediaStrip({ creative, info, adId, onWatch, perf, targeting }: { targ
             {where.length > 0 && <div className="text-[9px] font-bold text-indigo-700 leading-tight" title="קבוצת המיקומים שבה הוא רץ">📍 {where.join(', ')}</div>}
             {dims}
             {stat}
+            {onRemove && creative?.asset_feed_spec && refs.length > 1 && (
+              <button type="button" disabled={!!removing} onClick={() => onRemove({ type: r.type, id: String(r.type === 'video' ? r.id : r.hash) }, where)}
+                className="mt-0.5 text-[10px] font-bold text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 rounded px-1.5 py-0.5 disabled:opacity-50">{removing === key ? 'מסיר…' : '🗑️ הסר'}</button>
+            )}
           </div>
         );
       })}
@@ -383,6 +387,20 @@ export default function AdsSnapshotView() {
     const d = await fetch('/api/meta-ads/delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ type: 'ad', id }) }).then(r => r.json()).catch(() => ({ success: false, error: 'שגיאת רשת' }));
     if (d?.success) await load(); else setSwitchNote({ id, ok: false, text: `המחיקה נכשלה: ${d?.error || 'שגיאה'}` });
     setSwitching('');
+  };
+
+  // 🗑️ one picture / video out of an ad, from its tile (Haim, 2026-12-25 - a picture no placement of the set shows)
+  const [removing, setRemoving] = useState<{ adId: string; key: string } | null>(null);
+  const removeMedia = async (ad: any, m: { type: 'image' | 'video'; id: string }, where: string[]) => {
+    const noun = m.type === 'video' ? 'הסרטון' : 'התמונה', id = String(ad.id);
+    const shown = where.filter(w => !w.startsWith('לא מוצג'));
+    const effect = shown.length ? `\n\nהיום ${m.type === 'video' ? 'הוא מוצג' : 'היא מוצגת'} ב: ${shown.join(', ')}. שם תוצג במקום זה המדיה שנשארת במודעה.` : where.length ? '\n\nממילא אף אחד לא רואה אותה היום, כי המיקומים שלה לא בסט.' : '';
+    if (!window.confirm(`להסיר את ${noun} מהמודעה "${ad.name}"?${effect}\n\nשאר המודעה נשאר כמו שהוא. המודעה חוזרת לבדיקה קצרה של מטא, ואפשר לבטל ב"שינויים".`)) return;
+    setRemoving({ adId: id, key: `${m.type === 'video' ? 'vid' : 'img'}:${m.id}` }); setSwitchNote(null);
+    const d = await fetch(`/api/meta-ads/ads/${id}/remove-media`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(m) }).then(r => r.json()).catch(() => ({ success: false, error: 'שגיאת רשת' }));
+    if (d?.success) await load();
+    setSwitchNote({ id, ok: !!d?.success, text: d?.success ? `✓ ${noun} ${m.type === 'video' ? 'הוסר' : 'הוסרה'} מהמודעה` : `לא בוצע: ${d?.error || 'שגיאה'}` });
+    setRemoving(null);
   };
 
   // ▶️ / ⏸️ of a campaign, an ad set or an ad right here (the same checked, logged and undoable manual change)
@@ -611,7 +629,8 @@ export default function AdsSnapshotView() {
                                         {(ad.creative?.body || ad.creative?.asset_feed_spec?.bodies?.[0]?.text) && (
                                           <p className="text-[11px] text-gray-700 line-clamp-2">{ad.creative.body || ad.creative.asset_feed_spec.bodies[0].text}</p>
                                         )}
-                                        <AdMediaStrip targeting={s.targeting} creative={ad.creative} info={mediaInfo} perf={mediaPerf} adId={String(ad.id)} onWatch={(video, adId) => setWatch({ video, adId })} />
+                                        <AdMediaStrip targeting={s.targeting} creative={ad.creative} info={mediaInfo} perf={mediaPerf} adId={String(ad.id)} onWatch={(video, adId) => setWatch({ video, adId })}
+                                          removing={removing?.adId === String(ad.id) ? removing.key : ''} onRemove={(m, where) => removeMedia(ad, m, where)} />
                                         {ad.preview_shareable_link && <a href={ad.preview_shareable_link} target="_blank" rel="noreferrer" className="text-[11px] text-sky-700 underline">תצוגה מקדימה</a>}
                                         <div className="pt-1 flex flex-wrap items-center gap-2">
                                           {switchFor(String(c.id), 'ad', ad)}

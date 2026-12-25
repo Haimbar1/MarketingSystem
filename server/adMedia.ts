@@ -11,7 +11,7 @@
 // Meta decides each piece's size (start_offset → end_offset) and it can be bigger than Vercel's 4.5MB
 // body limit, so the browser sends 3MB pieces and the server keeps them in mk_video_uploads until
 // Meta's piece is complete, then transfers it.
-import { fixAssetRules, cleanDof, placementGroups, reassignPlacementMedia, mediaIntoGroups } from './assetRules.js';
+import { fixAssetRules, cleanDof, placementGroups, removeFromFlexible, reassignPlacementMedia, mediaIntoGroups } from './assetRules.js';
 import { videoDetails } from './mediaPerf.js';
 import { instagramIdFor, withInstagram, postCreative } from './instagram.js';
 import express from 'express';
@@ -226,7 +226,12 @@ export function aloneFromFlexible(c: any, media: Media): CreativeSpec | { error:
   const value: any = { ...(cta0.value || {}), link };
   if (form) value.lead_gen_form_id = form;
   if (type === 'WHATSAPP_MESSAGE') value.app_destination = 'WHATSAPP';
-  const text = afs.bodies?.[0]?.text, title = afs.titles?.[0]?.text, desc = afs.descriptions?.[0]?.text;
+  // the texts of the placement group that shows this media (when it's already in the ad), else the first ones
+  const hit = (a: any, l: any) => !!l && (a?.adlabels || []).some((x: any) => (l.name && x?.name === l.name) || (l.id && x?.id && String(x.id) === String(l.id)));
+  const own = media.type === 'video' ? (afs.videos || []).find((v: any) => String(v.video_id) === media.id) : (afs.images || []).find((x: any) => String(x.hash) === media.hash);
+  const rule = own && (afs.asset_customization_rules || []).find((r: any) => hit(own, media.type === 'video' ? r.video_label : r.image_label));
+  const textOf = (list: any[] | undefined, label: any) => (list?.find(x => hit(x, label)) || list?.[0])?.text;
+  const text = textOf(afs.bodies, rule?.body_label), title = textOf(afs.titles, rule?.title_label), desc = textOf(afs.descriptions, rule?.description_label);
   const welcome = afs.additional_data?.page_welcome_message;
   const oss: any = { page_id: pageId };
   for (const k of ['instagram_user_id', 'instagram_actor_id']) if (c.object_story_spec[k]) oss[k] = c.object_story_spec[k];
@@ -433,6 +438,29 @@ export function registerAdMediaRoutes(app: express.Express) {
   // what's in each video, only an id"; 2026-11-20 - pictures and carousels too)
   // 📍 which picture / video each placement group shows, add one to a group, take one out of the ad
   // { kind: video | image, assign: { ruleIndex: assetId }, add?: {id|hash, thumb}, remove?: assetId }
+  // 🗑️ one picture / video out of a flexible ad, inside the same ad (undoable in "שינויים")
+  app.post('/api/meta-ads/ads/:adId/remove-media', async (req, res) => {
+    try {
+      const creds = await adsCredsForCurrentBusiness();
+      if (!creds) return res.json({ success: false, error: 'חסר טוקן פרסום של פייסבוק בפורטל' });
+      const adId = String(req.params.adId).replace(/\D/g, '');
+      const type = req.body?.type === 'image' ? 'image' : 'video';
+      const r = await gget(adId, creds.token, { fields: 'id,account_id,adset{is_dynamic_creative},creative{asset_feed_spec}' });
+      if (!r.ok) return res.json({ success: false, error: metaErr(r.data) });
+      if (String(r.data?.account_id || '') && `act_${r.data.account_id}` !== creds.accountId) return res.json({ success: false, error: 'המודעה לא שייכת לחשבון המודעות של העסק' });
+      const afs = r.data?.creative?.asset_feed_spec;
+      if (!afs) return res.json({ success: false, error: 'במודעה הזו יש רק תמונה או סרטון אחד - אפשר להחליף, לא להסיר' });
+      const out = removeFromFlexible(afs, type, String(req.body?.id || ''));
+      if ('error' in out) return res.json({ success: false, error: out.error });
+      const what = `הסרת ${type === 'video' ? 'סרטון' : 'תמונה'} מהמודעה`;
+      // a Dynamic Creative ad set takes only flexible ads, so there it stays one
+      const alone = !r.data?.adset?.is_dynamic_creative && out.alone;
+      res.json(await applyMediaToAd(adId, alone
+        ? { mode: 'replace', target: { kind: 'alone' }, media: alone.type === 'video' ? { type: 'video', id: alone.id } : { type: 'image', hash: alone.id }, what }
+        : { mode: 'replace', afsOverride: out.afs, what }));
+    } catch (e: any) { res.json({ success: false, error: e?.message || 'שגיאה' }); }
+  });
+
   app.post('/api/meta-ads/ads/:adId/placement-media', async (req, res) => {
     try {
       const creds = await adsCredsForCurrentBusiness();
