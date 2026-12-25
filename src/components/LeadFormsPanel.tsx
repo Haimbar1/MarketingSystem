@@ -134,7 +134,7 @@ export default function LeadFormsPanel({ onClose }: { onClose: () => void }) {
               return <div className={`text-xs rounded-lg p-2 ${bad.length ? 'bg-red-50 text-red-900' : rest.length ? 'bg-amber-50 text-amber-900' : 'bg-green-50 text-green-900'}`}>
                 <b>{bad.length ? '🔴 יש בעיה בטופס שרץ עכשיו' : rest.length ? '🟠 הטופס שרץ עכשיו - יש מה לבדוק' : '✅ הטופס שרץ עכשיו תקין: בלי אימות SMS ובלי מסכים מיותרים'}</b>
                 {[...bad, ...rest].map((r, i) => <div key={i}>"{r.form}": {r.text}</div>)}
-                {(bad.length > 0 || rest.length > 0) && <div className="mt-1">לתיקון: "✏️ עותק מתוקן" על הטופס, ואז לחבר את החדש למודעה.</div>}
+                {(bad.length > 0 || rest.length > 0) && <div className="mt-1">לתיקון: "✏️ ערוך" על הטופס, ואז לחבר את החדש למודעה.</div>}
               </div>;
             })()}
             {data.pageId && <a href={`https://business.facebook.com/latest/instant_forms?asset_id=${data.pageId}`} target="_blank" rel="noreferrer" className="inline-block text-[11px] underline text-sky-700">↗ ספריית הטפסים במטא</a>}
@@ -162,7 +162,7 @@ export default function LeadFormsPanel({ onClose }: { onClose: () => void }) {
                     <div className="pt-1 space-y-1.5">
                       {f.lastLead && !f.ads?.length && recent(f) && <p className="text-[11px] text-amber-900 bg-amber-50 rounded p-1">⚠️ קיבל ליד לאחרונה בלי מודעה בחשבון הזה - אולי משתמשים בו במקום אחר. בדקו לפני שמעבירים לארכיון.</p>}
                       <div className="flex flex-wrap gap-1.5">
-                        <button disabled={!!busy} onClick={() => { setNote(''); setEdit(f); }} className="text-[11px] font-bold border border-purple-300 text-purple-800 rounded px-2 py-0.5 hover:bg-purple-50">✏️ עותק מתוקן</button>
+                        <button disabled={!!busy} onClick={() => { setNote(''); setEdit(f); }} className="text-[11px] font-bold border border-purple-300 text-purple-800 rounded px-2 py-0.5 hover:bg-purple-50">✏️ ערוך</button>
                         <button disabled={!!busy} onClick={() => setAttach(attach === f.id ? '' : f.id)} className="text-[11px] border border-gray-300 rounded px-2 py-0.5 hover:bg-gray-50">🔗 חבר למודעה</button>
                       </div>
                       {attach === f.id && <AttachForm warn={f.risks?.find(r => r.level === 'bad')?.text} formId={f.id} formName={f.name} ads={data.ads || []} onDone={() => { setAttach(''); setNote(`✓ הטופס "${f.name}" חובר למודעה`); load(); }} />}

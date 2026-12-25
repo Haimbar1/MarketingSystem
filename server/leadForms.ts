@@ -341,7 +341,8 @@ export function registerLeadFormRoutes(app: express.Express) {
       if (!form) return res.json({ success: false, error: `קריאת הטופס נכשלה: ${error}` });
       const c = form.context_card, t = form.thank_you_page;
       res.json({ success: true, form: { name: form.name, headline: form.question_page_custom_headline || '', introTitle: c?.title || '', introLines: Array.isArray(c?.content) ? c.content : c?.content ? [String(c.content)] : [], introButton: c?.button_text || '',
-        hasThanks: !!t, thanksTitle: t?.title || '', thanksBody: t?.body || '', questions: (form.questions || []).map((q: any, i: number) => ({ i, label: q.label || q.type, custom: q.type === 'CUSTOM', phone: q.type === 'PHONE' })),
+        hasThanks: !!t, thanksTitle: t?.title || '', thanksBody: t?.body || '', questions: (form.questions || []).map((q: any, i: number) => ({ i, label: q.label || q.type, custom: q.type === 'CUSTOM', phone: q.type === 'PHONE', options: (q.options || []).map((o: any) => String(o.value || o.key || '')).filter(Boolean) })),
+        privacyUrl: form.privacy_policy_url || form.legal_content?.privacy_policy?.url || '',
         higherIntent: !!form.is_optimized_for_quality, risks: risksOf({ ...form, phone_otp_verification_type: otp }) } });
     } catch (e: any) { res.json({ success: false, error: e?.message || 'שגיאה' }); }
   });
