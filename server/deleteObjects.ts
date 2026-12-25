@@ -1,7 +1,8 @@
 // Deleting what this system created (Haim, 2026-11-20 - "let me delete a new campaign I created, and
 // ad sets and ads"): a campaign made by "✨ קמפיין חדש מהוראה" (`create_campaign` in mk_changes) with
 // any of its ad sets / ads, and an ad made by "🖼️ מדיה" (`create_ad`) in any campaign. The business's
-// own older campaigns (the 150 one…) can't be deleted from here - Meta's deletion is final.
+// own older campaigns / ad sets (the 150 one…) can't be deleted from here - Meta's deletion is final.
+// Since 2026-12-25 ANY single ad can be deleted, whoever made it, as long as it's paused in Meta right now.
 // Meta: POST /{id} status=DELETED. Logged in mk_changes as `delete` (not undoable).
 import express from 'express';
 import { db, ensureTables } from './db.js';
@@ -48,8 +49,12 @@ export function registerDeleteRoutes(app: express.Express) {
       if (String(now.data?.account_id || '') && `act_${now.data.account_id}` !== creds.accountId) return res.json({ success: false, error: 'לא שייך לחשבון המודעות של העסק' });
       const campaignId = type === 'campaign' ? id : String(now.data?.campaign_id || '');
       const o = await ours();
-      if (!o.campaigns.has(campaignId) && !(type === 'ad' && o.ads.has(id))) {
-        return res.json({ success: false, error: 'אפשר למחוק מכאן רק קמפיינים, סטים ומודעות שנוצרו במערכת השיווק. קמפיינים ישנים מוחקים במנהל המודעות של מטא.' });
+      const made = o.campaigns.has(campaignId) || (type === 'ad' && o.ads.has(id));
+      if (!made && type === 'ad' && now.data?.status !== 'PAUSED') {
+        return res.json({ success: false, error: 'המודעה פעילה. קודם משהים אותה, ואז אפשר למחוק.' });
+      }
+      if (!made && type !== 'ad') {
+        return res.json({ success: false, error: 'אפשר למחוק מכאן רק קמפיינים וסטים שנוצרו במערכת השיווק. קמפיינים ישנים מוחקים במנהל המודעות של מטא.' });
       }
       const w = await gpost(id, creds.token, { status: 'DELETED' });
       const ok = w.ok && w.data?.success !== false;

@@ -487,7 +487,7 @@ export default function CampaignOptimizer({ campaign, onBack, onOpenAnalyst, emb
                           {canExecute && (
                             <button className={btn} disabled={busy} onClick={() => setMediaFor(mediaFor === a.id ? null : a.id)}>🖼️ מדיה</button>
                           )}
-                          {(ownCampaign || deletable.ads.includes(a.id)) && (
+                          {(ownCampaign || deletable.ads.includes(a.id) || (canExecute && a.configuredStatus === 'PAUSED')) && (
                             <button className={`${btn} text-red-700`} disabled={busy} onClick={() => removeObj('ad', a.id, a.name)}>🗑️ מחק</button>
                           )}
                           <div className="basis-full"><AdClicks adId={a.id} /></div>

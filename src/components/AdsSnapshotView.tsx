@@ -374,6 +374,17 @@ export default function AdsSnapshotView() {
     if (d?.success) load(); else window.alert(`המחיקה נכשלה: ${d?.error || 'שגיאה'}`);
   };
 
+  // a paused ad, whoever made it (Haim, 2026-12-25) - the confirm says what it brought, and that it's final
+  const deleteAd = async (ad: any) => {
+    const leads = Array.from(mediaPerf?.entries() || []).reduce((n, [k, r]) => (k.startsWith(`${ad.id}|`) ? n + (Number(r?.leads) || 0) : n), 0); // 0 = not known by media (a carousel): not mentioned
+    if (!window.confirm(`למחוק את המודעה "${ad.name}"?${leads ? `\n\nשימו לב: היא הביאה ${leads} לידים ב-30 הימים האחרונים.` : ''}\n\nרק המודעה הזו נמחקת. המחיקה במטא סופית - אי אפשר לשחזר. אם יש ספק, אפשר להשאיר אותה מושהית - היא לא מוציאה כסף.`)) return;
+    const id = String(ad.id);
+    setSwitching(id); setSwitchNote(null);
+    const d = await fetch('/api/meta-ads/delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ type: 'ad', id }) }).then(r => r.json()).catch(() => ({ success: false, error: 'שגיאת רשת' }));
+    if (d?.success) await load(); else setSwitchNote({ id, ok: false, text: `המחיקה נכשלה: ${d?.error || 'שגיאה'}` });
+    setSwitching('');
+  };
+
   // ▶️ / ⏸️ of a campaign, an ad set or an ad right here (the same checked, logged and undoable manual change)
   const [switching, setSwitching] = useState('');
   const [switchNote, setSwitchNote] = useState<{ id: string; ok: boolean; text: string } | null>(null);
@@ -606,6 +617,7 @@ export default function AdsSnapshotView() {
                                           {switchFor(String(c.id), 'ad', ad)}
                                           <button onClick={() => { setMediaDone(null); setMediaFor(mediaFor === String(ad.id) ? '' : String(ad.id)); }} className="text-xs font-bold bg-purple-600 hover:bg-purple-700 text-white rounded-lg px-3 py-1.5">🎬 הוסף סרטון / תמונה</button>
                                           <button onClick={() => setPlaceFor(placeFor === String(ad.id) ? '' : String(ad.id))} className="text-xs font-bold rounded-lg px-3 py-1.5 bg-white hover:bg-gray-50 border border-gray-300 text-gray-700">📍 שנה מיקומים</button>
+                                          {isOff(ad) && <button disabled={!!switching} onClick={() => deleteAd(ad)} className="text-xs text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 rounded-lg px-3 py-1.5 disabled:opacity-50">🗑️ מחק את המודעה</button>}
                                         </div>
                                         {placeFor === String(ad.id) && <div className="mt-2"><AdsetPlacements key={ad.id} set={s} adsCount={ads.length} onClose={() => setPlaceFor('')} onDone={load} /></div>}
                                         {mediaFor === String(ad.id) && (
