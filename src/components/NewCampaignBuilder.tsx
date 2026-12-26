@@ -35,6 +35,7 @@ export default function NewCampaignBuilder({ onBack, openDraftId }: { onBack: ()
   const [bases, setBases] = useState<Base[] | null>(null);
   const [baseId, setBaseId] = useState('');
   const [instruction, setInstruction] = useState('');
+  const instructionRef = useRef<HTMLTextAreaElement>(null);
   const [briefId, setBriefId] = useState<number | null>(null);
   const [chat, setChat] = useState<{ role: 'owner' | 'bot'; text: string }[]>([]);
   const [ready, setReady] = useState(false);
@@ -332,13 +333,13 @@ export default function NewCampaignBuilder({ onBack, openDraftId }: { onBack: ()
             {ready && busy !== 'draft' && (
               <button onClick={() => makeDraft()} disabled={!!busy} className="w-full bg-[#075E54] text-white font-bold rounded-xl py-2.5 disabled:opacity-50">✅ כן, זה מה שאני רוצה — בנה טיוטה</button>
             )}
-            <textarea value={instruction} onChange={e => setInstruction(e.target.value)} rows={chat.length ? 2 : 3} disabled={!!busy}
+            <textarea ref={instructionRef} value={instruction} onChange={e => setInstruction(e.target.value)} rows={chat.length ? 2 : 3} disabled={!!busy}
               onKeyDown={e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) talk(); }}
               placeholder={chat.length ? (ready ? 'או כתבו מה לתקן…' : 'התשובה שלכם…') : 'למשל: "קמפיין לידים לחיפה והקריות, 60 ש"ח ליום, גילאי 35+, להדגיש בדיקת ראייה חינם"'}
               className="w-full border border-gray-300 rounded-lg p-2" />
             <div className="flex items-center gap-2 text-xs">
               <button onClick={talk} disabled={!instruction.trim() || !baseId || !!busy} className="bg-blue-600 text-white font-bold rounded-lg px-4 py-1.5 disabled:opacity-50">{chat.length ? 'שלח' : 'התחל'}</button>
-              <VoiceButton disabled={!!busy} onText={t => setInstruction(v => (v.trim() ? `${v.trim()}\n${t}` : t))} />
+              <VoiceButton disabled={!!busy} value={instruction} onChange={setInstruction} field={instructionRef} />
               {chat.length > 0 && <button onClick={saveForLater} disabled={!!busy} className={btn}>💾 שמור והמשך אחר כך</button>}
               {chat.length > 0 && <button onClick={restart} disabled={!!busy} className="text-gray-500 underline">להתחיל מחדש</button>}
               <span className="text-gray-400">נועם יסכם מה הבין וישאל מה שלא ברור - שום דבר לא נבנה עד שתאשרו.</span>
