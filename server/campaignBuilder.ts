@@ -15,7 +15,7 @@
 //     `create_campaign` (undo = archive it).
 import express from 'express';
 import { adsCredsForCurrentBusiness } from './metaAdsSnapshot.js';
-import { aiJson, transcribeAudio } from './ai.js';
+import { aiJson, polishDictation, transcribeAudio } from './ai.js';
 import { brandForAi } from './brand.js';
 import { db, ensureTables } from './db.js';
 import { currentTenant, currentUser } from './tenant.js';
@@ -385,6 +385,13 @@ export function registerBuilderRoutes(app: express.Express) {
     if (buf.length < 500) return res.json({ success: false, error: 'ההקלטה קצרה מדי' });
     const out = await transcribeAudio(buf, String(req.headers['content-type'] || 'audio/webm'));
     res.json(out.text != null ? { success: true, text: out.text } : { success: false, error: out.error });
+  });
+
+  // words dictated live in the browser → the same words, corrected
+  app.post('/api/dictation/polish', async (req, res) => {
+    const text = String(req.body?.text || '').trim().slice(0, 6000);
+    if (!text) return res.json({ success: false, error: 'אין טקסט' });
+    res.json({ success: true, text: await polishDictation(text, String(req.body?.before || ''), await brandForAi().catch(() => null)) });
   });
 
   app.get('/api/meta-ads/geo-search', async (req, res) => {
