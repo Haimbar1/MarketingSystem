@@ -71,6 +71,27 @@ export function sniffImage(b: Buffer): string | null {
   return null;
 }
 
+// A video, in pieces: Vercel limits a response to 4.5MB unless it is streamed. Instagram fetches it from here
+// (and may ask for a part of it - Range).
+export async function sendVideo(req: express.Request, res: express.Response, data: Buffer): Promise<void> {
+  let from = 0, to = data.length - 1;
+  const m = /^bytes=(\d*)-(\d*)$/.exec(String(req.headers.range || ''));
+  res.setHeader('Accept-Ranges', 'bytes');
+  if (m && (m[1] || m[2])) {
+    if (m[1]) { from = Number(m[1]); if (m[2]) to = Math.min(to, Number(m[2])); } else from = Math.max(0, data.length - Number(m[2]));
+    if (from > to) { res.status(416).setHeader('Content-Range', `bytes */${data.length}`); res.end(); return; }
+    res.status(206).setHeader('Content-Range', `bytes ${from}-${to}/${data.length}`);
+  }
+  res.setHeader('Content-Length', String(to - from + 1));
+  if (req.method === 'HEAD') { res.end(); return; }
+  for (let i = from; i <= to && !res.destroyed; i += 512 * 1024) {
+    if (!res.write(data.subarray(i, Math.min(to + 1, i + 512 * 1024)))) {
+      await new Promise<void>(done => { const ok = () => { res.off('drain', ok); res.off('close', ok); done(); }; res.on('drain', ok); res.on('close', ok); });
+    }
+  }
+  res.end();
+}
+
 function isMp4(b: Buffer): boolean { return b.length > 12 && b.toString('latin1', 4, 8) === 'ftyp'; }
 
 // mime + size of assets (to show a video as a video, and to know what a post holds)
@@ -190,7 +211,7 @@ async function loadVideo(id: string | undefined) {
   if (!id) return null;
   const p = await ensureOrganicTables();
   const r = await p.query('SELECT mime, data FROM mk_assets WHERE id=$1 AND tenant_id=$2', [id, currentTenant()]);
-  return r.rows[0] ? { bytes: r.rows[0].data as Buffer, mime: r.rows[0].mime as string } : null;
+  return r.rows[0] ? { bytes: r.rows[0].data as Buffer, mime: r.rows[0].mime as string, url: assetUrl(id) } : null;
 }
 
 // What goes to one platform: the format made for it (Facebook / Instagram / story) when there is one, else the picture itself.
@@ -229,7 +250,8 @@ async function publishRow(row: any): Promise<any> {
   const status = allOk ? 'published' : waiting ? 'scheduled' : 'failed';
   const r = await p.query(
     `UPDATE mk_posts SET status=$3, results=$4, error=$5, published_at=CASE WHEN $3='published' THEN now() ELSE published_at END,
-       scheduled_at=CASE WHEN $3='published' AND scheduled_at IS NULL THEN now() ELSE scheduled_at END, updated_at=now()
+       scheduled_at=CASE WHEN $3='published' AND scheduled_at IS NULL THEN now()
+         WHEN $3='scheduled' THEN LEAST(COALESCE(scheduled_at, now()), now()) ELSE scheduled_at END, updated_at=now()
      WHERE id=$1 AND tenant_id=$2 RETURNING *`,
     [row.id, row.tenant_id, status, JSON.stringify(results), allOk ? null : errs]);
   return r.rows[0];
@@ -386,8 +408,9 @@ export function registerOrganicPublicRoutes(app: express.Express) {
       if (!r.rows[0]) return res.status(404).end();
       res.setHeader('Content-Type', r.rows[0].mime);
       res.setHeader('Cache-Control', 'public, max-age=86400');
+      if (r.rows[0].mime === 'video/mp4') return await sendVideo(req, res, r.rows[0].data);
       res.send(r.rows[0].data);
-    } catch { res.status(500).end(); }
+    } catch { if (res.headersSent) res.destroy(); else res.status(500).end(); }
   });
 
   // Vercel's cron (with CRON_SECRET set, only it may call) - also callable by any scheduler with the secret.

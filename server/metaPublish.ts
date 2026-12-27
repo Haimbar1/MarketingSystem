@@ -12,7 +12,7 @@ const GRAPH = process.env.META_GRAPH_URL || 'https://graph.facebook.com/v21.0';
 
 export type PlatformResult = { ok: boolean; id?: string; permalink?: string; error?: string; pending?: boolean; container?: string };
 export type Picture = { bytes: Buffer; mime: string; url: string }; // url = public signed link for Instagram
-export type Video = { bytes: Buffer; mime: string };
+export type Video = { bytes: Buffer; mime: string; url?: string }; // url = public signed link, for Instagram to fetch
 // What a post carries: one picture, 2-10 pictures (carousel) or one video.
 export type Media = { kind: 'image' | 'carousel' | 'video'; images: Picture[]; video?: Video | null };
 
@@ -149,6 +149,12 @@ export async function igUserId(creds: { pageId: string; accessToken: string }): 
   return d?.instagram_business_account?.id || null;
 }
 
+// Why Instagram refused a container ("Error: ... 2207xxx") - empty when it doesn't say.
+async function containerWhy(id: string, token: string): Promise<string> {
+  const s = await getJson(id, token, 'status');
+  return typeof s?.status === 'string' && s.status ? ` · ${s.status}` : '';
+}
+
 // Waits for a container to be ready: 'ready' | 'error' | 'waiting' (still processing when the time is up).
 async function waitContainer(id: string, token: string, seconds: number): Promise<'ready' | 'error' | 'waiting'> {
   const end = Date.now() + seconds * 1000;
@@ -184,17 +190,26 @@ export async function publishToInstagram(caption: string, media: Media, resume?:
       const c = await form(`${ig}/media`, token, { media_type: 'REELS', upload_type: 'resumable', caption, share_to_feed: 'true' });
       if (!c.ok || !c.data.id) return { ok: false, error: errText(c.data, 'אינסטגרם לא פתחה העלאה (חסרה הרשאת instagram_content_publish?)') + (isPermission(c.data) ? await publishWhy(creds, 'ig') : '') };
       creation = String(c.data.id);
+      let bad = '';
       try {
         const up = await fetch(`https://rupload.facebook.com/ig-api-upload/${GRAPH.split('/').pop()}/${creation}`, {
           method: 'POST', headers: { Authorization: `OAuth ${token}`, offset: '0', file_size: String(media.video.bytes.length), 'Content-Type': 'application/octet-stream' },
-          body: new Blob([media.video.bytes]), signal: AbortSignal.timeout(50000),
+          body: new Blob([media.video.bytes]), signal: AbortSignal.timeout(20000),
         });
         const ud: any = await up.json().catch(() => ({}));
-        if (!up.ok || ud.success === false) return { ok: false, error: uploadErrText(ud, up.status, 'העלאת הסרטון לאינסטגרם נכשלה') };
-      } catch (e: any) { return { ok: false, error: e?.message || 'שגיאת רשת בהעלאת הסרטון לאינסטגרם' }; }
+        if (!up.ok || ud.success === false) bad = uploadErrText(ud, up.status, 'העלאת הסרטון לאינסטגרם נכשלה');
+      } catch (e: any) { bad = `שגיאת רשת בהעלאת הסרטון לאינסטגרם: ${e?.message || ''}`; }
+      // Meta's upload host refuses good files ("Request processing failed", many developers, December 2026):
+      // a new container, and Instagram fetches the video itself from our signed link.
+      if (bad) {
+        if (!media.video.url) return { ok: false, error: bad };
+        const c2 = await form(`${ig}/media`, token, { media_type: 'REELS', video_url: media.video.url, caption, share_to_feed: 'true' });
+        if (!c2.ok || !c2.data.id) return { ok: false, error: `${bad} | גם דרך קישור: ${errText(c2.data, 'אינסטגרם לא קיבלה את הסרטון')}` };
+        creation = String(c2.data.id);
+      }
     }
-    const st = await waitContainer(creation, token, 25);
-    if (st === 'error') return { ok: false, error: 'אינסטגרם דחתה את הסרטון (MP4, עד 90 שניות, יחס 9:16 מומלץ)' };
+    const st = await waitContainer(creation, token, 15);
+    if (st === 'error') return { ok: false, error: `אינסטגרם דחתה את הסרטון (MP4, עד 90 שניות, יחס 9:16 מומלץ)${await containerWhy(creation, token)}` };
     if (st === 'waiting') return { ok: false, pending: true, container: creation, error: 'אינסטגרם עדיין מעבדת את הסרטון - ימשיך בבדיקה הבאה' };
     return igFinish(ig, token, creation);
   }
