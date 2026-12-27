@@ -22,6 +22,15 @@ const errText = (d: any, fallback: string) => {
   return [e.error_user_title, e.error_user_msg || e.message, e.code ? `(#${e.code}${e.error_subcode ? `/${e.error_subcode}` : ''})` : ''].filter(Boolean).join(' · ');
 };
 
+// The upload host (rupload) answers in its own shape: { debug_info: { type, message } }, where message is
+// often JSON text with the real error inside. Without this the screen showed only "the upload failed".
+const uploadErrText = (d: any, status: number, fallback: string) => {
+  if (d?.error) return errText(d, fallback);
+  let why = String(d?.debug_info?.message || '');
+  try { const inner = JSON.parse(why); why = String(inner?.error?.message || inner?.message || why); } catch { /* plain text */ }
+  return `${fallback}: ${[why, d?.debug_info?.type, `HTTP ${status}`].filter(Boolean).join(' · ')}`;
+};
+
 async function form(path: string, token: string, body: Record<string, string>): Promise<{ ok: boolean; data: any }> {
   try {
     const r = await fetch(`${GRAPH}/${path}`, {
@@ -177,11 +186,11 @@ export async function publishToInstagram(caption: string, media: Media, resume?:
       creation = String(c.data.id);
       try {
         const up = await fetch(`https://rupload.facebook.com/ig-api-upload/${GRAPH.split('/').pop()}/${creation}`, {
-          method: 'POST', headers: { Authorization: `OAuth ${token}`, offset: '0', file_size: String(media.video.bytes.length) },
+          method: 'POST', headers: { Authorization: `OAuth ${token}`, offset: '0', file_size: String(media.video.bytes.length), 'Content-Type': 'application/octet-stream' },
           body: new Blob([media.video.bytes]), signal: AbortSignal.timeout(50000),
         });
         const ud: any = await up.json().catch(() => ({}));
-        if (!up.ok || ud.success === false) return { ok: false, error: errText(ud, 'העלאת הסרטון לאינסטגרם נכשלה') };
+        if (!up.ok || ud.success === false) return { ok: false, error: uploadErrText(ud, up.status, 'העלאת הסרטון לאינסטגרם נכשלה') };
       } catch (e: any) { return { ok: false, error: e?.message || 'שגיאת רשת בהעלאת הסרטון לאינסטגרם' }; }
     }
     const st = await waitContainer(creation, token, 25);
