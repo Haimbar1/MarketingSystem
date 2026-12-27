@@ -151,11 +151,10 @@ async function viaBotApp(phone: string, messages: OutMsg[]): Promise<{ ok: boole
 
 async function viaTemplate(phone: string, template: string, content: string): Promise<{ ok: boolean; error?: string }> {
   const headers: Record<string, string> = { 'content-type': 'application/json' };
-  if (currentTenant() !== OPTICS_TENANT) {
-    const secret = process.env.SSO_SHARED_SECRET;
-    if (!secret) return { ok: false, error: 'חסר SSO_SHARED_SECRET' };
-    headers['x-wa-session'] = jwt.sign({ tenantId: currentTenant(), email: 'marketing@smartesek.com', role: 'crm', typ: 'wa_session' }, secret, { expiresIn: '5m' });
-  }
+  // always signed, the optics included: WhastAppSystem refuses a request with no session
+  const secret = process.env.SSO_SHARED_SECRET;
+  if (!secret) return { ok: false, error: 'חסר SSO_SHARED_SECRET' };
+  headers['x-wa-session'] = jwt.sign({ tenantId: String(currentTenant()), email: 'marketing@smartesek.com', role: 'crm', typ: 'wa_session' }, secret, { expiresIn: '5m' });
   const param = (t: string) => t.replace(/[\n\r\t]+/g, ' ').replace(/ {2,}/g, ' ').trim();
   try {
     const r = await fetch(`${WA_URL}/api/meta/send-template`, {
